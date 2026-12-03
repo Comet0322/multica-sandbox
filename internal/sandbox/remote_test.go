@@ -68,7 +68,11 @@ type lostRecorder struct {
 	ids []PodID
 }
 
-func (l *lostRecorder) Lost(id PodID, _ string) { l.mu.Lock(); l.ids = append(l.ids, id); l.mu.Unlock() }
+func (l *lostRecorder) Lost(id PodID, _ string) {
+	l.mu.Lock()
+	l.ids = append(l.ids, id)
+	l.mu.Unlock()
+}
 
 func newRemote(t *testing.T, url string, notify Notifier) *RemoteService {
 	r, err := NewRemote(RemoteConfig{URL: url, APIKey: "key", Runtime: "multica", TicketKey: []byte("0123456789abcdef0123"),
