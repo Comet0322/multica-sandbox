@@ -19,7 +19,9 @@ Today, with one replica, a restart already keeps the pods (they are owned by the
 - RBAC per namespace: `pods` with `create, delete, get, list, watch, patch`. No `leases` assumed.
 - Postgres is available to the manager.
 - MinIO (S3-compatible object storage) is available; good to have, nothing in this effort depends on it.
-- No NetworkPolicy and no Services beyond the static ones in our own manifests. Every API a sandbox pod can reach must authenticate its caller.
+- No Services beyond the static ones in our own manifests. Every API a sandbox pod can reach must authenticate its caller.
+- NetworkPolicy, Istio `Sidecar`, `AuthorizationPolicy` and `ServiceEntry` may be used (operator, 2026-11-30; this replaces "no NetworkPolicy" of 2026-11-26).
+- Pod Security level of the real namespaces unknown; design for `restricted` (operator, 2026-12-03).
 - All namespaces are in one cluster. Verified: a ServiceAccount in namespace A, bound by a RoleBinding in namespace B, manages pods in B.
 
 ### Prior art surveyed (2026-11-26)
@@ -34,6 +36,10 @@ Today, with one replica, a restart already keeps the pods (they are owned by the
 - Multica v0.11.0 compatibility: done (`multica-v0.11-compat.md`).
 - Step 1, the dispatch record in Postgres: done (`step-1.md`).
 - Next: step 2, leader election with two manager replicas (issue 01 has the proposal; no step-2 brief yet).
+
+## The sandbox service leaves this repository (2026-12-03)
+
+Steps 3 and 4 (the sandbox service as its own process, several namespaces) are no longer this effort's. The sandbox service becomes its own repository, `../sandbox-service`, serving any caller (this manager and OMA): OpenSandbox's lifecycle API and execd, pause to a snapshot in MinIO and resume in a new pod, auto-pause and wake, several namespaces, no CRDs. Its design is `../sandbox-service/.scratch/v1/spec.md` (draft); the execd lab that it rests on is `../sandbox-service/.scratch/execd-lab/report.md`. Issues 03, 04, 06 and 07 moved there. What stays here: steps 1 and 2, and, once the service exists, the manager as its client (a sandbox per key, the hold ending in pause, resume for a key whose pod is gone).
 
 ## Decisions so far
 
@@ -56,7 +62,7 @@ Today, with one replica, a restart already keeps the pods (they are owned by the
 - How the pods' daemons reach the manager across namespaces and through a failover. See 05.
 - Which namespace a new pod goes to. See 06.
 - Pod ownership across namespaces: an owner reference must be in the pod's namespace, so `SANDBOX_POD_OWNER=deployment/...` (commit 96b05ee) cannot point at a Deployment in another namespace. See 07.
-- Out of this effort, worth its own: snapshot a task's workspace to MinIO keyed by issue and restore it on the next pod, so handoff no longer needs a held pod (agent-sandbox's suspend/resume without PVCs). Needs something in the pod to upload with a presigned URL; overlaps with agents pushing through the git MCP (ADR 0009).
+- Out of this effort: snapshot a task's workspace to MinIO keyed by issue and restore it on the next pod. Now the sandbox service's pause and resume (see above).
 - ADRs to supersede or add (0004, 0009, the no-database rule). After the above.
 
 ## Delivery order (proposal)

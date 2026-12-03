@@ -1,5 +1,5 @@
 Type: grilling
-Status: open
+Status: wontfix (moved to sandbox-service)
 
 # Several sandbox service replicas
 
@@ -53,3 +53,7 @@ Open:
 ## Alternative kept for comparison
 
 Keep decisions in the sandbox service and run replicas active-active: acquire by patching a pod annotation with its `resourceVersion` as precondition (409 means another replica won), tokens read back from pod env on every replica, readiness written to an annotation. Rejected for now: the warm top-up and the budget still need one counter across replicas, readiness becomes a cross-process write per daemon call, and the manager gets a second store of the same facts it keeps in Postgres.
+
+## Comments
+
+2026-12-03: moved to the sandbox service's own repository; see `../sandbox-service/.scratch/v1/spec.md` (and the map's section "The sandbox service leaves this repository"). Kept here for its history.

@@ -1,5 +1,5 @@
 Type: grilling
-Status: open
+Status: wontfix (moved to sandbox-service)
 Blocked by: 03
 
 # Manager and sandbox service API
@@ -12,3 +12,7 @@ The calls are in 03. What remains:
 - Inventory and dispatch page: the manager merges its database with the latest snapshot and namespace health. Namespace health is per sandbox replica and soft (06); the page shows the one the manager's stream comes from.
 - Lost pods: a pod that turns failed or gone on the stream is lost; the manager fails its task and deletes it, as `Notifier.Lost` does now.
 - Failover of the sandbox service: the stream breaks, the manager reconnects through the Service to another replica, takes the new snapshot and reconciles. A create in flight is retried with the same name (03).
+
+## Comments
+
+2026-12-03: moved to the sandbox service's own repository; see `../sandbox-service/.scratch/v1/spec.md` (and the map's section "The sandbox service leaves this repository"). Kept here for its history.

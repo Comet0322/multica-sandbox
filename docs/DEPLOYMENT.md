@@ -226,7 +226,11 @@ errors. Prefer the `_FILE` form with a mounted secret.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_POD_TEMPLATE` | none | Absolute path of the pod YAML every pod is created from (see [The pod template](#the-pod-template) and `deploy/k8s/pod.yaml`). Required. One Pod, with the daemon's container named `daemon` or as its only container; unknown fields are refused. |
+| `SANDBOX_POD_TEMPLATE` | none | Absolute path of the pod YAML every pod is created from (see [The pod template](#the-pod-template) and `deploy/k8s/pod.yaml`). Required, unless `SANDBOX_SERVICE_URL` is set. One Pod, with the daemon's container named `daemon` or as its only container; unknown fields are refused. |
+| `SANDBOX_SERVICE_URL` | none | Take the pods from the [sandbox service](https://github.com/Comet0322/sandbox-service) instead of creating them: its lifecycle API, `http://host:port`. Each pod is then a sandbox there, of a runtime with `execd: workload` and `start: on_bind` whose template runs the stock daemon (its `deploy/examples/multica-pod.yaml`); the manager sends the pod token in the create's `env`, derived from `SANDBOX_PAYLOAD_KEY_FILE` and a nonce in the sandbox's metadata, so a restarted manager knows its pods again. `SANDBOX_POD_TEMPLATE`, `SANDBOX_NAMESPACE`, `SANDBOX_POD_OWNER` and the kubeconfig are not used. |
+| `SANDBOX_SERVICE_KEY` | none | The manager's client key in the sandbox service (secret; `_FILE` form accepted). Required with `SANDBOX_SERVICE_URL`. |
+| `SANDBOX_SERVICE_RUNTIME` | `multica` | The sandbox service's runtime for the manager's pods. |
+| `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |

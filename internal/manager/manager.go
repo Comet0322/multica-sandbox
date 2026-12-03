@@ -95,6 +95,12 @@ type Config struct {
 	// Log and Now are the manager's. It is required unless the pod side is
 	// simulated.
 	Kube *sandbox.KubeConfig
+	// Remote, when set, takes the pods from the sandbox service's API
+	// instead of creating them itself. Its TicketKey, Notify, Audit, Log and
+	// Now are the manager's.
+	Remote *sandbox.RemoteConfig
+	// TicketKey derives the pod tokens of Remote's pods (the payload key).
+	TicketKey []byte
 	// PAT is the PAT of the bot account the manager runs as. The manager
 	// serves every workspace that account belongs to, found by Sync, and
 	// registers its runtimes in local mode like a member's own daemon.
@@ -337,6 +343,17 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	// podWait is how long a task that lost its pod before it started waits
 	// for another: as long as a new pod may take to start.
 	maxPods, podWait := 0, time.Duration(0)
+	if svc == nil && sim == nil && cfg.Remote != nil {
+		rc := *cfg.Remote
+		rc.TicketKey = cfg.TicketKey
+		rc.Notify, rc.Audit, rc.Log, rc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
+		remote, err := sandbox.NewRemote(rc)
+		if err != nil {
+			return nil, err
+		}
+		svc, m.podRun = remote, remote.Run
+		maxPods, podWait = remote.MaxPods(), remote.StartTimeout()
+	}
 	if svc == nil && sim == nil {
 		if cfg.Kube == nil {
 			return nil, fmt.Errorf("the sandbox service needs a pod template (SANDBOX_POD_TEMPLATE)")

@@ -1,5 +1,5 @@
 Type: grilling
-Status: open
+Status: wontfix (moved to sandbox-service)
 
 # Pod ownership across namespaces
 
@@ -18,3 +18,7 @@ Argo CD shows each namespace's pods under that Deployment, and pruning the app d
 A missing owner makes that namespace unhealthy with a permanent reason (06), instead of creating pods nobody cleans up.
 
 Rejected: labels only, cleanup by the sandbox service. Argo CD would not show the pods, and uninstalling leaves them until someone deletes by label.
+
+## Comments
+
+2026-12-03: moved to the sandbox service's own repository; see `../sandbox-service/.scratch/v1/spec.md` (and the map's section "The sandbox service leaves this repository"). Kept here for its history.

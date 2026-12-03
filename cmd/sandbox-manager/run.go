@@ -21,6 +21,7 @@ import (
 	"sandbox-manager/internal/manager"
 	"sandbox-manager/internal/multica"
 	"sandbox-manager/internal/policy"
+	"sandbox-manager/internal/sandbox"
 	"sandbox-manager/internal/store"
 )
 
@@ -212,8 +213,23 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 			fail("SANDBOX_WARM_PODS must be at least 1: the manager learns each workspace's runtimes from a pod's daemon")
 		}
 	}
-	if getenv("SANDBOX_POD_TEMPLATE") == "" {
-		fail("SANDBOX_POD_TEMPLATE is required: the pod YAML the manager creates its pods from")
+	if url := getenv("SANDBOX_SERVICE_URL"); url != "" {
+		// Pods come from the sandbox service: each pod is a sandbox there,
+		// of a runtime that starts the daemon when bound, with the pod token
+		// the manager sends in the create's env.
+		key := secret("SANDBOX_SERVICE_KEY")
+		if key == "" {
+			fail("SANDBOX_SERVICE_KEY (or _FILE) is required with SANDBOX_SERVICE_URL: the manager's client key there")
+		}
+		runtime := getenv("SANDBOX_SERVICE_RUNTIME")
+		if runtime == "" {
+			runtime = "multica"
+		}
+		s.config.Remote = &sandbox.RemoteConfig{URL: strings.TrimRight(url, "/"), APIKey: key, Runtime: runtime,
+			Instance: getenv("SANDBOX_SERVICE_INSTANCE"), MaxPods: whole("SANDBOX_MAX_PODS"), WarmPods: warm,
+			StartTimeout: duration("SANDBOX_POD_START_TIMEOUT")}
+	} else if getenv("SANDBOX_POD_TEMPLATE") == "" {
+		fail("SANDBOX_POD_TEMPLATE is required: the pod YAML the manager creates its pods from (or SANDBOX_SERVICE_URL)")
 	} else if kc, err := kubeSettings(getenv, whole("SANDBOX_MAX_PODS"), warm, duration("SANDBOX_POD_START_TIMEOUT")); err != nil {
 		fail("%v", err)
 	} else {
@@ -260,6 +276,7 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	}
 	defer db.Close()
 	s.config.Store = db
+	s.config.TicketKey = s.payloadKey
 	// Range and URL checks of the manager itself run here, before anything
 	// listens.
 	m, err := manager.New(s.config, log)

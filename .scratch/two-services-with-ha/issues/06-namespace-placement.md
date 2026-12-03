@@ -1,5 +1,5 @@
 Type: grilling
-Status: open
+Status: wontfix (moved to sandbox-service)
 Blocked by: 03
 
 # Which namespace a new pod goes to
@@ -33,3 +33,7 @@ Start timeout: the sandbox service reports a pod that did not start in time as f
 The manager's budget stays global. Per-namespace caps never reach the policy, so `internal/policy` keeps knowing no Kubernetes.
 
 Prerequisites each namespace must have, checked at startup and reported as that namespace's health: RoleBinding for our ServiceAccount, imagePullSecret named by the template, the owner object (07).
+
+## Comments
+
+2026-12-03: moved to the sandbox service's own repository; see `../sandbox-service/.scratch/v1/spec.md` (and the map's section "The sandbox service leaves this repository"). Kept here for its history.

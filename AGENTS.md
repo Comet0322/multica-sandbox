@@ -16,7 +16,7 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 
 Other local branches are already merged into `main`.
 
-- Active effort: `.scratch/two-services-with-ha/`, the manager and the sandbox service as two services, each highly available. Read `map.md` first. The Multica v0.11 compatibility and step 1 are done; next is step 2, leader election with two manager replicas (issue 01 holds the proposal, no brief yet).
+- Active effort: `.scratch/two-services-with-ha/`, the manager and the sandbox service as two services, each highly available. Read `map.md` first. The Multica v0.11 compatibility and step 1 are done; next is step 2, leader election with two manager replicas (issue 01 holds the proposal, no brief yet). The sandbox service (steps 3 and 4) moved to its own repository, `../sandbox-service`; this manager becomes its client once it exists.
 - Once deployed in the company: `.scratch/rollout-evaluation/plan.md`, how to load-test, tune and judge the manager against one fixed runtime per department, baseline first.
 
 ## Boundaries

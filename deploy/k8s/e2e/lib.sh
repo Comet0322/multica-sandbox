@@ -43,6 +43,11 @@ ADMIN=http://127.0.0.1:$admin_port
 owner=${E2E_OWNER_DEPLOYMENT-sandbox-e2e-owner}
 if [ -n "$owner" ] && ! kubectl get deployment "$owner" >/dev/null 2>&1; then owner=""; fi
 LABEL=app.kubernetes.io/managed-by=sandbox-manager
+# With E2E_SANDBOX_SERVICE_URL the manager takes its pods from the sandbox
+# service (its kind deployment) instead of creating them: E2E_SANDBOX_SERVICE_KEY_FILE
+# is the manager's client key there, E2E_SANDBOX_SERVICE_RUNTIME its runtime.
+remote=${E2E_SANDBOX_SERVICE_URL:-}
+REMOTE_LABEL=app.kubernetes.io/managed-by=sandbox-service,sandbox-service/runtime=${E2E_SANDBOX_SERVICE_RUNTIME:-multica}
 run=${E2E_RUN:-$(date +%H%M%S)$((RANDOM % 90 + 10))}
 state=${E2E_STATE:-${TMPDIR:-/tmp}/sandbox-e2e-$run}
 mkdir -p "$state"
@@ -136,6 +141,10 @@ start_manager() {
 			SANDBOX_POOL_ADMIN_LISTEN=127.0.0.1:$admin_port \
 			SANDBOX_AUDIT_FILE=$state/audit.jsonl
 		[ -n "$owner" ] && export SANDBOX_POD_OWNER=deployment/$owner
+		if [ -n "$remote" ]; then
+			export SANDBOX_SERVICE_URL=$remote SANDBOX_SERVICE_KEY_FILE=$E2E_SANDBOX_SERVICE_KEY_FILE \
+				SANDBOX_SERVICE_RUNTIME=${E2E_SANDBOX_SERVICE_RUNTIME:-multica} SANDBOX_SERVICE_INSTANCE=e2e-$run
+		fi
 		for kv in "$@"; do export "${kv?}"; done
 		exec "$state/sandbox-manager"
 	) >>"$state/manager.log" 2>&1 &
@@ -188,6 +197,9 @@ watch_pods() {
 	# Runs in the background, through manager restarts: no errexit.
 	set +e
 	while :; do
+		if [ -n "$remote" ]; then
+			adminctl get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' 2>/dev/null >>"$state/pods-seen"
+		fi
 		k get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' 2>/dev/null >>"$state/pods-seen"
 		curl -fsS "$ADMIN/v1/inventory" 2>/dev/null | jq -r '.pods[] | "\(.id) \(.name)"' >>"$state/pod-ids" 2>/dev/null
 		sleep 1
@@ -274,6 +286,15 @@ teardown() {
 	stop_manager
 	step "teardown"
 	k delete pods -l "$LABEL" --wait=true --timeout=120s 2>&1 | tail -n 1
+	if [ -n "$remote" ]; then
+		local key id n=0 filter
+		key=$(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")
+		filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri')
+		for id in $(curl -fsS "$remote/v1/sandboxes?pageSize=200&metadata=$filter" -H "OPEN-SANDBOX-API-KEY: $key" | jq -r '.items[].id'); do
+			curl -fsS -o /dev/null -X DELETE "$remote/v1/sandboxes/$id" -H "OPEN-SANDBOX-API-KEY: $key" && n=$((n + 1))
+		done
+		echo "deleted $n sandboxes in the sandbox service"
+	fi
 	local w a n=0
 	while read -r w a; do
 		ws=$w call POST "/api/agents/$a/archive" >/dev/null 2>&1 && n=$((n + 1))
