@@ -78,10 +78,10 @@ only; nothing is pushed.
 
 ### PR1 versions: the manager gets semver and a CHANGELOG
 
-- [ ] Depends on: nothing.
-- [ ] Files: `CHANGELOG.md`, `docs/RELEASE.md`, `cmd/sandbox-manager` (a `-version` flag from `-ldflags`), `deploy/Dockerfile.manager`, `deploy/Dockerfile.pod` (image tags).
-- [ ] Change: the same scheme as sandbox-service: `vX.Y.Z` git tags, images tagged with the version, each version lists its pins (the Multica fork commit the pod image is built from, Go), the sandbox-service versions it was tested with, migrations, and compatibility. `v0.1.0` is the stack top once PR0 lands: everything up to taking pods from the sandbox service.
-- [ ] Result: `sandbox-manager -version` prints `v0.1.0 (<commit>)`; the image `multica-sandbox-pod:v0.1.0` and the manager image share the tag.
+- [x] Depends on: nothing.
+- [x] Files: `CHANGELOG.md`, `docs/RELEASE.md`, `cmd/sandbox-manager` (a `-version` flag from `-ldflags`), `deploy/Dockerfile.manager`, `deploy/Dockerfile.pod` (image tags).
+- [x] Change: the same scheme as sandbox-service: `vX.Y.Z` git tags, images tagged with the version, each version lists its pins (the Multica fork commit the pod image is built from, Go), the sandbox-service versions it was tested with, migrations, and compatibility. `v0.1.0` is the stack top once PR0 lands: everything up to taking pods from the sandbox service.
+- [x] Result: `sandbox-manager -version` prints `v0.1.0 (<commit>)`; the image `multica-sandbox-pod:v0.1.0` and the manager image share the tag.
 - [ ] Verify: build both images at the tag and run `e2e.sh smoke` on them. The tag stays local.
 
 ### PR2 skills-and-mcp: what Multica binds to an agent works in the pod
