@@ -182,7 +182,7 @@ pass "handoff on one pod: agent B landed on the held pod $px and found agent A's
 # --- budget --------------------------------------------------------------------
 step "budget: 3 pods"
 stop_manager
-k delete pods -l "$LABEL" --wait=true >/dev/null
+delete_managed_pods >/dev/null
 overrides 'a: {hold_timeout: 10m}
 b: {hold_timeout: 10m, guarantee: 1}'
 start_manager SANDBOX_MAX_PODS=3
@@ -246,9 +246,12 @@ if [ -n "$owner" ]; then
 fi
 
 # --- a pod that cannot start ---------------------------------------------------
+# With the sandbox service its runtime holds the template: a missing image is
+# the service's to report, not the manager's.
+if [ -z "$remote" ]; then
 step "a pod that cannot start (its image is missing)"
 stop_manager
-k delete pods -l "$LABEL" --wait=true >/dev/null
+delete_managed_pods >/dev/null
 cp "$state/pod-broken.yaml" "$state/pod.yaml"
 start_manager SANDBOX_POD_START_TIMEOUT=20s SANDBOX_WARM_PODS=1
 ws=$wsa
@@ -288,7 +291,7 @@ fi
 ws=$wsa call POST "/api/agents/$nostart/archive" >/dev/null
 pass "cannot start: a missing image broke the pods at once, one pod at a time tried, the task stayed queued and /readyz said why$recovered"
 stop_manager
-k delete pods -l "$LABEL" --wait=true >/dev/null
+delete_managed_pods >/dev/null
 if [ -n "$cluster" ]; then
 	# Remove the tag only: the image is the pod image under another name, and
 	# removing it by ID (crictl rmi) would remove that too.
@@ -298,6 +301,7 @@ if [ -n "$cluster" ]; then
 	docker rmi "$missing_image" >/dev/null 2>&1 || true
 fi
 template "$image" >"$state/pod.yaml"
+fi
 
 privacy
 

@@ -48,6 +48,8 @@ LABEL=app.kubernetes.io/managed-by=sandbox-manager
 # is the manager's client key there, E2E_SANDBOX_SERVICE_RUNTIME its runtime.
 remote=${E2E_SANDBOX_SERVICE_URL:-}
 REMOTE_LABEL=app.kubernetes.io/managed-by=sandbox-service,sandbox-service/runtime=${E2E_SANDBOX_SERVICE_RUNTIME:-multica}
+# The service owns its pods and their template: no owner Deployment here.
+[ -z "$remote" ] || owner=""
 run=${E2E_RUN:-$(date +%H%M%S)$((RANDOM % 90 + 10))}
 state=${E2E_STATE:-${TMPDIR:-/tmp}/sandbox-e2e-$run}
 mkdir -p "$state"
@@ -101,11 +103,50 @@ wait_for() {
 	fail "timed out waiting for $what"
 }
 
-# managed_pods prints the names of the pods carrying the manager's label.
-managed_pods() { k get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'; }
+# sbx METHOD PATH calls the sandbox service as the manager's client.
+sbx() { curl -fsS -X "$1" "$remote/v1$2" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"; }
+# run_sandboxes prints this run's sandboxes in the sandbox service: ID and state.
+run_sandboxes() {
+	local filter
+	filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri')
+	sbx GET "/sandboxes?pageSize=200&metadata=$filter" | jq -r '.items[] | "\(.id) \(.status.state)"'
+}
+# A sandbox lives until its delete is asked for (Stopping) or it ends.
+sandbox_live() { case $1 in Pending | Running | Pausing | Paused | Resuming) return 0 ;; esac; return 1; }
+
+# managed_pods prints the names of the manager's pods: in remote mode, its
+# live sandboxes (a pod's name in the manager is its sandbox ID).
+managed_pods() {
+	if [ -n "$remote" ]; then
+		local id st
+		run_sandboxes | while read -r id st; do sandbox_live "$st" && echo "$id"; done
+		return 0
+	fi
+	k get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+}
 no_managed_pods() { [ -z "$(managed_pods)" ]; }
-pod_exists() { k get pod "$1" >/dev/null 2>&1; }
+pod_exists() {
+	if [ -n "$remote" ]; then
+		sandbox_live "$(sbx GET "/sandboxes/$1" 2>/dev/null | jq -r '.status.state // empty')"
+		return
+	fi
+	k get pod "$1" >/dev/null 2>&1
+}
 pod_gone() { ! pod_exists "$1"; }
+# delete_managed_pods deletes every pod of the manager's and waits until they
+# are gone; in remote mode, every sandbox of this run.
+delete_managed_pods() {
+	if [ -n "$remote" ]; then
+		local id st n=0
+		while read -r id st; do
+			[ "$st" = Terminated ] || { sbx DELETE "/sandboxes/$id" >/dev/null && n=$((n + 1)); }
+		done < <(run_sandboxes)
+		for _ in $(seq 60); do no_managed_pods && break; sleep 2; done
+		echo "deleted $n sandboxes in the sandbox service"
+		return
+	fi
+	k delete pods -l "$LABEL" --wait=true --timeout=120s 2>&1 | tail -n 1
+}
 
 # Templates: the dev template with this run's image and manager address, and
 # one whose image does not exist.
@@ -285,16 +326,7 @@ teardown() {
 	[ -n "${watcher:-}" ] && kill "$watcher" 2>/dev/null
 	stop_manager
 	step "teardown"
-	k delete pods -l "$LABEL" --wait=true --timeout=120s 2>&1 | tail -n 1
-	if [ -n "$remote" ]; then
-		local key id n=0 filter
-		key=$(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")
-		filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri')
-		for id in $(curl -fsS "$remote/v1/sandboxes?pageSize=200&metadata=$filter" -H "OPEN-SANDBOX-API-KEY: $key" | jq -r '.items[].id'); do
-			curl -fsS -o /dev/null -X DELETE "$remote/v1/sandboxes/$id" -H "OPEN-SANDBOX-API-KEY: $key" && n=$((n + 1))
-		done
-		echo "deleted $n sandboxes in the sandbox service"
-	fi
+	delete_managed_pods
 	local w a n=0
 	while read -r w a; do
 		ws=$w call POST "/api/agents/$a/archive" >/dev/null 2>&1 && n=$((n + 1))

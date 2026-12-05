@@ -78,6 +78,33 @@ deploy/k8s/e2e/scenarios.sh
 The pods must be able to reach this host at `E2E_MANAGER_URL`. Where they
 cannot, run the scripts from a machine they can reach.
 
+## Pods from the sandbox service
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `E2E_SANDBOX_SERVICE_URL` | unset | The sandbox service's lifecycle API, as this host reaches it. Set, the manager takes its pods from the service (`SANDBOX_SERVICE_URL`) instead of creating them. |
+| `E2E_SANDBOX_SERVICE_KEY_FILE` | none | The manager's client key there. Required with the URL. |
+| `E2E_SANDBOX_SERVICE_RUNTIME` | `multica` | The service's runtime for the manager's pods. |
+
+The service's kind deployment (`deploy/dev/up.sh` in the sandbox-service
+repository, same cluster) has the client `manager` and the runtime
+`multica`, whose pods reach the manager at the kind network's gateway, port
+8796:
+
+```bash
+kubectl -n sandbox-system port-forward svc/sandbox-service 18090:8080 &
+E2E_SANDBOX_SERVICE_URL=http://127.0.0.1:18090 \
+E2E_SANDBOX_SERVICE_KEY_FILE=<sandbox-service>/deploy/dev/.state/client-manager \
+.claude/skills/verify-sandbox-manager/scripts/e2e.sh scenarios
+```
+
+The run's sandboxes carry `sandbox-manager/instance=e2e-<run>` in their
+metadata: the scripts check pods by asking the service for them, and delete
+them at the end. The owner and cannot-start scenarios are skipped: the
+service's runtime holds the template and owns the pods.
+
+## Refusals
+
 The scripts refuse to start when the namespace already holds pods labelled
 `app.kubernetes.io/managed-by=sandbox-manager`: those belong to another
 manager, which a second one would take over. Do not run them in a namespace
