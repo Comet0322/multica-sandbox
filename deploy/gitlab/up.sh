@@ -9,7 +9,8 @@
 # network kind (pods in the kind cluster reach http://sandbox-dev-gitlab),
 # data in named volumes. GitLab answers the host on 127.0.0.1:$PORT.
 #
-# Seeded: the group sandbox-dev with projects app-a and app-b, each with a
+# Seeded: the group sandbox-dev with projects app-a and app-b (main
+# protected, a protected CI variable DEPLOY_SECRET), each with a
 # .gitlab-ci.yml whose one job passes in seconds; an instance runner (shell
 # executor); a group access token for the gateway (Developer; api,
 # read_repository, write_repository). Secrets go to $STATE (mode 700, outside
@@ -115,9 +116,12 @@ if [ "$(status GET "/groups/$group")" != 200 ]; then
 fi
 group_id=$(gl GET "/groups/$group" | jq -r .id)
 
+# The job says whether the protected DEPLOY_SECRET reached it, never its
+# value (masked in the log anyway).
 ci='test:
   script:
-    - echo "CI of $CI_PROJECT_PATH at $CI_COMMIT_SHORT_SHA"
+    - echo "CI of $CI_PROJECT_PATH at $CI_COMMIT_SHORT_SHA on $CI_COMMIT_REF_NAME (protected ref $CI_COMMIT_REF_PROTECTED)"
+    - if [ -n "$DEPLOY_SECRET" ]; then echo "DEPLOY_SECRET present"; else echo "DEPLOY_SECRET absent"; fi
     - sleep 2
 '
 for p in app-a app-b; do
@@ -128,10 +132,29 @@ for p in app-a app-b; do
 			--data-urlencode visibility=private --data-urlencode initialize_with_readme=true --data-urlencode default_branch=main >/dev/null
 		for _ in $(seq 30); do [ "$(status GET "/projects/$enc/repository/branches/main")" = 200 ] && break; sleep 1; done
 	fi
+	# The default branch stays protected (push and merge: Maintainers), so the
+	# gateway's Developer token cannot push it whatever the gateway decides.
+	if [ "$(status GET "/projects/$enc/protected_branches/main")" != 200 ]; then
+		echo "protecting main in $group/$p"
+		gl POST "/projects/$enc/protected_branches" --data-urlencode name=main \
+			--data-urlencode push_access_level=40 --data-urlencode merge_access_level=40 >/dev/null
+	fi
+	# A deploy credential as a protected, masked CI variable: pipelines on
+	# protected branches get it, a pipeline on an agent/ branch does not.
+	if [ "$(status GET "/projects/$enc/variables/DEPLOY_SECRET")" != 200 ]; then
+		echo "adding the protected variable DEPLOY_SECRET to $group/$p"
+		gl POST "/projects/$enc/variables" --data-urlencode key=DEPLOY_SECRET \
+			--data-urlencode "value=deploy-$(openssl rand -hex 12)" --data-urlencode protected=true \
+			--data-urlencode masked=true >/dev/null
+	fi
 	if [ "$(status GET "/projects/$enc/repository/files/.gitlab-ci.yml?ref=main")" != 200 ]; then
 		echo "adding .gitlab-ci.yml to $group/$p"
 		gl POST "/projects/$enc/repository/files/.gitlab-ci.yml" --data-urlencode branch=main \
 			--data-urlencode "content=$ci" --data-urlencode 'commit_message=CI: one job that passes' >/dev/null
+	elif [ "$(gl GET "/projects/$enc/repository/files/.gitlab-ci.yml/raw?ref=main")" != "$(printf %s "$ci")" ]; then
+		echo "updating .gitlab-ci.yml of $group/$p"
+		gl PUT "/projects/$enc/repository/files/.gitlab-ci.yml" --data-urlencode branch=main \
+			--data-urlencode "content=$ci" --data-urlencode 'commit_message=CI: say whether DEPLOY_SECRET reached the job' >/dev/null
 	fi
 done
 
