@@ -38,6 +38,15 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 - The `skills-and-mcp` scenario: a skill and an MCP server bound to an agent
   in Multica reach the agent in the pod and work there, in both modes.
+- The `locked` scenario (`deploy/k8s/e2e/locked.sh`, against the sandbox
+  service's runtime `multica-locked`): a task in a sandbox that reaches only
+  the manager, the sandbox gateway, squid and DNS gets the LLM with its
+  member's LiteLLM key, clones and pushes its project's repository under
+  `agent/`, opens a merge request and reads its CI through the gateway's
+  MCP; the internet, other registries, `main` and git for an issue in no
+  project are refused. `deploy/locked/` deploys the gateway, LiteLLM and
+  squid in kind; the fake agent gains `SANDBOX_FAKE_LOCKED`. The manager is
+  unchanged: it runs with `SANDBOX_SERVICE_RUNTIME=multica-locked`.
 
 ## [v0.1.0] - 2026-12-06
 
