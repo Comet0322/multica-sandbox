@@ -13,5 +13,19 @@ the manager.
   place of the token, streaming the answer; one JSON audit line per call.
 - The key database of its own, keys sealed with AES-256-GCM, migrated at
   start; `sandbox-gateway key set` (from a file) and `key delete`.
+- A project's repositories (`project_resource` rows of type `github_repo`)
+  are read into the task's facts; the policy lets a task clone and fetch
+  only those of its issue's project, push only branches under `agent/` (no
+  deletes, no tags), and gives a task with no issue or no project no git.
+- `/git/<project path>.git/…`: git smart-HTTP proxied to GitLab with the
+  gateway's token, the task token as the HTTP password; a push's ref
+  updates are decided before it is forwarded and a refusal shows as
+  `[remote rejected] <ref> (<reason>)`. One audit line per call.
+- `/mcp`: an MCP server (Streamable HTTP, JSON) with
+  `create_merge_request`, `get_merge_request` and `get_pipeline_status`,
+  under the same repository rule. One audit line per tool call.
+- New settings `GATEWAY_GITLAB_URL`, `GATEWAY_GITLAB_TOKEN_FILE`,
+  `GATEWAY_GITLAB_REPO_HOST`; the Multica role needs `SELECT` on
+  `project_resource` too.
 - Compatibility: Multica v0.11 (`security/v0.11.0`), Go 1.27.4, Postgres for
-  the key database.
+  the key database, GitLab CE 19.5.8 (`deploy/gitlab/`).

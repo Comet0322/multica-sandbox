@@ -14,6 +14,7 @@ The token names one task and dies with it: Multica deletes it when the task ends
 
 ## Consequences
 
-- The gateway needs a read-only role on Multica's database (`task_token`, `agent_task_queue`, `issue`, `"user"`), and so depends on Multica's schema; the queries are pinned by tests against v0.11.
-- A task Multica attributes to no member (a legacy autopilot trigger without a creator, an owner fallback) gets no LLM.
+- The gateway needs a read-only role on Multica's database (`task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource`), and so depends on Multica's schema; the queries are pinned by tests against v0.11.
+- A task Multica attributes to no member (a legacy autopilot trigger without a creator, an owner fallback) gets no LLM and no git.
+- git reaches only the repositories the project of the task's issue lists, and a push only branches under `agent/`; a task with no issue or no project gets no git. The gateway's GitLab token can reach every project of its group, so GitLab's own protected branches stay on as a second line.
 - Every member who uses agents needs a key set in the gateway (`sandbox-gateway key set`).

@@ -1,9 +1,11 @@
 # sandbox-gateway
 
 The one service an agent in a locked sandbox may reach (besides a package
-proxy). It gives the agent an LLM with the key of the member behind its task;
-git and a merge-request MCP follow. Why it, and not the manager, holds the
-credentials: [ADR 0010](../docs/adr/0010-the-gateway-holds-the-credentials.md).
+proxy). It gives the agent an LLM with the key of the member behind its task,
+git clone and push on the repositories of its task's project, and an MCP
+server to open merge requests and read CI status. Why it, and not the
+manager, holds the credentials:
+[ADR 0010](../docs/adr/0010-the-gateway-holds-the-credentials.md).
 
 ## How it decides
 
@@ -11,47 +13,111 @@ The agent's credential is its Multica task token (`mat_…`, `MULTICA_TOKEN` in
 its environment). For each call the gateway:
 
 1. hashes the token and reads Multica's database, read-only: the task, its
-   issue and project, and the member Multica authorizes the run as
-   (`multica/`; the query and why: `.scratch/full-path-and-gateway/identity.md`);
-2. reads that member's keys from its own database (`keys/`);
+   issue and the issue's project, the project's repositories, and the member
+   Multica authorizes the run as (`multica/`; the query and why:
+   `.scratch/full-path-and-gateway/identity.md`);
+2. for an LLM call, reads that member's keys from its own database (`keys/`);
 3. asks the policy (`policy/`, a pure function), which denies an unknown
-   token (401), an ended task, a task with no member, or a member without a
-   key for the provider (403), each with its reason in `error.message`;
-4. forwards the call with the member's key in place of the token and streams
-   the answer back (`llm/`).
+   token (401), an ended task, or a task with no member (403), then applies
+   the rules of the kind of call, each denial with its reason:
+   - LLM: the gateway must hold the member's key for the provider;
+   - git read (clone, fetch) and the MCP's reads: the repository must be one
+     the project of the task's issue lists. A task not on an issue (a chat,
+     a run-only autopilot) or on an issue in no project gets no git;
+   - push: the same, and every ref it updates must be a branch under
+     `agent/`; deleting a ref and pushing a tag are refused;
+   - opening a merge request: the same repository rule, from a branch under
+     `agent/`, into the project's default branch;
+4. forwards the call with the gateway's credential in place of the token
+   (the member's LLM key, or the gateway's GitLab token) and streams the
+   answer back (`llm/`, `git/`, `mcp/` with `forge/`).
 
-| Path | Upstream | Agent's token in | Member's key put in |
+| Path | Upstream | Agent's token in | Put in |
 | --- | --- | --- | --- |
-| `/llm/anthropic/…` | `GATEWAY_ANTHROPIC_UPSTREAM` + `…` | `x-api-key` or `Authorization: Bearer` | `x-api-key` |
-| `/llm/openai/…` | `GATEWAY_OPENAI_UPSTREAM` + `…` | `Authorization: Bearer` or `x-api-key` | `Authorization: Bearer` |
+| `/llm/anthropic/…` | `GATEWAY_ANTHROPIC_UPSTREAM` + `…` | `x-api-key` or `Authorization: Bearer` | the member's key, `x-api-key` |
+| `/llm/openai/…` | `GATEWAY_OPENAI_UPSTREAM` + `…` | `Authorization: Bearer` or `x-api-key` | the member's key, `Authorization: Bearer` |
+| `/git/<project path>.git/…` | `GATEWAY_GITLAB_URL/<project path>.git/…` (`info/refs`, `git-upload-pack`, `git-receive-pack`) | the HTTP Basic password (any user name) | the GitLab token, Basic |
+| `POST /mcp` | GitLab's API | `Authorization: Bearer` | the GitLab token, `PRIVATE-TOKEN` |
 | `GET /healthz` | | | |
 
-So an agent uses `ANTHROPIC_BASE_URL=http://<gateway>/llm/anthropic` with
-`ANTHROPIC_API_KEY=$MULTICA_TOKEN`, or
-`OPENAI_BASE_URL=http://<gateway>/llm/openai/v1` with
-`OPENAI_API_KEY=$MULTICA_TOKEN`.
+### The agent's side
 
-Each call writes one JSON line to stdout (the audit): `time`, `task`,
-`member`, `provider`, `model` (when the body names one), `status`,
-`duration_ms`, and `reason` for a denial. Never a body, a token or a key.
-Errors go to stderr.
+- LLM: `ANTHROPIC_BASE_URL=http://<gateway>/llm/anthropic` with
+  `ANTHROPIC_API_KEY=$MULTICA_TOKEN`, or
+  `OPENAI_BASE_URL=http://<gateway>/llm/openai/v1` with
+  `OPENAI_API_KEY=$MULTICA_TOKEN`.
+- git: a credential helper that answers with the token, so the token stays
+  out of remote URLs, `.git/config` and the process list:
+
+  ```sh
+  git config --global credential.http://<gateway>.helper \
+    '!f() { echo username=task; echo "password=$MULTICA_TOKEN"; }; f'
+  git clone http://<gateway>/git/<group>/<project>.git
+  git push origin HEAD:agent/<name>
+  ```
+
+  A refused push shows `! [remote rejected] main -> main (sandbox gateway:
+  only branches under agent/ may be pushed, not refs/heads/main)`; any other
+  refusal shows `remote: sandbox gateway: <reason>`.
+- MCP: an HTTP server `http://<gateway>/mcp` with the header
+  `Authorization: Bearer $MULTICA_TOKEN`. Tools, each taking `repo`, the
+  GitLab project path of the clone URL:
+  - `create_merge_request` `{repo, source_branch, title, description?}`:
+    from a branch under `agent/` into the default branch;
+  - `get_merge_request` `{repo, iid}`: state, merge status, branches, head
+    pipeline;
+  - `get_pipeline_status` `{repo, branch | merge_request_iid}`: the latest
+    pipeline and its jobs' status.
+
+  A denial or a GitLab error is a result with `isError` and the reason.
+  Streamable HTTP, each POST one JSON-RPC message answered with JSON; no
+  event stream, no session.
+
+### A project's repositories
+
+Multica records them as `project_resource` rows of type `github_repo`, its
+only repository type whatever the forge (its API takes any http(s), ssh or
+git URL), with `resource_ref` `{"url": …, "ref"?: …,
+"default_branch_hint"?: …}`. The gateway reads each URL as host and path
+(`http://gitlab.example/group/app.git`, `git@gitlab.example:group/app.git`
+and the like; port, `.git` and case ignored). A request for
+`/git/<path>.git` is for the repository `GATEWAY_GITLAB_REPO_HOST/<path>`,
+so a project lists a repository the gateway serves when its URL's host is
+that name and its path the GitLab project path.
+
+### Audit
+
+Each call writes one JSON line to stdout: `msg` (`llm call`, `git call`,
+`mcp call`), `time`, `task`, `member`, `duration_ms`, `reason` for a denial,
+and
+
+- LLM: `provider`, `model` (when the body names one), `status`;
+- git: `repo`, `op` (`info/refs?service=…`, `git-upload-pack`,
+  `git-receive-pack`), `refs` a push updates (`delete <ref>` for a delete),
+  `status`;
+- MCP: `tool`, `repo`, `result` (`ok`, `denied`, `error`).
+
+Never a body, a token or a key. Errors go to stderr.
 
 ## Settings
 
 | Variable | Default | What |
 | --- | --- | --- |
 | `GATEWAY_LISTEN` | `127.0.0.1:8080` (image: `:8080`) | Address to serve on |
-| `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"` |
+| `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource` |
 | `GATEWAY_DATABASE_URL_FILE` | required | File holding the Postgres URL of the gateway's own key database; its schema is migrated at start |
 | `GATEWAY_SEAL_KEY_FILE` | required | File holding 32 random bytes in base64 (`openssl rand -base64 32`); keys are sealed with it (AES-256-GCM). Changing it makes every stored key unreadable |
 | `GATEWAY_ANTHROPIC_UPSTREAM` | `https://api.anthropic.com` | Base URL `/llm/anthropic/` forwards to |
 | `GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com` | Base URL `/llm/openai/` forwards to |
+| `GATEWAY_GITLAB_URL` | unset: no `/git/`, no `/mcp` | Base URL of the GitLab the gateway calls |
+| `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: a group access token, role Developer, scopes `api`, `read_repository`, `write_repository`, on the group of the agents' projects. Keep the default branches protected in GitLab too |
+| `GATEWAY_GITLAB_REPO_HOST` | `GATEWAY_GITLAB_URL`'s host | The host name Multica's repository URLs give that GitLab |
 
 A read-only role for Multica's database, created by its administrator:
 
 ```sql
 CREATE ROLE sandbox_gateway LOGIN PASSWORD '…';
-GRANT SELECT ON task_token, agent_task_queue, issue, "user" TO sandbox_gateway;
+GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource TO sandbox_gateway;
 ```
 
 ## Run it
@@ -59,7 +125,8 @@ GRANT SELECT ON task_token, agent_task_queue, issue, "user" TO sandbox_gateway;
 ```sh
 cd gateway
 go build ./cmd/sandbox-gateway
-GATEWAY_MULTICA_DATABASE_URL_FILE=… GATEWAY_DATABASE_URL_FILE=… GATEWAY_SEAL_KEY_FILE=… ./sandbox-gateway
+GATEWAY_MULTICA_DATABASE_URL_FILE=… GATEWAY_DATABASE_URL_FILE=… GATEWAY_SEAL_KEY_FILE=… \
+  GATEWAY_GITLAB_URL=… GATEWAY_GITLAB_TOKEN_FILE=… ./sandbox-gateway
 ```
 
 Keys, with the same database and seal key settings (the key is read from a
@@ -81,9 +148,16 @@ cd gateway && gofmt -l . && go vet ./... && go test -race ./...
 `GATEWAY_TEST_DATABASE_URL` (a Postgres the tests may create schemas in) runs
 the database tests; `GATEWAY_TEST_MULTICA_DATABASE_URL` (Multica v0.11's
 database, read-only) checks the query against the real schema. Unset, those
-tests skip.
+tests skip. The git tests run the real `git` client through the proxy
+against `git http-backend`.
 
-`scripts/live-check.sh TOKEN_FILE MEMBER_EMAIL` runs the gateway on the host
-against the kind namespace's Multica database and `cmd/fake-llm` (which
-answers with the SHA-256 prefix of the key it got), with a live task's token:
-see `.scratch/full-path-and-gateway/identity-proto.sh` for getting one.
+Live, on the host against the kind namespace's Multica:
+
+- `scripts/live-check.sh TOKEN_FILE MEMBER_EMAIL`: the LLM proxy against
+  `cmd/fake-llm` (which answers with the SHA-256 prefix of the key it got),
+  with a live task's token: see
+  `.scratch/full-path-and-gateway/identity-proto.sh` for getting one.
+- `scripts/git-live-check.sh`: clone, push and the MCP against the dev GitLab
+  (`deploy/gitlab/up.sh`, a GitLab CE in Docker on the kind network, seeded
+  with two projects, CI and a runner). It starts a manager and two tasks
+  itself, so the namespace must be free (`doctor.sh`).

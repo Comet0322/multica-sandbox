@@ -33,6 +33,23 @@ func TestKeyCommandRefusesBadArguments(t *testing.T) {
 	}
 }
 
+func TestServeRefusesBadGitLabSettings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"a URL without a token": {map[string]string{"GATEWAY_GITLAB_URL": "http://gitlab.example"}, "GATEWAY_GITLAB_TOKEN_FILE is required"},
+		"not an http URL":       {map[string]string{"GATEWAY_GITLAB_URL": "ssh://gitlab.example"}, "GATEWAY_GITLAB_URL must be an http(s) URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run(t.Context(), nil, func(k string) string { return tc.env[k] }, &bytes.Buffer{}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("serve = %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestKeySetAndDelete(t *testing.T) {
 	url, conn := pgtest.Schema(t)
 	dir := t.TempDir()

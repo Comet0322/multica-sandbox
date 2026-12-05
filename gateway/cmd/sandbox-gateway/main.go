@@ -1,5 +1,7 @@
 // Command sandbox-gateway serves agents in locked sandboxes an LLM with the
-// key of the member behind their task, and keeps those keys.
+// key of the member behind their task, git on the repositories of their
+// task's project, and an MCP for merge requests and CI status; it keeps the
+// members' LLM keys.
 //
 //	sandbox-gateway                                   serve (settings in README.md)
 //	sandbox-gateway key set -email E -provider P -key-file F
@@ -23,8 +25,11 @@ import (
 	"syscall"
 	"time"
 
+	"sandbox-gateway/forge"
+	"sandbox-gateway/git"
 	"sandbox-gateway/keys"
 	"sandbox-gateway/llm"
+	"sandbox-gateway/mcp"
 	"sandbox-gateway/multica"
 	"sandbox-gateway/policy"
 )
@@ -93,6 +98,24 @@ func upstream(env func(string) string, name, fallback string) (*url.URL, error) 
 	return u, nil
 }
 
+// forgeSettings reads the GitLab settings; a nil URL means none is set.
+func forgeSettings(env func(string) string) (base *url.URL, token, repoHost string, err error) {
+	if env("GATEWAY_GITLAB_URL") == "" {
+		return nil, "", "", nil
+	}
+	if base, err = upstream(env, "GATEWAY_GITLAB_URL", ""); err != nil {
+		return nil, "", "", err
+	}
+	if token, err = secretFile(env, "GATEWAY_GITLAB_TOKEN_FILE"); err != nil {
+		return nil, "", "", err
+	}
+	repoHost = env("GATEWAY_GITLAB_REPO_HOST")
+	if repoHost == "" {
+		repoHost = base.Hostname()
+	}
+	return base, token, repoHost, nil
+}
+
 func serve(ctx context.Context, env func(string) string, stdout, stderr io.Writer) error {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	audit := slog.New(slog.NewJSONHandler(stdout, nil))
@@ -105,6 +128,10 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		return err
 	}
 	openai, err := upstream(env, "GATEWAY_OPENAI_UPSTREAM", "https://api.openai.com")
+	if err != nil {
+		return err
+	}
+	forgeURL, forgeToken, repoHost, err := forgeSettings(env)
 	if err != nil {
 		return err
 	}
@@ -131,6 +158,17 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		Audit:     audit,
 		Log:       log,
 	}))
+	if forgeURL != nil {
+		mux.Handle("/git/", git.New(git.Config{
+			Tasks: tasks, Forge: forgeURL, Token: forgeToken, RepoHost: repoHost, Audit: audit, Log: log,
+		}))
+		mux.Handle("/mcp", mcp.New(mcp.Config{
+			Tasks: tasks, Forge: forge.New(forgeURL, forgeToken, nil), RepoHost: repoHost, Audit: audit, Log: log,
+		}))
+		log.Info("serving git and MCP", "gitlab", forgeURL.String(), "repo_host", repoHost)
+	} else {
+		log.Info("GATEWAY_GITLAB_URL is unset: no git, no MCP")
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
 	srv := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
