@@ -151,6 +151,43 @@ func TestARestartedManagerHandsATaskNotStartedAgain(t *testing.T) {
 	}
 }
 
+// A restarted manager answers a pod's heartbeat with "runtime not found" until
+// the pod registers again, and the stock daemon drops that runtime meanwhile
+// and claims for the ones it still hosts. Handed a task of the dropped
+// runtime, it would fail the task as offline. So a claim gets only a task of
+// a runtime it names; the task is handed once the daemon claims for its
+// runtime again, and runs.
+func TestARestartedManagerHandsATaskOnlyForARuntimeTheDaemonClaimsFor(t *testing.T) {
+	w := newKubeWorld(t)
+	h1 := w.manager(1, 2)
+	pods := h1.startedPods(1)
+	w.upstream.enqueueIssue("t1", "issue-1")
+	h1.dispatch()
+	if err := h1.pool.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h1.stop()
+
+	h2 := w.manager(1, 2)
+	pods[0].h = h2
+	if got := pods[0].pollFor("runtime-b"); len(got) != 0 {
+		t.Fatalf("a claim for runtime-b alone got %v, want nothing: t1 is runtime-a's", got)
+	}
+	if got := pods[0].pollFor("runtime-a", "runtime-b"); !slices.Equal(got, []string{"t1"}) {
+		t.Fatalf("a claim for runtime-a got %v, want t1", got)
+	}
+	if code := pods[0].report("t1", "start"); code != http.StatusOK {
+		t.Fatalf("t1's start: %d", code)
+	}
+	if code := pods[0].report("t1", "complete"); code != http.StatusOK {
+		t.Fatalf("t1's completion: %d", code)
+	}
+	h2.wantEnded("t1", "pod reported complete")
+	if why, failed := w.upstream.failureOf("t1"); failed {
+		t.Fatalf("t1 failed: %s", why)
+	}
+}
+
 // While the database cannot be written, no pod is handed a task, nothing
 // more is claimed, and /readyz and the inventory say why; once it can, the
 // manager carries on.

@@ -413,8 +413,15 @@ func (p *simPod) claimBatch() []string {
 // IDs it was handed.
 func (p *simPod) pollBatch() []string {
 	p.h.t.Helper()
+	return p.pollFor("runtime-a")
+}
+
+// pollFor plays the daemon's machine-level claim for these runtimes alone and
+// returns the task IDs it was handed.
+func (p *simPod) pollFor(runtimeIDs ...string) []string {
+	p.h.t.Helper()
 	status, raw := p.call(http.MethodPost, "/api/daemon/tasks/claim", map[string]any{
-		"daemon_id": "pod-" + p.name, "runtime_ids": []string{"runtime-a"}, "max_tasks": 4,
+		"daemon_id": "pod-" + p.name, "runtime_ids": runtimeIDs, "max_tasks": 4,
 	})
 	if status != http.StatusOK {
 		p.h.t.Fatalf("batch claim: status %d: %s", status, raw)
