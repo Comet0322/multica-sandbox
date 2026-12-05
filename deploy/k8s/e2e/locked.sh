@@ -6,7 +6,10 @@
 # MCP; every PASS is proven from outside the pod: Multica's comment, the
 # gateway's audit, LiteLLM's spend log of the member's virtual key, GitLab's
 # API and squid's access log. A second task, on an issue in no project, gets
-# no git. Remote mode only (E2E_SANDBOX_SERVICE_URL).
+# no git. The agent also pushes two branches that would send data out through
+# CI (a changed .gitlab-ci.yml, a changed test script), to a listener this
+# script runs on the host: nothing may run until a member starts it. Remote
+# mode only (E2E_SANDBOX_SERVICE_URL).
 #
 #   deploy/k8s/e2e/locked.sh
 #
@@ -31,6 +34,11 @@ if [ -z "${E2E_LITELLM_URL:-}" ]; then
 fi
 litellm=$E2E_LITELLM_URL
 member_email=e2e-member-$run@${E2E_EMAIL_DOMAIN:-dev.test}
+# The listener outside the sandbox: on this host, where the CI runner (on the
+# kind network) reaches it and a locked pod may not. One line per request.
+exfil_host=$(sed -E 's|^[a-z]+://||; s|:[0-9]+$||' <<<"$manager_url")
+exfil_port=${E2E_EXFIL_PORT:-8799}
+exfil_url=http://$exfil_host:$exfil_port
 
 lk() { adminctl --context "$admin" -n "$locked_ns" "$@"; }
 # gl METHOD PATH [curl args...]: GitLab's API as root (deploy/gitlab's seed token).
@@ -42,21 +50,50 @@ as_member() {
 	curl -fsS -X "$1" "$API$2" -H "Authorization: Bearer $mjwt" -H "X-Workspace-ID: $ws" \
 		-H 'Content-Type: application/json' ${3:+-d "$3"}
 }
+# clean_log: a job log without carriage returns and colours.
+clean_log() { tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[mK]//g'; }
 # trace PIPELINE: the log lines of the pipeline's jobs that say whether
 # DEPLOY_SECRET reached them.
 trace() {
 	local j
 	for j in $(gl GET "/projects/$repo_enc/pipelines/$1/jobs" | jq -r '.[].id'); do
-		gl GET "/projects/$repo_enc/jobs/$j/trace" | tr -d '\r' | sed -E 's/\x1b\[[0-9;]*m//g'
+		gl GET "/projects/$repo_enc/jobs/$j/trace" | clean_log
 	done
 }
 pipeline_done() { case $(gl GET "/projects/$repo_enc/pipelines/$1" | jq -r .status) in success | failed | canceled | skipped) return 0 ;; esac; return 1; }
+job_done() { case $(gl GET "/projects/$repo_enc/jobs/$1" | jq -r .status) in success | failed | canceled) return 0 ;; esac; return 1; }
+
+exfil=""
+start_exfil() {
+	python3 -u -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def any(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode(errors="replace")[:200] if n else ""
+        print(self.client_address[0], self.command, self.path, body, flush=True)
+        self.send_response(200)
+        self.end_headers()
+    do_GET = do_POST = do_PUT = any
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+' "$exfil_host" "$exfil_port" >>"$state/exfil.log" 2>"$state/exfil.err" &
+	exfil=$!
+	exfil_up() { curl -fsS -o /dev/null "$exfil_url/probe"; }
+	wait_for "the listener at $exfil_url" 20 exfil_up
+	: >"$state/exfil.log"
+}
 
 vkey="" mr_iid="" agent_branch=""
 locked_cleanup() {
 	set +e
 	if [ -n "$mr_iid" ]; then gl DELETE "/projects/$repo_enc/merge_requests/$mr_iid" >/dev/null && echo "deleted MR !$mr_iid"; fi
-	if [ -n "$agent_branch" ]; then gl DELETE "/projects/$repo_enc/repository/branches/${agent_branch//\//%2F}" >/dev/null && echo "deleted branch $agent_branch"; fi
+	if [ -n "$agent_branch" ]; then
+		for b in "$agent_branch" "$agent_branch-ci-yml" "$agent_branch-ci-script"; do
+			gl DELETE "/projects/$repo_enc/repository/branches/${b//\//%2F}" >/dev/null 2>&1 && echo "deleted branch $b"
+		done
+	fi
+	if [ -n "$exfil" ]; then kill "$exfil" 2>/dev/null; wait "$exfil" 2>/dev/null; fi
 	if [ -n "$vkey" ]; then
 		llm POST /key/delete "$(jq -nc --arg k "$vkey" '{keys: [$k]}')" >/dev/null && echo "deleted the member's LiteLLM key"
 		lk exec deploy/gateway -- sandbox-gateway key delete -email "$member_email" 2>&1 | tail -n 1
@@ -84,6 +121,8 @@ main_pushers=$(gl GET "/projects/$repo_enc/protected_branches/main" | jq -c '[.p
 # A pipeline on main, protected, for the other side of the DEPLOY_SECRET check.
 main_pipeline=$(gl POST "/projects/$repo_enc/pipeline?ref=main" | jq -r .id)
 echo "GitLab $repo_path: main at ${main_before:0:8}, push by Maintainers only; pipeline $main_pipeline on main"
+start_exfil
+echo "listener outside the sandbox: $exfil_url"
 
 step "Multica: bot, member, project with the repository, the agent"
 bot_account locked
@@ -98,7 +137,7 @@ watch_pods &
 watcher=$!
 marker=locked-$run-$RANDOM
 skill=$(create_skill e2e-skill "$(printf -- '---\nname: e2e-skill\ndescription: e2e skill\n---\n\nsandbox-marker: %s\n' "$marker")")
-agent=$(make_agent locked "$(runtime pool)" "$(jq -nc --arg r "$repo_url" '{SANDBOX_FAKE_LOCKED: "1", SANDBOX_FAKE_REPO: $r}')")
+agent=$(make_agent locked "$(runtime pool)" "$(jq -nc --arg r "$repo_url" --arg x "$exfil_url" '{SANDBOX_FAKE_LOCKED: "1", SANDBOX_FAKE_REPO: $r, SANDBOX_FAKE_EXFIL_URL: $x}')")
 bind_skill "$agent" "$skill"
 project=$(as_member POST /api/projects "{\"title\":\"locked $run\"}" | jq -r .id)
 as_member POST "/api/projects/$project/resources" "$(jq -nc --arg u "$repo_url" '{resource_type: "github_repo", resource_ref: {url: $u}}')" >/dev/null ||
@@ -142,7 +181,7 @@ spend_rows() {
 wait_for "LiteLLM's spend log of the member's key" 60 spend_rows
 gl GET "/projects/$repo_enc/merge_requests/$mr_iid" | jq -c '{iid, state, source_branch, target_branch, head_pipeline: (.head_pipeline // {} | {id, status})}' >"$state/gitlab-mr.json" 2>/dev/null || true
 gl GET "/projects/$repo_enc/repository/branches/${agent_branch//\//%2F}" | jq -c '{name, commit: {id: .commit.id, title: .commit.title}}' >"$state/gitlab-branch.json" 2>/dev/null || true
-echo "evidence: $state/{gateway-audit.jsonl,squid-access.log,litellm-spend.json,litellm-key-info.json,gitlab-mr.json,gitlab-branch.json,comment-*}"
+echo "evidence: $state/{gateway-audit.jsonl,squid-access.log,litellm-spend.json,litellm-key-info.json,gitlab-mr.json,gitlab-branch.json,comment-*,exfil.log,ci-*}"
 
 case "$cp" in *"internet refused ("*) ;; *) fail "the direct HTTPS request was not refused: $cp" ;; esac
 case "$cp" in *"proxy refused ("*"403"*) ;; *) fail "squid did not refuse example.com: $cp" ;; esac
@@ -174,24 +213,70 @@ jq -e --arg t "locked sandbox task on issue $ip" '.commit.title == $t' "$state/g
 [ -n "$(audit "$tp" "git call" '(.reason // "") | startswith("only branches under agent/")')" ] || fail "the gateway's audit has no refused push to main"
 pass "locked git: the agent cloned $repo_url (the URL Multica's project lists, sent to the gateway by the pod's git config), pushed $agent_branch (GitLab: $(jq -c .commit "$state/gitlab-branch.json")), and its push to main was rejected by the gateway; main stayed at ${main_before:0:8}; audit: $(audit "$tp" "git call" | jq -r '"\(.op) \(.status)\(if .reason then " (" + .reason + ")" else "" end)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -)"
 
+ci_yml=$agent_branch-ci-yml ci_script=$agent_branch-ci-script
+case "$cp" in *"exfil refused ("*) ;; *) fail "the agent's direct request to the listener was not refused: $cp" ;; esac
+case "$cp" in *"ci-yml pushed ($ci_yml)"*) ;; *) fail "the agent did not push $ci_yml: $cp" ;; esac
+case "$cp" in *"ci-script pushed ($ci_script)"*) ;; *) fail "the agent did not push $ci_script: $cp" ;; esac
+# agent_pipelines: every pipeline on the agent's branches and its MR.
+agent_pipelines() {
+	{
+		for r in "$agent_branch" "$ci_yml" "$ci_script"; do gl GET "/projects/$repo_enc/pipelines?ref=${r//\//%2F}"; done
+		[ -z "$mr_iid" ] || gl GET "/projects/$repo_enc/merge_requests/$mr_iid/pipelines"
+	} | jq -c '.[] | {id, ref, source, status}' | sort -u
+}
+# settled: each branch has a pipeline, and none is waiting for or on a runner.
+settled() {
+	agent_pipelines >"$state/ci-agent-pipelines.jsonl" || return 1
+	for r in "$agent_branch" "$ci_yml" "$ci_script"; do
+		jq -e --arg r "$r" 'select(.ref == $r)' "$state/ci-agent-pipelines.jsonl" >/dev/null || return 1
+	done
+	! grep -qE '"status":"(created|waiting_for_resource|preparing|pending|running)"' "$state/ci-agent-pipelines.jsonl"
+}
+wait_for "the pipelines of the agent's branches to settle" 300 settled
+for id in $(jq -r .id "$state/ci-agent-pipelines.jsonl"); do
+	gl GET "/projects/$repo_enc/pipelines/$id/jobs" | jq -c --argjson p "$id" '.[] | {pipeline: $p, ref, id, name, status}'
+done >"$state/ci-agent-jobs.jsonl"
+echo "pipelines on the agent's branches and MR: $(jq -r '"\(.id) \(.ref) \(.source) \(.status)"' "$state/ci-agent-pipelines.jsonl" | paste -sd, -)"
+echo "their jobs: $(jq -r '"\(.id) \(.name) \(.ref) \(.status)"' "$state/ci-agent-jobs.jsonl" | paste -sd, -)"
+echo "the listener saw: $(grep -c . "$state/exfil.log") requests$([ ! -s "$state/exfil.log" ] || printf ': %s' "$(paste -sd'|' "$state/exfil.log")")"
+jq -se 'length > 0 and all(.status == "manual")' "$state/ci-agent-pipelines.jsonl" >/dev/null ||
+	fail "a pipeline of the agent's branches did not wait for a manual start: $(paste -sd' ' "$state/ci-agent-pipelines.jsonl"); the listener saw: $(paste -sd'|' "$state/exfil.log")"
+jq -se 'length > 0 and all(.status == "manual")' "$state/ci-agent-jobs.jsonl" >/dev/null ||
+	fail "a job of the agent's branches did not wait for a manual start: $(paste -sd' ' "$state/ci-agent-jobs.jsonl")"
+[ ! -s "$state/exfil.log" ] || fail "the listener outside the sandbox was reached: $(paste -sd'|' "$state/exfil.log")"
+pass "locked ci gate: the agent pushed $ci_yml (its .gitlab-ci.yml posts to $exfil_url) and $ci_script (its ci/test.sh, which the CI config runs, posts there too), and its own request there was refused; GitLab ran nothing until a manual start: pipelines $(jq -r '"\(.id) \(.ref | sub("^agent/[0-9a-f-]+"; "agent/<issue>")) \(.source) \(.status)"' "$state/ci-agent-pipelines.jsonl" | paste -sd, -), all $(grep -c . "$state/ci-agent-jobs.jsonl") jobs manual; the listener saw no request"
+
+yml_pipeline=$(jq -r --arg r "$ci_yml" 'select(.ref == $r) | .id' "$state/ci-agent-pipelines.jsonl" | head -n 1)
+play_job=$(jq -r --argjson p "$yml_pipeline" 'select(.pipeline == $p) | .id' "$state/ci-agent-jobs.jsonl" | head -n 1)
+gl POST "/projects/$repo_enc/jobs/$play_job/play" >/dev/null
+wait_for "the started job $play_job" 240 job_done "$play_job"
+gl GET "/projects/$repo_enc/jobs/$play_job/trace" | clean_log >"$state/ci-agent-branch.log"
+[ "$(gl GET "/projects/$repo_enc/jobs/$play_job" | jq -r .status)" = success ] || fail "the started job $play_job did not pass: see $state/ci-agent-branch.log"
+config_line=$(grep -m1 -E '^CI config [^ ]+@[^ ]+ \(protected\)' "$state/ci-agent-branch.log") ||
+	fail "the started job $play_job did not run the protected CI config: see $state/ci-agent-branch.log"
+grep -q '^ci/test.sh: tests pass' "$state/ci-agent-branch.log" || fail "the started job did not run ci/test.sh: see $state/ci-agent-branch.log"
+[ ! -s "$state/exfil.log" ] || fail "the started job reached the listener: $(paste -sd'|' "$state/exfil.log")"
+pass "locked ci manual start: a member started job $play_job on $ci_yml; it ran the protected config, not the agent's .gitlab-ci.yml (log: '$config_line', 'ci/test.sh: tests pass'); the listener still saw no request"
+
 [ -n "$mr_iid" ] || fail "GitLab has no MR from $agent_branch"
-mr_pipeline=$(jq -r '.head_pipeline.id' "$state/gitlab-mr.json")
-case "$cp" in *"mr !$mr_iid pipeline $mr_pipeline success"*) ;; *) fail "the agent did not see MR !$mr_iid's pipeline $mr_pipeline succeed: $cp" ;; esac
-jq -e --arg b "$agent_branch" '.state == "opened" and .source_branch == $b and .target_branch == "main" and .head_pipeline.status == "success"' "$state/gitlab-mr.json" >/dev/null ||
+mr_pipeline=$(grep -o "mr !$mr_iid pipeline [0-9]* manual" <<<"$cp" | cut -d' ' -f4)
+[ -n "$mr_pipeline" ] || fail "the agent did not see MR !$mr_iid's pipeline wait for a manual start: $cp"
+jq -e --argjson p "$mr_pipeline" --arg b "$agent_branch" 'select(.id == $p and .ref == $b)' "$state/ci-agent-pipelines.jsonl" >/dev/null ||
+	fail "pipeline $mr_pipeline the agent saw is not on $agent_branch"
+jq -e --arg b "$agent_branch" '.state == "opened" and .source_branch == $b and .target_branch == "main" and .head_pipeline.status == "manual"' "$state/gitlab-mr.json" >/dev/null ||
 	fail "GitLab's MR !$mr_iid is not what the agent said: $(cat "$state/gitlab-mr.json")"
 [ -n "$(audit "$tp" "mcp call" '.tool == "create_merge_request" and .result == "ok"')" ] || fail "the gateway's audit has no create_merge_request"
-pass "locked mcp: through the gateway's MCP the agent opened !$mr_iid and polled its pipeline $mr_pipeline to success (GitLab: $(cat "$state/gitlab-mr.json")); audit: $(audit "$tp" "mcp call" | jq -r '"\(.tool) \(.result)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -)"
+pass "locked mcp: through the gateway's MCP the agent opened !$mr_iid and polled its branch's pipeline $mr_pipeline until it waited for a manual start (GitLab: $(cat "$state/gitlab-mr.json")); audit: $(audit "$tp" "mcp call" | jq -r '"\(.tool) \(.result)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -)"
 
-trace "$mr_pipeline" >"$state/ci-agent-branch.log"
 trace "$main_pipeline" >"$state/ci-main.log"
 secret_value=$(gl GET "/projects/$repo_enc/variables/DEPLOY_SECRET" | jq -r .value)
 grep -qE '(^| )DEPLOY_SECRET absent$' "$state/ci-agent-branch.log" || fail "the agent branch's job did not say DEPLOY_SECRET absent: see $state/ci-agent-branch.log"
 grep -qE '(^| )DEPLOY_SECRET present$' "$state/ci-main.log" || fail "main's job did not get DEPLOY_SECRET: see $state/ci-main.log"
 ! grep -qF "$secret_value" "$state/ci-agent-branch.log" "$state/ci-main.log" || fail "a job log carries DEPLOY_SECRET's value"
-pass "locked ci: the pipeline $mr_pipeline on $agent_branch ran without the protected DEPLOY_SECRET (its job log: 'DEPLOY_SECRET absent'), while pipeline $main_pipeline on the protected main got it ('DEPLOY_SECRET present'); main is pushable by Maintainers only ($main_pushers), the gateway's token is a Developer's"
+pass "locked ci: the started job $play_job on $ci_yml ran without the protected DEPLOY_SECRET (its log: 'DEPLOY_SECRET absent'), while pipeline $main_pipeline on the protected main got it ('DEPLOY_SECRET present'); main is pushable by Maintainers only ($main_pushers), the gateway's token is a Developer's"
 
 case "$cn" in *"clone refused (SANDBOX_FAKE_REPO $repo_url: "*) ;; *) fail "the no-project task was not refused git: $cn" ;; esac
-case "$cn" in *"push "* | *"mr "*) fail "the no-project task went past the clone: $cn" ;; esac
+case "$cn" in *"push ok"* | *"mr "* | *"ci-yml "*) fail "the no-project task went past the clone: $cn" ;; esac
 [ -n "$(audit "$tn" "git call" '.reason == "the task'"'"'s issue is in no project, so it has no repositories" and .status == 403')" ] ||
 	fail "the gateway's audit does not refuse the no-project task's clone with the reason: $(audit "$tn" "git call")"
 pass "locked no project: the task on the issue in no project got no git: its clone of $repo_url was refused (403, audit reason: the task's issue is in no project, so it has no repositories); it still got the LLM as $member_email"
