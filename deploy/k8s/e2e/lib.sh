@@ -38,6 +38,11 @@ else
 	manager_url=http://$gw:$pod_port
 fi
 ADMIN=http://127.0.0.1:$admin_port
+# The MCP echo server of the skills-and-mcp scenario runs on this host beside
+# the manager, so the pods reach it the same way (on the sandbox service's
+# kind deployment its runtime's egress must allow this port, README.md).
+mcp_port=${E2E_MCP_PORT:-8798}
+mcp_url=${E2E_MCP_URL:-${manager_url%:*}:$mcp_port/mcp}
 # The Deployment that owns the pods (SANDBOX_POD_OWNER), when the kubeconfig
 # may read it; the kind namespace has sandbox-e2e-owner (deploy/k8s/dev).
 owner=${E2E_OWNER_DEPLOYMENT-sandbox-e2e-owner}
@@ -319,11 +324,61 @@ task_error() { tasks "$1" | jq -rs --argjson n "$2" '.[$n-1].error // ""'; }
 # last_comment ISSUE: the fake agent's latest comment on ISSUE.
 last_comment() { call GET "/api/issues/$1/comments" | jq -r '.[]? | .content' | grep '^sandbox-fake: agent ran' | tail -n 1; }
 
+# --- skills and MCP servers ------------------------------------------------------
+
+# create_skill NAME CONTENT: a workspace skill in $ws; prints its ID.
+create_skill() {
+	call POST /api/skills "$(jq -nc --arg n "$1" --arg c "$2" '{name: $n, description: "e2e skill", content: $c}')" | jq -r .id
+}
+# bind_skill AGENT SKILL: give the skill to the agent (a skill in the library reaches nobody).
+bind_skill() { call POST "/api/agents/$1/skills/add" "{\"skill_ids\":[\"$2\"]}" >/dev/null; }
+# create_mcp_server NAME CONFIG_JSON: an MCP server in $ws's library, as the
+# object under a name in mcpServers; prints its ID. Its config is write-only:
+# Multica never shows it again.
+create_mcp_server() {
+	call POST "/api/workspaces/$ws/mcp-servers" "$(jq -nc --arg n "$1" --argjson c "$2" '{name: $n, config: $c}')" | jq -r .id
+}
+# bind_mcp AGENT SERVER: give the server to the agent.
+bind_mcp() { call POST "/api/agents/$1/mcp-servers" "{\"server_id\":\"$2\"}" >/dev/null; }
+
+# start_mcp_echo: run deploy/fake/mcp-echo on this host, behind a bearer secret
+# of this run's own (in $mcp_secret and $state/mcp-secret), and wait until it
+# answers.
+mcpecho=""
+start_mcp_echo() {
+	[ -n "$mcpecho" ] && return 0
+	mcp_secret=$(openssl rand -hex 16)
+	(umask 077 && printf '%s' "$mcp_secret" >"$state/mcp-secret")
+	(cd "$root" && go build -o "$state/mcp-echo" ./deploy/fake/mcp-echo)
+	MCP_ECHO_SECRET_FILE=$state/mcp-secret MCP_ECHO_LISTEN=0.0.0.0:$mcp_port "$state/mcp-echo" >>"$state/mcp-echo.log" 2>&1 &
+	mcpecho=$!
+	mcp_up() { curl -fsS -H "Authorization: Bearer $mcp_secret" -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "http://127.0.0.1:$mcp_port/mcp"; }
+	wait_for "the MCP echo server on port $mcp_port" 20 mcp_up
+}
+stop_mcp_echo() {
+	[ -n "$mcpecho" ] || return 0
+	kill "$mcpecho" 2>/dev/null || true
+	wait "$mcpecho" 2>/dev/null || true
+	mcpecho=""
+}
+# pod_logs: the logs of every pod of the manager's, through the admin context
+# (the manager's own kubeconfig may not read logs). Empty without one.
+pod_logs() {
+	[ -n "$admin" ] || return 0
+	if [ -n "$remote" ]; then
+		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' |
+			while read -r n p; do adminctl --context "$admin" -n "$n" logs "$p" --all-containers 2>/dev/null; done
+	else
+		adminctl --context "$admin" -n "$NS" logs -l "$LABEL" --all-containers --tail=-1 2>/dev/null
+	fi
+}
+
 # --- teardown ----------------------------------------------------------------
 
 teardown() {
 	set +eu
 	[ -n "${watcher:-}" ] && kill "$watcher" 2>/dev/null
+	stop_mcp_echo
 	stop_manager
 	step "teardown"
 	delete_managed_pods
@@ -387,5 +442,10 @@ privacy() {
 	done
 	grep -q 'sandbox-fake: agent ran in sandbox ' "$out" || fail "no agent comment names the neutral hostname"
 	grep -oE 'agent ran in [^ ]+' "$out" | sort -u | grep -vx 'agent ran in sandbox' && fail "an agent ran on another hostname"
-	pass "privacy: none of $n pod names or $(echo "$ips" | grep -c .) pod IPs appear in $(wc -c <"$out") bytes of Multica's runtimes, issues, comments, task runs and messages; agents saw the hostname 'sandbox'"
+	secret=""
+	if [ -s "$state/mcp-secret" ]; then
+		grep -qF "$(cat "$state/mcp-secret")" "$out" && fail "Multica shows the MCP server's secret"
+		secret="; the MCP server's secret appears nowhere"
+	fi
+	pass "privacy: none of $n pod names or $(echo "$ips" | grep -c .) pod IPs appear in $(wc -c <"$out") bytes of Multica's runtimes, issues, comments, task runs and messages; agents saw the hostname 'sandbox'$secret"
 }

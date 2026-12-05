@@ -19,6 +19,11 @@
 #                        the task runs and is not failed
 #   handoff-on-one-pod   agent B lands on the held pod and finds agent A's
 #                        unpushed branch
+#   skills-and-mcp       a skill and an MCP server bound to an agent in
+#                        Multica reach the agent in the pod and work there
+#                        (a host MCP server behind a bearer secret, called
+#                        from the pod); an agent with none bound sees neither;
+#                        the secret is not shown by Multica or logged
 #   budget               a full budget deletes an idle pool runtime pod
 #                        before a held one, and never a pod within another
 #                        department's guarantee
@@ -178,6 +183,47 @@ tx2=$(wait_tasks "$x" 2 completed 180)
 [ "$(lease_pod "$tx2")" = "$px" ] || fail "agent B ran on $(lease_pod "$tx2"), want the held pod $px"
 last_comment "$x" | grep -q 'branch handoff found' || fail "agent B did not find A's branch: $(last_comment "$x")"
 pass "handoff on one pod: agent B landed on the held pod $px and found agent A's unpushed branch"
+
+# --- skills and MCP ------------------------------------------------------------
+step "skills and MCP: what Multica binds to an agent reaches it in the pod"
+ws=$wsa
+start_mcp_echo
+marker=bound-$run-$RANDOM
+skill=$(create_skill e2e-skill "$(printf -- '---\nname: e2e-skill\ndescription: e2e skill\n---\n\nsandbox-marker: %s\n' "$marker")")
+server=$(create_mcp_server mcp-echo "$(jq -nc --arg u "$mcp_url" --arg s "$mcp_secret" '{type: "http", url: $u, headers: {Authorization: ("Bearer " + $s)}}')")
+[ -n "$skill" ] && [ "$skill" != null ] && [ -n "$server" ] && [ "$server" != null ] || fail "could not create the skill ($skill) or the MCP server ($server) in Multica"
+agent_env=$(jq -nc --arg m "$marker" '{SANDBOX_FAKE_MCP_ARG: $m}')
+with=$(make_agent with-skill-mcp "$rta" "$agent_env")
+without=$(make_agent without-skill-mcp "$rta" "$agent_env")
+bind_skill "$with" "$skill"
+bind_mcp "$with" "$server"
+s1=$(new_issue "skills and mcp" "$with")
+wait_tasks "$s1" 1 completed 180 >/dev/null
+c=$(last_comment "$s1")
+case "$c" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the agent with its marker: $c" ;; esac
+case "$c" in *"; mcp mcp-echo: echo $marker (tools echo)"*) ;; *) fail "the agent did not get an answer from the bound MCP server: $c" ;; esac
+# The library entries reach nobody until bound: the agent without them sees neither.
+s2=$(new_issue "skills and mcp, nothing bound" "$without")
+wait_tasks "$s2" 1 completed 180 >/dev/null
+c2=$(last_comment "$s2")
+case "$c2" in *"e2e-skill"* | *"mcp-echo"*) fail "the agent with nothing bound got the skill or the MCP server: $c2" ;; esac
+# The server's secret stays between Multica, the manager's relay and the pod's
+# daemon: not in the manager's log, its audit log, or any pod's log.
+leaked=""
+for f in "$state/manager.log" "$state/audit.jsonl" "$state/pods-seen"; do
+	grep -qF "$mcp_secret" "$f" && leaked="$leaked $f"
+done
+if [ -n "$admin" ]; then
+	pod_logs >"$state/pod-logs"
+	[ -s "$state/pod-logs" ] || fail "no pod logs to check for the MCP secret"
+	grep -qF "$mcp_secret" "$state/pod-logs" && leaked="$leaked pod-logs"
+	logs="the pods' logs ($(wc -l <"$state/pod-logs") lines)"
+else
+	logs="pod logs not checked (no admin context)"
+fi
+[ -z "$leaked" ] || fail "the MCP server's secret appears in:$leaked"
+stop_mcp_echo
+pass "skills-and-mcp: the agent with the skill and MCP server bound saw 'skill e2e-skill (marker $marker)' and 'mcp mcp-echo: echo $marker'; the agent with none bound saw neither; the secret is not in the manager's log, its audit log or $logs"
 
 # --- budget --------------------------------------------------------------------
 step "budget: 3 pods"

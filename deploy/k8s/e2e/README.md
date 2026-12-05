@@ -20,6 +20,7 @@ The scenarios, in the order they run:
 | Restart | The manager is stopped while a task runs and started again; the task completes, and the new manager relays its completion to Multica. |
 | Restart before start | The manager, without the wake socket so a pod takes its task only at its next poll, is killed (`SIGKILL`) right after it placed a task on a pod; Multica shows the task dispatched, not started. The new manager restores the task as placed (or handed) from its database, hands it to the pod, and the task completes; it is never failed or retried. |
 | Handoff on one pod | Agent B, handed agent A's issue while A's pod is held, lands on that pod and finds A's unpushed branch. |
+| Skills and MCP | A workspace skill and a workspace MCP server (`deploy/fake/mcp-echo`, run on this host behind a bearer secret) are bound to an agent through Multica's API. Its comment carries `skill e2e-skill (marker <run>)`, read from the skill file the daemon wrote in the task directory, and `mcp mcp-echo: echo <run>`, the answer to `initialize`, `tools/list` and `tools/call echo` that the fake agent made from the pod with the `--mcp-config` file's URL and header. An agent with neither bound sees neither. The secret is not in Multica's output, the manager's logs or the pods' logs. Real Claude Code loading a Multica skill is not checked. |
 | Budget | With 3 pods all in use, a task of department b deletes department a's idle pod, not a's or b's held pods. With b's guarantee raised to 2, a task of a deletes a's own held pod, never one of b's. |
 | Owner | Every pod is owned by the owner Deployment (`sandbox-e2e-owner` in the kind namespace), not blocking its deletion. On kind, deleting that Deployment has Kubernetes delete every pod it owned; it is then put back from `deploy/k8s/dev/owner.yaml`. Skipped when the kubeconfig cannot read the Deployment. |
 | Pod that cannot start | With a template whose image does not exist, the pods break at once: one pod at a time tries, a task stays queued in Multica, the inventory shows `broken` with a permanent `image` failure, and `/readyz` returns 503. On kind, the image is then loaded: pods start again without a restart and the task completes. Set `E2E_KIND_CLUSTER` to name the kind cluster; without one, the recovery is skipped. |
@@ -53,6 +54,7 @@ The scripts read these settings from the environment:
 | `E2E_CODE` | from `deploy/k8s/dev/.state/backend.env` | The backend's `MULTICA_DEV_VERIFICATION_CODE`: the scripts sign in a bot account of their own with it, so the backend must be a test backend. |
 | `E2E_EMAIL_DOMAIN` | `dev.test` | Domain of the bot account's address (`e2e-<run>@<domain>`). |
 | `E2E_MANAGER_URL` | the kind network's gateway, port `E2E_POD_PORT` | How the pods reach the manager on this host. |
+| `E2E_MCP_PORT`, `E2E_MCP_URL` | `8798`, the manager's host at that port | The MCP echo server of the Skills and MCP scenario (listens on all interfaces) and the URL pods reach it at. |
 | `E2E_POD_PORT`, `E2E_ADMIN_PORT` | `8796`, `8797` | The manager's pod listener (all interfaces) and admin API (loopback). |
 | `E2E_POD_IMAGE` | `multica-sandbox-pod:kube-fake` | The fake-agent pod image, as the namespace pulls it. |
 | `E2E_PULL_POLICY` | `Never` | Its pull policy; `IfNotPresent` for an image in a registry. |
@@ -97,6 +99,8 @@ E2E_SANDBOX_SERVICE_URL=http://127.0.0.1:18090 \
 E2E_SANDBOX_SERVICE_KEY_FILE=<sandbox-service>/deploy/dev/.state/client-manager \
 .claude/skills/verify-sandbox-manager/scripts/e2e.sh scenarios
 ```
+
+The service's `multica` runtime lets its pods reach the host only at the manager's port (its `RUNTIME_EGRESS` file, `deploy/dev/.state/egress-multica.yaml`); the Skills and MCP scenario also needs the MCP echo port (`E2E_MCP_PORT`, 8798) in that file.
 
 The run's sandboxes carry `sandbox-manager/instance=e2e-<run>` in their
 metadata: the scripts check pods by asking the service for them, and delete
