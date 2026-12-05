@@ -9,6 +9,7 @@ pods, the daemon, the backend and the Kubernetes API are real.
 | --- | --- | --- |
 | `smoke.sh` | One pool task and one clean task complete on real pods; no pod detail reaches Multica | under a minute |
 | `scenarios.sh` | Every scenario below | about 5 minutes |
+| `locked.sh` | A task in a locked sandbox (see [Locked sandbox](#locked-sandbox)); against the sandbox service only | about 3 minutes |
 
 The scenarios, in the order they run:
 
@@ -30,7 +31,8 @@ The fake agent (`deploy/fake/fake-claude`) stands in for a real CLI: it
 comments on its issue with the hostname, the files earlier tasks left on the
 pod, and, with `SANDBOX_FAKE_BRANCH`, whether a branch is in the pod's repo
 cache. `SANDBOX_FAKE_MEMORY` and `SANDBOX_FAKE_SLEEP` make it use memory or
-take time.
+take time. `SANDBOX_FAKE_LOCKED` adds the locked sandbox's checks to its
+comment (the list is at the top of `deploy/fake/fake-claude`).
 
 ## Running against the local kind namespace
 
@@ -106,6 +108,47 @@ The run's sandboxes carry `sandbox-manager/instance=e2e-<run>` in their
 metadata: the scripts check pods by asking the service for them, and delete
 them at the end. The owner and cannot-start scenarios are skipped: the
 service's runtime holds the template and owns the pods.
+
+## Locked sandbox
+
+`locked.sh` runs the manager on the sandbox service's runtime
+`multica-locked` (`E2E_SANDBOX_SERVICE_RUNTIME`, its default here), whose
+pods reach only the manager, the sandbox gateway, squid and DNS. It needs
+`deploy/gitlab/up.sh`, `deploy/locked/up.sh` and that runtime
+(`deploy/locked/README.md`), and the admin context (it reads the gateway's
+and squid's logs and sets the member's key in the gateway).
+
+A member who is not the runtime's owner joins the run's workspace, makes a
+project listing `sandbox-dev/app-a` (`github_repo`, `{"url":
+"http://sandbox-dev-gitlab/sandbox-dev/app-a.git"}`) and two issues for a
+`SANDBOX_FAKE_LOCKED` agent with a bound skill: one in the project, one in
+none. The member gets a LiteLLM virtual key, kept by the gateway. Each
+`PASS` is read from outside the pod:
+
+| PASS | Proven by |
+| --- | --- |
+| internet | the comment (direct HTTPS timed out, squid answered 403) and squid's log (`CONNECT example.com:443 403`) |
+| npm | the comment (`is-number@7.0.0`) and squid's log (tunnels to `registry.npmjs.org:443` only) |
+| llm | the comment (the mock model's answer), the gateway's audit (the member, `/v1/chat/completions`, 200) and LiteLLM's spend log rows on the member's virtual key (matched by its SHA-256, the member as user) and the key's spend |
+| git | the comment, GitLab's API (the branch `agent/<issue>` with the agent's commit; `main` unmoved) and the audit (the push, and the push to `main` refused with the reason) |
+| mcp | the comment (`mr !N pipeline P success`), GitLab's API (the MR from `agent/<issue>` into `main`, its head pipeline `success`) and the audit |
+| ci | the job logs: `DEPLOY_SECRET absent` on the agent branch's pipeline, `present` on a pipeline the run starts on the protected `main`; the value in neither; `main` pushable by Maintainers only |
+| no project | the comment (clone refused, no push) and the audit (403, `the task's issue is in no project, so it has no repositories`) |
+| skill | the comment (`skill e2e-skill (marker <run>)`) |
+| privacy | the virtual key is in none of the manager's logs, the gateway's log, squid's log or the comments |
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `E2E_LOCKED_STATE` | `~/.local/state/sandbox-dev-locked` | `deploy/locked`'s secrets (LiteLLM's master key) |
+| `E2E_GITLAB_STATE`, `E2E_GITLAB_API` | `~/.local/state/sandbox-dev-gitlab`, `http://127.0.0.1:18929/api/v4` | The dev GitLab's seed token and API |
+| `E2E_LITELLM_URL` | the kind node's address, port 30400 | LiteLLM's admin API |
+| `E2E_LOCKED_REPO_URL` | `http://sandbox-dev-gitlab/sandbox-dev/app-a.git` | The project's repository |
+
+The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `squid-access.log`,
+`litellm-spend.json`, `litellm-key-info.json`, `gitlab-mr.json`,
+`gitlab-branch.json`, `ci-agent-branch.log`, `ci-main.log` and the two
+comments. On exit the run deletes its MR, its branch, the member's LiteLLM
+key and the gateway's copy, then tears down as the other scripts do.
 
 ## Refusals
 
