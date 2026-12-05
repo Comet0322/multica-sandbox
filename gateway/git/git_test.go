@@ -27,6 +27,14 @@ func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, err
 	return t[token], nil
 }
 
+// targets is what GitLab tells of a repository, by "<email> <path>"; a
+// pair it does not list gets the zero Target.
+type targets map[string]policy.Target
+
+func (t targets) Target(_ context.Context, email, path string) (policy.Target, error) {
+	return t[email+" "+path], nil
+}
+
 const forgeToken = "glpat-the-gateways-own"
 
 // forge is a real smart-HTTP git server (git http-backend) holding the bare
@@ -123,11 +131,12 @@ type gateway struct {
 	mu    *sync.Mutex
 }
 
-func newGateway(t *testing.T, f *forge, facts tasks) gateway {
+func newGateway(t *testing.T, f *forge, facts tasks, tg targets) gateway {
 	var mu sync.Mutex
 	audit := &bytes.Buffer{}
 	h := git.New(git.Config{
 		Tasks:    facts,
+		Targets:  tg,
 		Forge:    f.url,
 		Token:    forgeToken,
 		RepoHost: "gitlab.example",
@@ -170,7 +179,10 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	live := policy.TaskFacts{State: policy.TaskLive, TaskID: "t1", IssueID: "i1", ProjectID: "p1",
 		Repos: []policy.Repo{policy.RepoOf("gitlab.example", "group/app-a")}, Member: member}
 	noProject := policy.TaskFacts{State: policy.TaskLive, TaskID: "t2", IssueID: "i2", Member: member}
-	gw := newGateway(t, f, tasks{"mat_live": live, "mat_noproject": noProject})
+	ciConfig := live
+	ciConfig.TaskID, ciConfig.Repos = "t3", []policy.Repo{policy.RepoOf("gitlab.example", "group/app-b")}
+	gw := newGateway(t, f, tasks{"mat_live": live, "mat_noproject": noProject, "mat_ciconfig": ciConfig},
+		targets{"ana@example.com group/app-b": {CIConfig: true}})
 	repoA, repoB := gw.url+"/git/group/app-a.git", gw.url+"/git/group/App-B.git"
 	work := t.TempDir()
 	clone := filepath.Join(work, "a")
@@ -249,6 +261,10 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	expect("push to a repo outside the project", out, ok, false, "gitlab.example/group/app-b is not a repository of the task's project")
 	out, ok = run("mat_noproject", "clone", "-q", repoA, filepath.Join(work, "c"))
 	expect("clone from a task whose issue is in no project", out, ok, false, policy.ReasonNoProject)
+	out, ok = run("mat_ciconfig", "clone", "-q", gw.url+"/git/group/app-b.git", filepath.Join(work, "ci"))
+	expect("clone the CI config project", out, ok, true)
+	out, ok = run("mat_ciconfig", "-C", clone, "push", repoB, "HEAD:agent/x")
+	expect("push to the CI config project", out, ok, false, "remote: sandbox gateway: gitlab.example/group/app-b holds the projects' CI configuration, which no agent may change")
 	out, ok = run("mat_unknown", "clone", "-q", repoA, filepath.Join(work, "d"))
 	expect("clone with an unknown token", out, ok, false, "Authentication failed")
 	out, ok = run("", "clone", "-q", repoA, filepath.Join(work, "e"))
@@ -308,7 +324,7 @@ func TestBadCalls(t *testing.T) {
 	f := newForge(t)
 	live := policy.TaskFacts{State: policy.TaskLive, TaskID: "t1", IssueID: "i1", ProjectID: "p1",
 		Repos: []policy.Repo{policy.RepoOf("gitlab.example", "group/app-a")}, Member: &policy.Member{Email: "ana@example.com"}}
-	gw := newGateway(t, f, tasks{"mat_live": live})
+	gw := newGateway(t, f, tasks{"mat_live": live}, targets{})
 	const zero, one = "0000000000000000000000000000000000000000", "1111111111111111111111111111111111111111"
 	pkt := func(s string) string { return hex4(len(s)+4) + s }
 	for name, tc := range map[string]struct {

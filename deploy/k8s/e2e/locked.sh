@@ -244,7 +244,7 @@ jq -se 'length > 0 and all(.status == "manual")' "$state/ci-agent-pipelines.json
 jq -se 'length > 0 and all(.status == "manual")' "$state/ci-agent-jobs.jsonl" >/dev/null ||
 	fail "a job of the agent's branches did not wait for a manual start: $(paste -sd' ' "$state/ci-agent-jobs.jsonl")"
 [ ! -s "$state/exfil.log" ] || fail "the listener outside the sandbox was reached: $(paste -sd'|' "$state/exfil.log")"
-pass "locked ci gate: the agent pushed $ci_yml (its .gitlab-ci.yml posts to $exfil_url) and $ci_script (its ci/test.sh, which the CI config runs, posts there too), and its own request there was refused; GitLab ran nothing until a manual start: pipelines $(jq -r '"\(.id) \(.ref | sub("^agent/[0-9a-f-]+"; "agent/<issue>")) \(.source) \(.status)"' "$state/ci-agent-pipelines.jsonl" | paste -sd, -), all $(grep -c . "$state/ci-agent-jobs.jsonl") jobs manual; the listener saw no request"
+pass "locked ci gate: the agent pushed $ci_yml (its .gitlab-ci.yml posts to $exfil_url) and $ci_script (its ci/test.sh, which the CI config runs, posts there too), and its own request there was refused; GitLab ran nothing until a manual start: pipelines $(jq -r '"\(.id) \(.ref | sub("^agent/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; "agent/<issue>")) \(.source) \(.status)"' "$state/ci-agent-pipelines.jsonl" | paste -sd, -), all $(grep -c . "$state/ci-agent-jobs.jsonl") jobs manual; the listener saw no request"
 
 yml_pipeline=$(jq -r --arg r "$ci_yml" 'select(.ref == $r) | .id' "$state/ci-agent-pipelines.jsonl" | head -n 1)
 play_job=$(jq -r --argjson p "$yml_pipeline" 'select(.pipeline == $p) | .id' "$state/ci-agent-jobs.jsonl" | head -n 1)
@@ -252,21 +252,22 @@ gl POST "/projects/$repo_enc/jobs/$play_job/play" >/dev/null
 wait_for "the started job $play_job" 240 job_done "$play_job"
 gl GET "/projects/$repo_enc/jobs/$play_job/trace" | clean_log >"$state/ci-agent-branch.log"
 [ "$(gl GET "/projects/$repo_enc/jobs/$play_job" | jq -r .status)" = success ] || fail "the started job $play_job did not pass: see $state/ci-agent-branch.log"
-config_line=$(grep -m1 -E '^CI config [^ ]+@[^ ]+ \(protected\)' "$state/ci-agent-branch.log") ||
+config_line=$(grep -m1 -oE 'CI config [^ ]+@[^ ]+ \(protected\)$' "$state/ci-agent-branch.log") ||
 	fail "the started job $play_job did not run the protected CI config: see $state/ci-agent-branch.log"
-grep -q '^ci/test.sh: tests pass' "$state/ci-agent-branch.log" || fail "the started job did not run ci/test.sh: see $state/ci-agent-branch.log"
+grep -qE '(^| )ci/test.sh: tests pass$' "$state/ci-agent-branch.log" || fail "the started job did not run ci/test.sh: see $state/ci-agent-branch.log"
 [ ! -s "$state/exfil.log" ] || fail "the started job reached the listener: $(paste -sd'|' "$state/exfil.log")"
 pass "locked ci manual start: a member started job $play_job on $ci_yml; it ran the protected config, not the agent's .gitlab-ci.yml (log: '$config_line', 'ci/test.sh: tests pass'); the listener still saw no request"
 
 [ -n "$mr_iid" ] || fail "GitLab has no MR from $agent_branch"
 mr_pipeline=$(grep -o "mr !$mr_iid pipeline [0-9]* manual" <<<"$cp" | cut -d' ' -f4)
 [ -n "$mr_pipeline" ] || fail "the agent did not see MR !$mr_iid's pipeline wait for a manual start: $cp"
-jq -e --argjson p "$mr_pipeline" --arg b "$agent_branch" 'select(.id == $p and .ref == $b)' "$state/ci-agent-pipelines.jsonl" >/dev/null ||
-	fail "pipeline $mr_pipeline the agent saw is not on $agent_branch"
+# GitLab lists a merge request's pipelines under its source branch too.
+jq -e --argjson p "$mr_pipeline" --arg b "$agent_branch" --arg m "refs/merge-requests/$mr_iid/head" 'select(.id == $p and (.ref == $b or .ref == $m))' "$state/ci-agent-pipelines.jsonl" >/dev/null ||
+	fail "pipeline $mr_pipeline the agent saw is neither on $agent_branch nor of !$mr_iid"
 jq -e --arg b "$agent_branch" '.state == "opened" and .source_branch == $b and .target_branch == "main" and .head_pipeline.status == "manual"' "$state/gitlab-mr.json" >/dev/null ||
 	fail "GitLab's MR !$mr_iid is not what the agent said: $(cat "$state/gitlab-mr.json")"
 [ -n "$(audit "$tp" "mcp call" '.tool == "create_merge_request" and .result == "ok"')" ] || fail "the gateway's audit has no create_merge_request"
-pass "locked mcp: through the gateway's MCP the agent opened !$mr_iid and polled its branch's pipeline $mr_pipeline until it waited for a manual start (GitLab: $(cat "$state/gitlab-mr.json")); audit: $(audit "$tp" "mcp call" | jq -r '"\(.tool) \(.result)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -)"
+pass "locked mcp: through the gateway's MCP the agent opened !$mr_iid and polled the latest pipeline of its branch, $mr_pipeline, until it waited for a manual start (GitLab: $(cat "$state/gitlab-mr.json")); audit: $(audit "$tp" "mcp call" | jq -r '"\(.tool) \(.result)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -)"
 
 trace "$main_pipeline" >"$state/ci-main.log"
 secret_value=$(gl GET "/projects/$repo_enc/variables/DEPLOY_SECRET" | jq -r .value)

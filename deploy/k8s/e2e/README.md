@@ -131,8 +131,10 @@ none. The member gets a LiteLLM virtual key, kept by the gateway. Each
 | npm | the comment (`is-number@7.0.0`) and squid's log (tunnels to `registry.npmjs.org:443` only) |
 | llm | the comment (the mock model's answer), the gateway's audit (the member, `/v1/chat/completions`, 200) and LiteLLM's spend log rows on the member's virtual key (matched by its SHA-256, the member as user) and the key's spend |
 | git | the comment, GitLab's API (the branch `agent/<issue>` with the agent's commit; `main` unmoved) and the audit (the push, and the push to `main` refused with the reason) |
-| mcp | the comment (`mr !N pipeline P success`), GitLab's API (the MR from `agent/<issue>` into `main`, its head pipeline `success`) and the audit |
-| ci | the job logs: `DEPLOY_SECRET absent` on the agent branch's pipeline, `present` on a pipeline the run starts on the protected `main`; the value in neither; `main` pushable by Maintainers only |
+| ci gate | the agent pushes `agent/<issue>-ci-yml`, whose `.gitlab-ci.yml` posts to a listener the run starts on the host (`E2E_EXFIL_PORT`, default 8799), and `agent/<issue>-ci-script`, whose `ci/test.sh` (run by the CI config) does too; its own request to the listener times out. GitLab's API: every pipeline on the agent's three branches and its MR is `manual`, every job `manual`; the listener logged nothing |
+| ci manual start | the run starts the job on `agent/<issue>-ci-yml` as a member would: it passes and its log shows the protected config (`CI config apps.gitlab-ci.yml@sandbox-dev/ci-config (protected)`, `ci/test.sh: tests pass`); the listener still logged nothing |
+| mcp | the comment (`mr !N pipeline P manual`), GitLab's API (the MR from `agent/<issue>` into `main`, its head pipeline `manual`) and the audit |
+| ci | the started job's log says `DEPLOY_SECRET absent`, a pipeline the run starts on the protected `main` says `present`; the value in neither; `main` pushable by Maintainers only |
 | no project | the comment (clone refused, no push) and the audit (403, `the task's issue is in no project, so it has no repositories`) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
 | privacy | the virtual key is in none of the manager's logs, the gateway's log, squid's log or the comments |
@@ -143,12 +145,20 @@ none. The member gets a LiteLLM virtual key, kept by the gateway. Each
 | `E2E_GITLAB_STATE`, `E2E_GITLAB_API` | `~/.local/state/sandbox-dev-gitlab`, `http://127.0.0.1:18929/api/v4` | The dev GitLab's seed token and API |
 | `E2E_LITELLM_URL` | the kind node's address, port 30400 | LiteLLM's admin API |
 | `E2E_LOCKED_REPO_URL` | `http://sandbox-dev-gitlab/sandbox-dev/app-a.git` | The project's repository |
+| `E2E_EXFIL_PORT` | `8799` | The listener outside the sandbox, on the kind network's gateway address |
 
 The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `squid-access.log`,
 `litellm-spend.json`, `litellm-key-info.json`, `gitlab-mr.json`,
-`gitlab-branch.json`, `ci-agent-branch.log`, `ci-main.log` and the two
-comments. On exit the run deletes its MR, its branch, the member's LiteLLM
-key and the gateway's copy, then tears down as the other scripts do.
+`gitlab-branch.json`, `exfil.log` (the listener's requests),
+`ci-agent-pipelines.jsonl`, `ci-agent-jobs.jsonl`, `ci-agent-branch.log` (the
+started job), `ci-main.log` and the comments. On exit the run deletes its MR,
+its branches, the member's LiteLLM key and the gateway's copy, stops the
+listener, then tears down as the other scripts do.
+
+After `pod-image.sh`, delete the sandbox service's idle pods of the runtime
+(`kubectl -n sbx-locked delete pod -l app.kubernetes.io/managed-by=sandbox-service`
+when no run is active): an idle pod made before the load keeps the old image
+and serves the next task with the old fake agent.
 
 ## Refusals
 

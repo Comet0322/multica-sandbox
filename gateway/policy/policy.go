@@ -57,6 +57,19 @@ type TaskFacts struct {
 	Repos []Repo
 	// Member is nil when Multica names no member behind the task.
 	Member *Member
+	// Target is what the gateway learned of the repository the request
+	// names; empty for an LLM call.
+	Target Target
+}
+
+// Target is what the gateway learns, for each request, of the repository
+// it names, from GitLab and its own settings (forge.Target). Nothing of it
+// is cached.
+type Target struct {
+	// CIConfig: the repository holds the CI configuration of the agents'
+	// projects (GATEWAY_GITLAB_CI_CONFIG_PROJECTS), which no agent may
+	// change.
+	CIConfig bool
 }
 
 // Kind is what a request asks the gateway for.
@@ -157,6 +170,15 @@ func inTheProject(f TaskFacts, r Request) string {
 	return fmt.Sprintf("%s is not a repository of the task's project", r.Repo)
 }
 
+// notCIConfig: the repository is not one that holds the projects' CI
+// configuration.
+func notCIConfig(f TaskFacts, r Request) string {
+	if f.Target.CIConfig {
+		return fmt.Sprintf("%s holds the projects' CI configuration, which no agent may change", r.Repo)
+	}
+	return ""
+}
+
 // byKind holds each kind's rules, checked after identity.
 var byKind = map[Kind][]rule{
 	LLM: {func(f TaskFacts, _ Request) string {
@@ -166,7 +188,7 @@ var byKind = map[Kind][]rule{
 		return ""
 	}},
 	RepoRead: {inTheProject},
-	Push: {inTheProject, func(_ TaskFacts, r Request) string {
+	Push: {inTheProject, notCIConfig, func(_ TaskFacts, r Request) string {
 		for _, u := range r.Updates {
 			if !strings.HasPrefix(u.Ref, AgentBranches) {
 				return fmt.Sprintf("only branches under agent/ may be pushed, not %s", u.Ref)
@@ -177,7 +199,7 @@ var byKind = map[Kind][]rule{
 		}
 		return ""
 	}},
-	OpenMergeRequest: {inTheProject, func(_ TaskFacts, r Request) string {
+	OpenMergeRequest: {inTheProject, notCIConfig, func(_ TaskFacts, r Request) string {
 		if !strings.HasPrefix("refs/heads/"+r.Branch, AgentBranches) {
 			return fmt.Sprintf("a merge request's source branch must be under agent/, not %q", r.Branch)
 		}

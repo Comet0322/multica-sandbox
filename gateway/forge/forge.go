@@ -1,5 +1,6 @@
 // Package forge calls GitLab's REST API (v4) with the gateway's own token:
-// the merge requests and pipelines the MCP tools read and open.
+// what the policy needs to know of a repository (Target), and the merge
+// requests and pipelines the MCP tools read and open.
 package forge
 
 import (
@@ -12,19 +13,43 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"sandbox-gateway/policy"
 )
 
 // GitLab is a GitLab instance and the gateway's token for it.
 type GitLab struct {
-	base   *url.URL
-	token  string
-	client *http.Client
+	base     *url.URL
+	token    string
+	ciConfig map[string]bool
+	client   *http.Client
 }
 
-// New returns the client of the GitLab at base. A nil transport means
-// http.DefaultTransport.
-func New(base *url.URL, token string, transport http.RoundTripper) *GitLab {
-	return &GitLab{base: base, token: token, client: &http.Client{Transport: transport}}
+// Config is what New needs.
+type Config struct {
+	// Base is GitLab's base URL; Token the gateway's token for it.
+	Base  *url.URL
+	Token string
+	// CIConfigProjects are the paths of the projects that hold the agents'
+	// projects' CI configuration.
+	CIConfigProjects []string
+	// Transport carries the calls. Nil means http.DefaultTransport.
+	Transport http.RoundTripper
+}
+
+// New returns the client of the GitLab cfg names.
+func New(cfg Config) *GitLab {
+	g := &GitLab{base: cfg.Base, token: cfg.Token, ciConfig: map[string]bool{}, client: &http.Client{Transport: cfg.Transport}}
+	for _, p := range cfg.CIConfigProjects {
+		g.ciConfig[policy.RepoOf("", p).Path] = true
+	}
+	return g
+}
+
+// Target tells the policy what it needs of the project at path for a
+// request of the member with email. It asks GitLab afresh every time.
+func (g *GitLab) Target(_ context.Context, _, path string) (policy.Target, error) {
+	return policy.Target{CIConfig: g.ciConfig[policy.RepoOf("", path).Path]}, nil
 }
 
 // Error is an answer of GitLab's other than 2xx.

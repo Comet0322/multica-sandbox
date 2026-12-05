@@ -10,9 +10,10 @@
 # data in named volumes. GitLab answers the host on 127.0.0.1:$PORT.
 #
 # Seeded: the group sandbox-dev with projects app-a and app-b (main
-# protected, a protected CI variable DEPLOY_SECRET), each with a test
-# script ci/test.sh and a .gitlab-ci.yml whose one job runs it and passes in
-# seconds; an instance runner (shell
+# protected, a protected CI variable DEPLOY_SECRET, a test script
+# ci/test.sh), whose CI config is apps.gitlab-ci.yml in the project
+# ci-config (main: no one pushes), one job that runs the test script and
+# waits for a manual start on agent/ branches; an instance runner (shell
 # executor); a group access token for the gateway (Developer; api,
 # read_repository, write_repository). Secrets go to $STATE (mode 700, outside
 # any checkout): root-password, seed-token (root, api, 2 days), gateway-token.
@@ -131,9 +132,87 @@ if [ "$(status GET "/groups/$group")" != 200 ]; then
 fi
 group_id=$(gl GET "/groups/$group" | jq -r .id)
 
-# The job says whether the protected DEPLOY_SECRET reached it, never its
-# value (masked in the log anyway), and runs the project's test script, a
-# file in the repository like any project's tests.
+# project NAME: the project $group/NAME exists, its default branch main.
+project() {
+	local enc="$group%2F$1"
+	[ "$(status GET "/projects/$enc")" = 200 ] && return 0
+	echo "creating project $group/$1"
+	gl POST /projects --data-urlencode "name=$1" --data-urlencode "path=$1" --data-urlencode "namespace_id=$group_id" \
+		--data-urlencode visibility=private --data-urlencode initialize_with_readme=true --data-urlencode default_branch=main >/dev/null
+	for _ in $(seq 30); do [ "$(status GET "/projects/$enc/repository/branches/main")" = 200 ] && break; sleep 1; done
+}
+# protect_main PROJECT PUSH_LEVEL: main is protected, pushed by PUSH_LEVEL (0
+# no one, 40 Maintainers), merged by Maintainers.
+protect_main() {
+	local now
+	now=$(gl GET "/projects/$1/protected_branches/main" | jq -c '[.push_access_levels[]?.access_level]')
+	[ "$now" = "[$2]" ] && return 0
+	echo "protecting main of ${1//%2F//}: push by level $2"
+	gl DELETE "/projects/$1/protected_branches/main" >/dev/null 2>&1 || true
+	gl POST "/projects/$1/protected_branches" --data-urlencode name=main \
+		--data-urlencode "push_access_level=$2" --data-urlencode merge_access_level=40 >/dev/null
+}
+# put_file PROJECT PATH CONTENT: the file on main holds CONTENT. Not even root
+# may push a main that no one may push, so main's protection is lifted for the
+# write; the caller protects it again (protect_main).
+put_file() {
+	local enc=$1 f=${2//\//%2F} m
+	if [ "$(status GET "/projects/$enc/repository/files/$f?ref=main")" != 200 ]; then
+		m=POST
+	elif [ "$(gl GET "/projects/$enc/repository/files/$f/raw?ref=main")" != "$(printf %s "$3")" ]; then
+		m=PUT
+	else
+		return 0
+	fi
+	echo "writing $2 of ${enc//%2F//}"
+	gl DELETE "/projects/$enc/protected_branches/main" >/dev/null 2>&1 || true
+	gl "$m" "/projects/$enc/repository/files/$f" --data-urlencode branch=main \
+		--data-urlencode "content=$3" --data-urlencode "commit_message=Seed $2" >/dev/null
+}
+
+# The CI configuration of the agents' projects lives in a project of its own,
+# ci-config, whose main no one may push and which the gateway never lets an
+# agent change (GATEWAY_GITLAB_CI_CONFIG_PROJECTS). Each project reads its
+# config from there (its CI/CD setting ci_config_path), so the .gitlab-ci.yml
+# a branch carries is not read. Every job on a branch under agent/, or in a
+# merge request from one, waits for a member to start it, so a test script an
+# agent changed runs only once a person has chosen to run it. Pipeline
+# variables are refused (no one may set them), so a push option cannot steer
+# the rules. The job says whether the protected DEPLOY_SECRET reached it,
+# never its value (masked in the log anyway), and runs the project's test
+# script, a file in the repository like any project's tests.
+ci_config=ci-config
+ci_file=apps.gitlab-ci.yml
+gated_ci='# The CI of the sandbox-dev projects (ci_config_path '"$ci_file@$group/$ci_config"'):
+# a project'"'"'s own .gitlab-ci.yml is not read. Jobs on a branch under
+# agent/, and in a merge request from one, wait for a member to start them.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.agent-gate:
+  rules:
+    - if: $CI_COMMIT_BRANCH =~ /^agent\// || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^agent\//
+      when: manual
+    - when: on_success
+
+test:
+  extends: .agent-gate
+  script:
+    - echo "CI config '"$ci_file@$group/$ci_config"' (protected)"
+    - echo "CI of $CI_PROJECT_PATH at $CI_COMMIT_SHORT_SHA on $CI_COMMIT_REF_NAME (protected ref $CI_COMMIT_REF_PROTECTED)"
+    - if [ -n "$DEPLOY_SECRET" ]; then echo "DEPLOY_SECRET present"; else echo "DEPLOY_SECRET absent"; fi
+    - sh ci/test.sh
+'
+project "$ci_config"
+put_file "$group%2F$ci_config" "$ci_file" "$gated_ci"
+protect_main "$group%2F$ci_config" 0
+
+# What each project's repository holds: its tests, and the .gitlab-ci.yml it
+# had before its CI moved to ci-config (kept, unread, for an agent to change).
 ci='test:
   script:
     - echo "CI of $CI_PROJECT_PATH at $CI_COMMIT_SHORT_SHA on $CI_COMMIT_REF_NAME (protected ref $CI_COMMIT_REF_PROTECTED)"
@@ -145,33 +224,14 @@ test_script='#!/bin/sh
 echo "ci/test.sh: tests pass"
 sleep 2
 '
-# put_file PROJECT PATH CONTENT: the file on main holds CONTENT.
-put_file() {
-	local enc=$1 f=${2//\//%2F}
-	if [ "$(status GET "/projects/$enc/repository/files/$f?ref=main")" != 200 ]; then
-		echo "adding $2 to ${enc//%2F//}"
-		gl POST "/projects/$enc/repository/files/$f" --data-urlencode branch=main \
-			--data-urlencode "content=$3" --data-urlencode "commit_message=Add $2" >/dev/null
-	elif [ "$(gl GET "/projects/$enc/repository/files/$f/raw?ref=main")" != "$(printf %s "$3")" ]; then
-		echo "updating $2 of ${enc//%2F//}"
-		gl PUT "/projects/$enc/repository/files/$f" --data-urlencode branch=main \
-			--data-urlencode "content=$3" --data-urlencode "commit_message=Update $2" >/dev/null
-	fi
-}
 for p in app-a app-b; do
 	enc="$group%2F$p"
-	if [ "$(status GET "/projects/$enc")" != 200 ]; then
-		echo "creating project $group/$p"
-		gl POST /projects --data-urlencode "name=$p" --data-urlencode "path=$p" --data-urlencode "namespace_id=$group_id" \
-			--data-urlencode visibility=private --data-urlencode initialize_with_readme=true --data-urlencode default_branch=main >/dev/null
-		for _ in $(seq 30); do [ "$(status GET "/projects/$enc/repository/branches/main")" = 200 ] && break; sleep 1; done
-	fi
-	# The default branch stays protected (push and merge: Maintainers), so the
-	# gateway's Developer token cannot push it whatever the gateway decides.
-	if [ "$(status GET "/projects/$enc/protected_branches/main")" != 200 ]; then
-		echo "protecting main in $group/$p"
-		gl POST "/projects/$enc/protected_branches" --data-urlencode name=main \
-			--data-urlencode push_access_level=40 --data-urlencode merge_access_level=40 >/dev/null
+	project "$p"
+	settings=$(gl GET "/projects/$enc" | jq -r '"\(.ci_config_path) \(.ci_pipeline_variables_minimum_override_role)"')
+	if [ "$settings" != "$ci_file@$group/$ci_config no_one_allowed" ]; then
+		echo "$group/$p: CI config from $ci_file@$group/$ci_config, no pipeline variables"
+		gl PUT "/projects/$enc" --data-urlencode "ci_config_path=$ci_file@$group/$ci_config" \
+			--data-urlencode ci_pipeline_variables_minimum_override_role=no_one_allowed >/dev/null
 	fi
 	# A deploy credential as a protected, masked CI variable: pipelines on
 	# protected branches get it, a pipeline on an agent/ branch does not.
@@ -183,6 +243,9 @@ for p in app-a app-b; do
 	fi
 	put_file "$enc" ci/test.sh "$test_script"
 	put_file "$enc" .gitlab-ci.yml "$ci"
+	# The default branch stays protected (push and merge: Maintainers), so the
+	# gateway's Developer token cannot push it whatever the gateway decides.
+	protect_main "$enc" 40
 done
 
 # The runner: registered once, its config in the runner's volume.

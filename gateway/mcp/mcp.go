@@ -197,8 +197,16 @@ type denial string
 
 func (d denial) Error() string { return string(d) }
 
-// decide returns the policy's denial of req, or nil.
-func decide(facts policy.TaskFacts, req policy.Request) error {
+// decide returns the policy's denial of req, or nil, once it has learned
+// what the policy needs of req's repository.
+func (s *server) decide(ctx context.Context, facts policy.TaskFacts, req policy.Request) error {
+	if facts.State == policy.TaskLive && facts.Member != nil {
+		t, err := s.cfg.Forge.Target(ctx, facts.Member.Email, req.Repo.Path)
+		if err != nil {
+			return fmt.Errorf("GitLab cannot be read: %w", err)
+		}
+		facts.Target = t
+	}
 	if d := policy.Decide(facts, req); !d.Allow {
 		return denial(d.Reason)
 	}
@@ -237,7 +245,7 @@ var tools = []tool{
 				return nil, errors.New("repo, source_branch and title are required")
 			}
 			repo := policy.RepoOf(s.cfg.RepoHost, a.Repo)
-			if err := decide(facts, policy.Request{Kind: policy.OpenMergeRequest, Repo: repo, Branch: a.SourceBranch}); err != nil {
+			if err := s.decide(ctx, facts, policy.Request{Kind: policy.OpenMergeRequest, Repo: repo, Branch: a.SourceBranch}); err != nil {
 				return nil, err
 			}
 			target, err := s.cfg.Forge.DefaultBranch(ctx, repo.Path)
@@ -258,7 +266,7 @@ var tools = []tool{
 				return nil, errors.New("repo and iid are required")
 			}
 			repo := policy.RepoOf(s.cfg.RepoHost, a.Repo)
-			if err := decide(facts, policy.Request{Kind: policy.RepoRead, Repo: repo}); err != nil {
+			if err := s.decide(ctx, facts, policy.Request{Kind: policy.RepoRead, Repo: repo}); err != nil {
 				return nil, err
 			}
 			return s.cfg.Forge.MergeRequest(ctx, repo.Path, a.IID)
@@ -276,7 +284,7 @@ var tools = []tool{
 				return nil, errors.New("repo and one of branch or merge_request_iid are required")
 			}
 			repo := policy.RepoOf(s.cfg.RepoHost, a.Repo)
-			if err := decide(facts, policy.Request{Kind: policy.RepoRead, Repo: repo}); err != nil {
+			if err := s.decide(ctx, facts, policy.Request{Kind: policy.RepoRead, Repo: repo}); err != nil {
 				return nil, err
 			}
 			p, err := s.cfg.Forge.LatestPipeline(ctx, repo.Path, a.Branch, a.MergeRequestIID)

@@ -25,10 +25,12 @@ its environment). For each call the gateway:
    - git read (clone, fetch) and the MCP's reads: the repository must be one
      the project of the task's issue lists. A task not on an issue (a chat,
      a run-only autopilot) or on an issue in no project gets no git;
-   - push: the same, and every ref it updates must be a branch under
-     `agent/`; deleting a ref and pushing a tag are refused;
-   - opening a merge request: the same repository rule, from a branch under
-     `agent/`, into the project's default branch;
+   - push: the same, the repository must not be one that holds the
+     projects' CI configuration (`GATEWAY_GITLAB_CI_CONFIG_PROJECTS`), and
+     every ref it updates must be a branch under `agent/`; deleting a ref
+     and pushing a tag are refused;
+   - opening a merge request: the same repository rules, from a branch
+     under `agent/`, into the project's default branch;
 4. forwards the call with the gateway's credential in place of the token
    (the member's LLM key, or the gateway's GitLab token) and streams the
    answer back (`llm/`, `git/`, `mcp/` with `forge/`).
@@ -114,6 +116,7 @@ Never a body, a token or a key. Errors go to stderr.
 | `GATEWAY_GITLAB_URL` | unset: no `/git/`, no `/mcp` | Base URL of the GitLab the gateway calls |
 | `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: a group access token, role Developer, scopes `api`, `read_repository`, `write_repository`, on the group of the agents' projects. Keep the default branches protected in GitLab too (see below) |
 | `GATEWAY_GITLAB_REPO_HOST` | `GATEWAY_GITLAB_URL`'s host | The host name Multica's repository URLs give that GitLab |
+| `GATEWAY_GITLAB_CI_CONFIG_PROJECTS` | none | The paths of the projects that hold the agent projects' CI config, comma-separated (dev: `sandbox-dev/ci-config`); no agent may push to them or open a merge request in them (see CI below) |
 
 A read-only role for Multica's database, created by its administrator:
 
@@ -130,12 +133,57 @@ project: the group token reaches every project of the group. So, in GitLab:
 - keep every default branch protected (push and merge: Maintainers), so even
   a gateway bug cannot push `main` with the Developer token;
 - keep deploy credentials in protected CI variables: a pipeline on an
-  `agent/` branch, which runs at once on every push, does not get them (the
-  locked e2e scenario checks this from a job's log);
+  `agent/` branch does not get them (the locked e2e scenario checks this
+  from a job's log);
+- gate CI on agent branches (next section);
 - when the group holds more than the agents' projects, prefer one project
   access token per project (or a GitLab push rule limiting branch names to
   `agent/`) over one group token. The gateway takes one token today; a token
   per project is a change to `forge/` and the settings.
+
+### CI: nothing an agent pushes runs until a member starts it
+
+The CI runner has the network the sandbox lacks. Without a gate, an agent
+gets out through git: it pushes an `agent/` branch whose `.gitlab-ci.yml`
+sends data anywhere, or whose test script, which the project's unchanged CI
+config runs, does. Before the gate both ran at once in the locked e2e
+scenario and reached a listener outside the sandbox. The gate, as GitHub's
+Copilot agent does by default (a person approves the workflows of its pull
+requests), with nothing beyond a project's own settings:
+
+1. The projects' CI config lives in a project of its own (dev:
+   `sandbox-dev/ci-config`), whose default branch no one may push. Each
+   agent project names its file there in **Settings > CI/CD > General
+   pipelines > CI/CD configuration file**, `<file>@<group>/<project>` (API:
+   `ci_config_path`). GitLab then never reads the `.gitlab-ci.yml` a branch
+   carries.
+2. That config makes every job on a branch under `agent/`, and in a merge
+   request from one, `when: manual`:
+
+   ```yaml
+   .agent-gate:
+     rules:
+       - if: $CI_COMMIT_BRANCH =~ /^agent\// || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^agent\//
+         when: manual
+       - when: on_success
+   ```
+
+   Every job `extends: .agent-gate`. The pipeline then shows `manual` until a
+   member with the right to run it presses play, after reading what the
+   branch changed (a test script included).
+3. Pipeline variables are refused (**Settings > CI/CD > Variables >
+   Minimum role to use pipeline variables: No one allowed**, API
+   `ci_pipeline_variables_minimum_override_role=no_one_allowed`): a push
+   option `-o ci.variable=…` could otherwise feed the rules. With it, such a
+   push created no pipeline (seen on the dev GitLab 19.5.8).
+4. The gateway refuses every push and merge request to the config project
+   (`GATEWAY_GITLAB_CI_CONFIG_PROJECTS`), even when a Multica project lists
+   it, with the reason `<repo> holds the projects' CI configuration, which no
+   agent may change`; clones of it are allowed.
+
+`deploy/gitlab/up.sh` seeds all four; the locked e2e scenario proves that
+neither way out runs until a manual start, and that a started job runs the
+protected config.
 
 ## Run it
 

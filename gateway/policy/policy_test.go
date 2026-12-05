@@ -30,6 +30,9 @@ func TestDecide(t *testing.T) {
 		return policy.Request{Kind: policy.OpenMergeRequest, Repo: r, Branch: branch}
 	}
 	agentX := policy.RefUpdate{Ref: "refs/heads/agent/x"}
+	ciConfig := inProject
+	ciConfig.Target.CIConfig = true
+	ciConfigReason := "gitlab.example/group/app-a holds the projects' CI configuration, which no agent may change"
 	notInProject := "gitlab.example/group/app-b is not a repository of the task's project"
 
 	for name, tc := range map[string]struct {
@@ -78,6 +81,13 @@ func TestDecide(t *testing.T) {
 		"push with no issue":                 {live, push(repoA, agentX), false, policy.ReasonNoIssue},
 		"push, issue in no project":          {issueNoProject, push(repoA, agentX), false, policy.ReasonNoProject},
 		"push from an ended task":            {ended, push(repoA, agentX), false, policy.ReasonTaskEnded},
+
+		// The project that holds the CI configuration: read, never changed.
+		"clone the CI config project":           {ciConfig, read(repoA), true, ""},
+		"push an agent branch to it":            {ciConfig, push(repoA, agentX), false, ciConfigReason},
+		"advertisement before a push to it":     {ciConfig, push(repoA), false, ciConfigReason},
+		"open an MR in it":                      {ciConfig, mr(repoA, "agent/x"), false, ciConfigReason},
+		"a repo outside the project, CI or not": {ciConfig, push(repoB, agentX), false, notInProject},
 
 		// Merge requests: the same repo rule, from an agent branch.
 		"open an MR from an agent branch": {inProject, mr(repoA, "agent/x"), true, ""},

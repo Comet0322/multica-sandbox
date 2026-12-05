@@ -98,7 +98,7 @@ func newFixture(t *testing.T) fixture {
 	audit := &bytes.Buffer{}
 	srv := httptest.NewServer(mcp.New(mcp.Config{
 		Tasks:    tasks{"mat_live": live, "mat_ended": ended, "mat_chat": chat},
-		Forge:    forge.New(base, forgeToken, nil),
+		Forge:    forge.New(forge.Config{Base: base, Token: forgeToken, CIConfigProjects: []string{"group/ci-config"}}),
 		RepoHost: "gitlab.example",
 		Audit:    slog.New(slog.NewJSONHandler(audit, nil)),
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),

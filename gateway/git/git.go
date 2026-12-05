@@ -30,9 +30,16 @@ type Tasks interface {
 	TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error)
 }
 
+// Targets tells what the policy needs of a repository for a member's
+// request (forge.GitLab).
+type Targets interface {
+	Target(ctx context.Context, email, path string) (policy.Target, error)
+}
+
 // Config is what New needs.
 type Config struct {
-	Tasks Tasks
+	Tasks   Tasks
+	Targets Targets
 	// Forge is the forge's base URL; Token is the gateway's token for it,
 	// sent as the HTTP password.
 	Forge *url.URL
@@ -121,6 +128,14 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.reason = "Multica's database cannot be read"
 		refuse(rec, http.StatusServiceUnavailable, c.reason)
 		return
+	}
+	if facts.State == policy.TaskLive && facts.Member != nil {
+		if facts.Target, err = p.cfg.Targets.Target(r.Context(), facts.Member.Email, req.Repo.Path); err != nil {
+			p.cfg.Log.Error("read the repository's facts", "repo", req.Repo.Path, "error", err)
+			c.facts, c.reason = facts, "GitLab cannot be read"
+			refuse(rec, http.StatusServiceUnavailable, c.reason)
+			return
+		}
 	}
 	c.facts = facts
 

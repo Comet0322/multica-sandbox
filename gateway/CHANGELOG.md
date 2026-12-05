@@ -36,6 +36,11 @@ the manager.
 - New settings `GATEWAY_GITLAB_URL`, `GATEWAY_GITLAB_TOKEN_FILE`,
   `GATEWAY_GITLAB_REPO_HOST`; the Multica role needs `SELECT` on
   `project_resource` too.
+- CI no longer lets an agent out: the projects' CI config comes from a
+  protected project of its own (`ci_config_path`), whose jobs on `agent/`
+  branches and their merge requests wait for a member's manual start; the
+  new setting `GATEWAY_GITLAB_CI_CONFIG_PROJECTS` names those projects, and
+  the gateway refuses every push and merge request to them (README, "CI").
 - Compatibility: Multica v0.11 (`security/v0.11.0`), Go 1.27.4, Postgres for
   the key database, GitLab CE 19.5.8 (`deploy/gitlab/`), LiteLLM v1.110.2
   (`ghcr.io/berriai/litellm-database`, `deploy/locked/`).

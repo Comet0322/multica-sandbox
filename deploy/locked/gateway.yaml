@@ -33,6 +33,7 @@ spec:
             - {name: GATEWAY_LLM_UPSTREAM, value: "http://litellm.sandbox-locked.svc:4000"}
             - {name: GATEWAY_GITLAB_URL, value: "http://sandbox-dev-gitlab"}
             - {name: GATEWAY_GITLAB_TOKEN_FILE, value: /etc/gateway/gitlab-token}
+            - {name: GATEWAY_GITLAB_CI_CONFIG_PROJECTS, value: sandbox-dev/ci-config}
           ports: [{containerPort: 8080}]
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}
