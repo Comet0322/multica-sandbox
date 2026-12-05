@@ -11,12 +11,53 @@
 # cache (MULTICA_WORKSPACES_ROOT/.repos): found, it says so; not found, it
 # commits to a new branch of that name and never pushes it, as an agent that
 # hands its work to the next one on the same pod would.
+#
+# What Multica binds to the agent reaches it two ways, and the comment reports
+# both. The daemon writes the agent's skills to .claude/skills/<name>/SKILL.md
+# in the task directory (the agent's working directory): each is listed, with
+# the value of its "sandbox-marker:" line when it has one ("skill e2e-skill
+# (marker X)"). The daemon starts Claude Code with --mcp-config <file>: for
+# each server in the file that has a url, this calls initialize, tools/list
+# and tools/call echo with the headers the file gives, and reports what echo
+# returned ("mcp mcp-echo: echo X"). The text echoed is SANDBOX_FAKE_MCP_ARG,
+# set in the agent's custom environment. Header values and the file are never
+# put in the comment.
 case "${1:-}" in
 --version | -v)
 	echo "2.1.0 (Claude Code)"
 	exit 0
 	;;
 esac
+mcp_cfg=""
+prev=""
+for a in "$@"; do
+	[ "$prev" = "--mcp-config" ] && mcp_cfg="$a"
+	prev="$a"
+done
+# mcp_echo FILE NAME: talk MCP (Streamable HTTP, one JSON answer per POST) to
+# server NAME of the --mcp-config FILE and print what it answered.
+mcp_echo() {
+	url="$(jq -r --arg n "$2" '.mcpServers[$n].url' "$1")"
+	hdrs="$(mktemp)"
+	jq -r --arg n "$2" '.mcpServers[$n].headers // {} | to_entries[] | "\(.key): \(.value)"' "$1" >"$hdrs"
+	rpc() { curl -fsS --max-time 20 -H @"$hdrs" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1" "$url" 2>&1; }
+	arg="${SANDBOX_FAKE_MCP_ARG:-fake-claude-$$}"
+	if ! init="$(rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fake-claude","version":"2.1.0"}}}')"; then
+		echo "initialize failed: $init" | head -n 1
+	elif ! printf '%s' "$init" | jq -e '.result.serverInfo.name' >/dev/null 2>&1; then
+		echo "initialize answered no server"
+	else
+		rpc '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+		tools="$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | jq -r '[.result.tools[].name] | join(",")' 2>/dev/null)"
+		call="$(jq -nc --arg t "$arg" '{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"echo",arguments:{text:$t}}}')"
+		if out="$(rpc "$call" | jq -er '.result.content[0].text' 2>/dev/null)"; then
+			echo "echo $out (tools $tools)"
+		else
+			echo "tools/call echo failed (tools $tools)"
+		fi
+	fi
+	rm -f "$hdrs"
+}
 prompt="$(head -n 1)"
 # Count the files an earlier task on this pod left (a new pod has none), then leave
 # one in the task directory, the caches under HOME, Claude Code's own state
@@ -44,9 +85,20 @@ if [ -n "${SANDBOX_FAKE_BRANCH:-}" ]; then
 		branch=", branch $SANDBOX_FAKE_BRANCH could not be created"
 	fi
 fi
+bound=""
+for f in ./.claude/skills/*/SKILL.md; do
+	[ -f "$f" ] || continue
+	marker="$(sed -n 's/^sandbox-marker: *//p' "$f" | head -n 1)"
+	bound="$bound; skill $(basename "$(dirname "$f")")${marker:+ (marker $marker)}"
+done
+if [ -n "$mcp_cfg" ] && [ -r "$mcp_cfg" ]; then
+	for name in $(jq -r '.mcpServers // {} | to_entries[] | select(.value.url != null) | .key' "$mcp_cfg"); do
+		bound="$bound; mcp $name: $(mcp_echo "$mcp_cfg" "$name")"
+	done
+fi
 note="no issue ID in prompt"
 if [ -n "$issue" ]; then
-	if multica issue comment add "$issue" ${parent:+--parent "$parent"} --content "sandbox-fake: agent ran in $(hostname) with skill $(ls "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')earlier task files $left, note ${SANDBOX_FAKE_NOTE:-unset}$branch">/tmp/comment.log 2>&1; then
+	if multica issue comment add "$issue" ${parent:+--parent "$parent"} --content "sandbox-fake: agent ran in $(hostname) with skill $(ls "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')earlier task files $left, note ${SANDBOX_FAKE_NOTE:-unset}$branch$bound">/tmp/comment.log 2>&1; then
 		note="commented on $issue"
 	else
 		note="comment failed: $(tail -n 1 /tmp/comment.log)"
