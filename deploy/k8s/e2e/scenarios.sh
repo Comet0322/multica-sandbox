@@ -214,12 +214,16 @@ for f in "$state/manager.log" "$state/audit.jsonl" "$state/pods-seen"; do
 	grep -qF "$mcp_secret" "$f" && leaked="$leaked $f"
 done
 if [ -n "$admin" ]; then
-	pod_logs >"$state/pod-logs"
-	[ -s "$state/pod-logs" ] || fail "no pod logs to check for the MCP secret"
+	npods=$(each_pod echo | grep -c . || true)
+	[ "$npods" -gt 0 ] || fail "no pod to look for the MCP secret in"
+	each_pod pod_logs >"$state/pod-logs" 2>"$state/pod-logs.err"
 	grep -qF "$mcp_secret" "$state/pod-logs" && leaked="$leaked pod-logs"
-	logs="the pods' logs ($(wc -l <"$state/pod-logs") lines)"
+	# Once the task is over, its mcp-config file is gone with the rest of the task.
+	each_pod pod_files_with_secret >"$state/pod-files-with-secret" 2>>"$state/pod-logs.err"
+	[ -s "$state/pod-files-with-secret" ] && leaked="$leaked $(tr '\n' ' ' <"$state/pod-files-with-secret")"
+	logs="the logs ($(wc -l <"$state/pod-logs") lines) and HOME files of $npods pods"
 else
-	logs="pod logs not checked (no admin context)"
+	logs="pods (not checked: no admin context)"
 fi
 [ -z "$leaked" ] || fail "the MCP server's secret appears in:$leaked"
 stop_mcp_echo

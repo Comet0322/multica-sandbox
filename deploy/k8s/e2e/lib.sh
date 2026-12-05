@@ -361,16 +361,21 @@ stop_mcp_echo() {
 	wait "$mcpecho" 2>/dev/null || true
 	mcpecho=""
 }
-# pod_logs: the logs of every pod of the manager's, through the admin context
-# (the manager's own kubeconfig may not read logs). Empty without one.
-pod_logs() {
-	[ -n "$admin" ] || return 0
+# each_pod COMMAND: run COMMAND NAMESPACE POD for every pod of the manager's
+# (the kind namespace's, or the sandbox service's).
+each_pod() {
 	if [ -n "$remote" ]; then
-		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' |
-			while read -r n p; do adminctl --context "$admin" -n "$n" logs "$p" --all-containers 2>/dev/null; done
+		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
 	else
-		adminctl --context "$admin" -n "$NS" logs -l "$LABEL" --all-containers --tail=-1 2>/dev/null
-	fi
+		adminctl --context "$admin" -n "$NS" get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
+	fi | while read -r n p; do "$1" "$n" "$p"; done || true
+}
+# pod_logs and pod_files_with_secret (the files under the pod's HOME that hold
+# the MCP secret), through the admin context: the manager's own kubeconfig may
+# not read logs or exec.
+pod_logs() { adminctl --context "$admin" -n "$1" logs "$2" --all-containers; }
+pod_files_with_secret() {
+	adminctl --context "$admin" -n "$1" exec -i "$2" -- sh -c 'grep -rlF -f - /home/pod 2>/dev/null' <<<"$mcp_secret" | sed "s|^|$2:|" || true
 }
 
 # --- teardown ----------------------------------------------------------------

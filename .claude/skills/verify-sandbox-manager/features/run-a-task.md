@@ -8,6 +8,7 @@ A member assigns an issue to an agent bound to one of the manager's runtimes in 
 - `clean-task` a task of a clean runtime gets a pod that served no one, keeps it within its hold, and never shares it with another issue.
 - `handoff-on-one-pod` agent B, handed agent A's issue while A's pod is held, lands on that pod and finds A's unpushed branch.
 - `handoff-across-pods` after the hold and the idle pod are gone, B lands on a new pod and finds nothing of A's.
+- `skills-and-mcp` a skill and an MCP server bound to an agent in Multica reach the agent in the pod: its comment carries `skill e2e-skill (marker <run>)` and `mcp mcp-echo: echo <run>` (a host MCP server behind a bearer secret, called from the pod); an agent with none bound sees neither; the secret is in no Multica output, manager log, pod log or pod HOME file.
 - `privacy` no pod name or IP appears in Multica's runtimes, issues, comments, task runs or messages; agents see the hostname `sandbox`.
 
 ## How to get to it (user POV)
@@ -22,6 +23,7 @@ Preconditions:
 - `doctor.sh` is ready.
 
 - **Pool and clean task, privacy.** Run `../scripts/e2e.sh smoke`. `run.log` shows `PASS: tasks: pool task ran on sandbox-…, clean task on sandbox-…; both completed` and `PASS: privacy: none of N pod names or M pod IPs appear in … bytes …; agents saw the hostname 'sandbox'`, then `== smoke passed` and exit 0.
+- **Skills and MCP.** `../scripts/e2e.sh scenarios` shows `PASS: skills-and-mcp: …` (after `handoff on one pod`).
 - **Clean runtime and handoffs.** Run `../scripts/e2e.sh scenarios`. `run.log` shows `PASS: handoff across pods: …`, `PASS: clean: …`, `PASS: handoff on one pod: …` and, at the end, `PASS: privacy: …`.
 - **Side effects.** `state/multica-dump` holds what Multica showed (the fake agent's comments name the hostname and the files it found); `state/audit.jsonl` holds each lease and pod deletion with its task.
 

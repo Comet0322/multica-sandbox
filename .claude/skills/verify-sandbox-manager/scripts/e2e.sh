@@ -8,7 +8,7 @@
 # ${TMPDIR:-/tmp}/verify-sandbox-manager): run.log (the script's output),
 # exit-code, head (commit and dirty files), leftovers, and state/ (the run's
 # manager.log, audit.jsonl, pods-seen, multica-dump, pod template). The run's
-# secrets (bot PAT, database URL, payload key) and the manager binary are
+# secrets (bot PAT, database URL, payload key, MCP echo secret) and the manager binary are
 # removed from state/ afterwards. Exits with the script's code, or 1 if the
 # run left a managed pod or a listener behind.
 set -uo pipefail
@@ -25,7 +25,7 @@ echo "evidence: $ev"
 E2E_STATE=$ev/state "$root/deploy/k8s/e2e/$check.sh" 2>&1 | tee "$ev/run.log"
 rc=${PIPESTATUS[0]}
 echo "$rc" >"$ev/exit-code"
-rm -f "$ev/state/pool-token" "$ev/state/database-url" "$ev/state/payload-key" "$ev/state/sandbox-manager"
+rm -f "$ev/state/pool-token" "$ev/state/database-url" "$ev/state/payload-key" "$ev/state/sandbox-manager" "$ev/state/mcp-secret" "$ev/state/mcp-echo"
 
 kc=${E2E_KUBECONFIG:-${E2E_DEV_STATE:-$("$root/deploy/k8s/dev/state-dir.sh")}/dev-user.kubeconfig}
 pods=$(KUBECONFIG=$kc kubectl ${E2E_NAMESPACE:+-n "$E2E_NAMESPACE"} get pods -l app.kubernetes.io/managed-by=sandbox-manager -o name 2>&1)
