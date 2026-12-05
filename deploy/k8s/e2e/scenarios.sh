@@ -221,6 +221,7 @@ if [ -n "$admin" ]; then
 	# Once the task is over, its mcp-config file is gone with the rest of the task.
 	each_pod pod_files_with_secret >"$state/pod-files-with-secret" 2>>"$state/pod-logs.err"
 	[ -s "$state/pod-files-with-secret" ] && leaked="$leaked $(tr '\n' ' ' <"$state/pod-files-with-secret")"
+	echo "the skill's file in the pod: $(each_pod pod_skill_file | head -n 1)"
 	logs="the logs ($(wc -l <"$state/pod-logs") lines) and HOME files of $npods pods"
 else
 	logs="pods (not checked: no admin context)"

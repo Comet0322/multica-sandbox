@@ -374,6 +374,9 @@ each_pod() {
 # the MCP secret), through the admin context: the manager's own kubeconfig may
 # not read logs or exec.
 pod_logs() { adminctl --context "$admin" -n "$1" logs "$2" --all-containers; }
+pod_skill_file() {
+	adminctl --context "$admin" -n "$1" exec "$2" -- find /home/pod/workspaces -path '*/.claude/skills/e2e-skill/SKILL.md' 2>/dev/null || true
+}
 pod_files_with_secret() {
 	adminctl --context "$admin" -n "$1" exec -i "$2" -- sh -c 'grep -rlF -f - /home/pod 2>/dev/null' <<<"$mcp_secret" | sed "s|^|$2:|" || true
 }
