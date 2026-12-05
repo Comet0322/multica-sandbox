@@ -47,16 +47,35 @@ pods and the same dispatch record.
 2. **The bot account.** Sign in to Multica as a dedicated account, create a
    personal access token for it, and invite it to every workspace the manager
    is to serve. The PAT is the manager's only Multica credential.
-3. **The images.** Build and push the manager and the pod image (the
-   `agents` target) from the repository root:
+3. **The images.** Build from a release tag (see
+   [CHANGELOG.md](../CHANGELOG.md)) and push the manager and the pod image
+   (the `agents` target) from the repository root. Both carry the release's
+   version as their tag:
 
    ```bash
-   docker build -f deploy/Dockerfile.manager -t <registry>/multica-sandbox-manager:<tag> .
-   docker build -f deploy/Dockerfile.pod --build-context multica=../multica -t <registry>/multica-sandbox-pod:<tag> .
+   git checkout v0.1.0
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.1.0 \
+     --build-arg COMMIT=$(git rev-parse --short HEAD) \
+     -t <registry>/multica-sandbox-manager:v0.1.0 .
+   docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
+     --build-arg VERSION=v0.1.0 -t <registry>/multica-sandbox-pod:v0.1.0 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.1.0 -version
    ```
 
+   | Image | Tag | Built from |
+   | --- | --- | --- |
+   | `multica-sandbox-manager` | `vX.Y.Z`, the git tag | `deploy/Dockerfile.manager` at that tag; `-version` prints `sandbox-manager vX.Y.Z (commit ...)` |
+   | `multica-sandbox-pod` | `vX.Y.Z`, the same git tag | `deploy/Dockerfile.pod` at that tag, with `../multica` at the commit the CHANGELOG pins for that version |
+
+   A tag is never rebuilt or moved: a fix is a new version. Set the
+   manager's Deployment and the pod template's `image` to the same version.
+   Builds that are not releases (kind, branches) use another tag (`dev`,
+   `kube-fake`, the commit), never a `v` one.
+
    The pod image builds the stock daemon from the working tree of a Multica
-   checkout: check it out at the commit the server is built from (v0.11.0).
+   checkout: check it out at the fork commit the CHANGELOG pins (Multica
+   v0.11.0, `security/v0.11.0`). The daemon keeps reporting its own version
+   to Multica; `VERSION` only labels the image.
 4. **The pod template.** Copy `deploy/k8s/pod.yaml`, set its image, and size
    its requests and limits ([The pod template](#the-pod-template)).
 5. **Permissions.** Give the manager its rights on pods
