@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,8 @@ type Backend interface {
 	// HeartbeatPod takes a pod daemon's heartbeat for a runtime.
 	HeartbeatPod(ctx context.Context, podID, runtimeID string) *PodError
 	// ClaimFor returns the task placed on the pod to run next, nil when none.
+	// A task it returned that the pod has not reported started is returned
+	// again.
 	ClaimFor(ctx context.Context, podID string) json.RawMessage
 	// ServedWorkspace returns the served workspace's canonical ID.
 	ServedWorkspace(id string) (string, bool)
@@ -281,12 +284,7 @@ func (a *DaemonAPI) serveDaemon(w http.ResponseWriter, r *http.Request, podID st
 		// The wake socket carries task hints only; claims stay on HTTP.
 		a.serveWake(w, r, podID)
 	case rest == "tasks/claim":
-		task := a.cfg.Backend.ClaimFor(r.Context(), podID)
-		tasks := []json.RawMessage{}
-		if task != nil {
-			tasks = append(tasks, task)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+		a.serveClaim(w, r, podID)
 	case len(parts) == 3 && parts[0] == "workspaces" && (parts[2] == "repos" || parts[2] == "runtime-profiles"):
 		wsID, ok := a.cfg.Backend.ServedWorkspace(parts[1])
 		if !ok {
@@ -315,6 +313,32 @@ func (a *DaemonAPI) serveDaemon(w http.ResponseWriter, r *http.Request, podID st
 	default:
 		a.refuse(w, r, podID, "daemon endpoint not supported by the sandbox manager")
 	}
+}
+
+// serveClaim answers a daemon's batch claim with the task placed on its pod,
+// as Multica does only when the claim names the task's runtime. A daemon told
+// a runtime is not found drops it until it has registered again and claims
+// for the runtimes it still hosts; handed a task of the dropped one, it fails
+// the task as offline. Such a task stays the pod's and is handed once the
+// daemon claims for its runtime again.
+func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID string) {
+	var req struct {
+		RuntimeIDs []string `json:"runtime_ids"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	tasks := []json.RawMessage{}
+	if task := a.cfg.Backend.ClaimFor(r.Context(), podID); task != nil {
+		t, _ := ParseClaimed(task)
+		if slices.Contains(req.RuntimeIDs, t.RuntimeID) {
+			tasks = append(tasks, task)
+		} else {
+			a.cfg.Log.Info("task kept until the pod's daemon claims for its runtime", "pod_id", podID, "task_id", t.ID, "runtime_id", t.RuntimeID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
 // serveAgentAPI answers a pod's call outside the daemon protocol. An agent's
