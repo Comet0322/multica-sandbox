@@ -22,7 +22,18 @@ CREATE TABLE task_token (token_hash text NOT NULL UNIQUE, task_id uuid NOT NULL,
 INSERT INTO "user" VALUES ('00000000-0000-0000-0000-0000000000a1', 'ana@example.com');
 INSERT INTO issue VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000c1'),
                          ('00000000-0000-0000-0000-0000000000b2', NULL);
+CREATE TABLE project_resource (project_id uuid NOT NULL, workspace_id uuid NOT NULL, resource_type text NOT NULL, resource_ref jsonb NOT NULL, position int NOT NULL DEFAULT 0);
+INSERT INTO project_resource VALUES
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', 'github_repo', '{"url": "git@gitlab.example:group/app-c.git"}', 2),
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', 'github_repo', '{"url": "http://gitlab.example:8080/Group/App-A.git", "ref": "main"}', 1),
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', 'github_repo', '{"url": "not a url"}', 3),
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', 'local_directory', '{"local_path": "/src/app", "daemon_id": "d1"}', 0),
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f9', 'github_repo', '{"url": "http://gitlab.example/other/workspace.git"}', 0),
+  ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000f1', 'github_repo', '{"url": "http://gitlab.example/group/app-b.git"}', 0);
 `
+
+// repos are what project c1 lists, in its order.
+var repos = []policy.Repo{{Host: "gitlab.example", Path: "group/app-a"}, {Host: "gitlab.example", Path: "group/app-c"}}
 
 const (
 	ws      = "00000000-0000-0000-0000-0000000000f1"
@@ -70,7 +81,7 @@ func TestTaskFacts(t *testing.T) {
 		"a token Multica does not hold": {token: "mat_00", want: policy.TaskFacts{}},
 		"running task on an issue in a project": {
 			token: "mat_01", task: &task{"00000000-0000-0000-0000-000000000001", "running", issue, ana, "1 hour"},
-			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000001", WorkspaceID: ws, IssueID: issue, ProjectID: project, Member: member},
+			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000001", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
 		},
 		"dispatched chat task, no issue": {
 			token: "mat_02", task: &task{"00000000-0000-0000-0000-000000000002", "dispatched", "", ana, "1 hour"},
@@ -82,11 +93,11 @@ func TestTaskFacts(t *testing.T) {
 		},
 		"completed task whose token was not revoked": {
 			token: "mat_04", task: &task{"00000000-0000-0000-0000-000000000004", "completed", issue, ana, "1 hour"},
-			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000004", WorkspaceID: ws, IssueID: issue, ProjectID: project, Member: member},
+			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000004", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
 		},
 		"running task, token expired": {
 			token: "mat_05", task: &task{"00000000-0000-0000-0000-000000000005", "running", issue, ana, "-1 second"},
-			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000005", WorkspaceID: ws, IssueID: issue, ProjectID: project, Member: member},
+			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000005", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
 		},
 		"no originator": {
 			token: "mat_06", task: &task{"00000000-0000-0000-0000-000000000006", "running", "", "", "1 hour"},
@@ -117,6 +128,29 @@ func TestTaskFacts(t *testing.T) {
 				t.Errorf("TaskFacts = %+v %+v, want %+v %+v", got, got.Member, tc.want, tc.want.Member)
 			}
 		})
+	}
+}
+
+// The URL forms Multica's API accepts for a repository.
+func TestParseRepoURL(t *testing.T) {
+	app := policy.Repo{Host: "gitlab.example", Path: "group/sub/app"}
+	for in, want := range map[string]policy.Repo{
+		"http://gitlab.example/group/sub/app.git":         app,
+		"https://GitLab.example:8443/Group/Sub/App":       app,
+		"ssh://git@gitlab.example:2222/group/sub/app.git": app,
+		"git://gitlab.example/group/sub/app.git":          app,
+		"git@gitlab.example:group/sub/app.git":            app,
+		"gitlab.example:group/sub/app":                    app,
+		" http://gitlab.example/group/sub/app/ ":          app,
+	} {
+		if got, ok := multica.ParseRepoURL(in); !ok || got != want {
+			t.Errorf("ParseRepoURL(%q) = %+v %v, want %+v", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"", "not a url", "file:///srv/app.git", "http:///app.git", "http://gitlab.example/", "http://gitlab.example/app?x=1", "a/b:c"} {
+		if got, ok := multica.ParseRepoURL(in); ok {
+			t.Errorf("ParseRepoURL(%q) = %+v, want false", in, got)
+		}
 	}
 }
 
