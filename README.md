@@ -3,6 +3,7 @@
 Runs Multica tasks on pods it creates through the Kubernetes API, one task at a time per pod. Each pod runs Multica's stock daemon under `tini`; the manager plays the Multica server toward them and claims tasks upstream with a bot token.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the components, the life of a task, pool and clean runtimes, fair sharing, warm pods and the budget, and the design trade-offs.
+- [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASE.md](docs/RELEASE.md): the versions, what each is built from and tested with, and how one is cut.
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying into one namespace with Multica, the pod template, permissions, every setting, the local kind namespace; and [deploy/RUNBOOK.md](deploy/RUNBOOK.md) for moving departments.
 
 | Path | What |

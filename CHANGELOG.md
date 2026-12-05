@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to the manager. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html): before 1.0.0 a
+minor version may change the configuration, the database or the deployment,
+and says so here.
+
+Every version lists what it is built from, what deploying it takes, and what
+it was checked with:
+
+- **Pins**: the Multica fork commit the pod image's daemon is built from
+  (`security/v0.11.0` of the company fork, the `multica` build context of
+  `deploy/Dockerfile.pod`) and the Go version (`go.mod` and the Dockerfiles).
+- **Migration**: whether the migrations under `internal/store/migrations`
+  change. The manager applies them itself at start; a version with a
+  migration cannot be rolled back by redeploying the older image alone.
+- **Compatibility**: the Multica server version the manager serves and the
+  sandbox service versions it was tested with.
+- **Deploying**: what an operator changes to roll it out.
+
+Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
+`multica-sandbox-pod:vX.Y.Z` (docs/DEPLOYMENT.md, "The images").
+`sandbox-manager -version` prints the version and commit of the binary.
+
+## [Unreleased]
+
+## [v0.1.0] - 2026-12-06
+
+The first versioned release: the manager as it runs today, in the pod
+stack up to taking pods from the sandbox service.
+
+### Added
+
+- The manager: the Multica runtimes of every workspace of a bot account, a
+  pool and a clean one each (docs/DEPLOYMENT.md, "Runtime kinds"). Tasks run
+  one at a time on pods it creates through the Kubernetes API, each pod
+  running the stock Multica daemon with one task slot. Fair sharing, a pod
+  budget (`SANDBOX_MAX_PODS`), warm pods, drains and lease reconciliation
+  (docs/ARCHITECTURE.md).
+- Pod failures classified; when pods cannot start the manager stops claiming
+  and reports the pods as broken (`SANDBOX_POD_START_FAILURES`); pods owned
+  by a Deployment for Argo CD and cleanup (docs/DEPLOYMENT.md, "Pods and their
+  failures", "Pod owner and Argo CD").
+- Multica v0.11.0 compatibility: the manager answers the pods' environment
+  reports itself and refuses a wake socket handshake that carries an Origin.
+  The model picker is answered from `SANDBOX_MODELS`.
+- The dispatch record in Postgres (`SANDBOX_DATABASE_URL`, payloads encrypted
+  with `SANDBOX_PAYLOAD_KEY_FILE`): a restarted manager knows every task it
+  dispatched and its pods; tasks are no longer recovered upstream.
+- Pods from the sandbox service (`SANDBOX_SERVICE_URL`,
+  `SANDBOX_SERVICE_KEY`, `SANDBOX_SERVICE_RUNTIME`, `SANDBOX_SERVICE_INSTANCE`)
+  as an alternative to creating them from `SANDBOX_POD_TEMPLATE`. The two
+  modes are exclusive.
+- The pod image `multica-sandbox-pod` (`deploy/Dockerfile.pod`, targets
+  `agents` and `fake`) and the manager image `multica-sandbox-manager`
+  (`deploy/Dockerfile.manager`).
+- End-to-end scenarios on real pods in kind, in both modes
+  (`.claude/skills/verify-sandbox-manager`, `deploy/k8s/e2e`).
+- This changelog, `docs/RELEASE.md`, and `sandbox-manager -version`.
+
+### Pins
+
+- Multica fork: `738d38669` (`security/v0.11.0`, Multica v0.11.0 with the
+  company's hardening), the daemon the pod image is built from.
+- Go: `go 1.26.10`, toolchain `go1.27.4`; images built with
+  `golang:1.27.4-alpine`.
+
+### Migration
+
+- `internal/store/migrations`: **00001** (`dispatch_record`: the pods and
+  tasks tables), applied at start under an advisory lock. The manager needs
+  its own Postgres database and a role that owns it.
+
+### Compatibility
+
+- Multica v0.11.0 backend, and no migration newer than it.
+- sandbox service **v0.3.0**, with `SANDBOX_SERVICE_URL`: smoke and
+  scenarios pass against it in kind (evidence
+  `/tmp/verify-sandbox-manager/20261205T161809Z-smoke` and
+  `20261205T162123Z-scenarios`, run on `0e14cfc` with the harness change
+  committed since as `2319d50`). Other versions of the service are untested.
+
+### Deploying
+
+- First deployment: docs/DEPLOYMENT.md, "One namespace: Multica, the manager
+  and its pods"; the manager runs as one replica with strategy `Recreate`.
+- Build both images from the tag with the same tag (docs/RELEASE.md, step 5).
+
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...HEAD
+[v0.1.0]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.1.0
