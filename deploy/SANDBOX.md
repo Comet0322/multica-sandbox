@@ -104,6 +104,13 @@ a credential looked up per task (such as a gateway sidecar resolving the
 member's key from the task ID) is not there yet: name the models in
 `SANDBOX_MODELS`, only those every member can use.
 
+Behind the sandbox gateway (`deploy/locked`) a CLI's key is the per-task
+`MULTICA_TOKEN`, which no pod template can set. The image carries what
+hands it on, for a template to name: `opencode-gateway.json` for opencode
+(`OPENCODE_CONFIG`), the wrapper `claude-gateway` for Claude Code
+(`MULTICA_CLAUDE_PATH`), and the git credential helper `multica-task`
+(`deploy/locked/README.md`, "The agent's credential").
+
 Auto-update and the model catalog download are switched off
 (`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`): a pod is
 not expected to reach the public internet.

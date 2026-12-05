@@ -1,0 +1,10 @@
+#!/bin/sh
+# Claude Code behind the sandbox gateway: a pod template points the daemon at
+# this (MULTICA_CLAUDE_PATH). In a task, where the daemon sets MULTICA_TOKEN,
+# the task token is the LLM key at the gateway's /llm, and the gateway's MCP
+# joins the servers Multica binds. Claude Code expands ${VAR} in an MCP
+# config, so the token is never in the arguments. Outside a task (the daemon
+# asking the version or the models) Claude Code runs as it is.
+[ -n "${MULTICA_TOKEN:-}" ] || exec claude "$@"
+export ANTHROPIC_BASE_URL="${SANDBOX_GATEWAY_URL%/}/llm" ANTHROPIC_AUTH_TOKEN="$MULTICA_TOKEN"
+exec claude --mcp-config '{"mcpServers":{"gateway":{"type":"http","url":"${SANDBOX_GATEWAY_URL}/mcp","headers":{"Authorization":"Bearer ${MULTICA_TOKEN}"}}}}' "$@"

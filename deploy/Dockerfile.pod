@@ -86,6 +86,11 @@ COPY --from=builder /out/multica /usr/local/bin/multica
 # The entrypoint writes the daemon's config from the pod token the manager set
 # in the pod's environment, then becomes the daemon.
 COPY deploy/pod/entrypoint-kube.sh /usr/local/bin/multica-pod-entrypoint-kube
+# Behind the sandbox gateway (deploy/locked) the task token is the agent's
+# credential; a pod template names what passes it on: the git credential
+# helper (credential.<gateway>.helper=multica-task), Claude Code's wrapper
+# (MULTICA_CLAUDE_PATH), opencode's config (OPENCODE_CONFIG, home/).
+COPY deploy/pod/git-credential-multica-task deploy/pod/claude-gateway /usr/local/bin/
 
 # The daemon's CLI settings (manager address and a placeholder token), copied
 # into HOME by the entrypoint at container start with the placeholder replaced

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "model": "llm/claude-haiku-5-5",
+  "small_model": "llm/claude-haiku-5-5",
+  "enabled_providers": ["llm"],
+  "provider": {
+    "llm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LLM",
+      "options": {
+        "baseURL": "{env:SANDBOX_GATEWAY_URL}/llm/v1",
+        "apiKey": "{env:MULTICA_TOKEN}"
+      },
+      "models": {
+        "claude-haiku-5-5": { "name": "Claude Haiku 5.5" }
+      }
+    }
+  },
+  "mcp": {
+    "gateway": {
+      "type": "remote",
+      "url": "{env:SANDBOX_GATEWAY_URL}/mcp",
+      "headers": { "Authorization": "Bearer {env:MULTICA_TOKEN}" },
+      "oauth": false
+    }
+  }
+}
