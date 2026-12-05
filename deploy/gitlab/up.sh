@@ -10,8 +10,9 @@
 # data in named volumes. GitLab answers the host on 127.0.0.1:$PORT.
 #
 # Seeded: the group sandbox-dev with projects app-a and app-b (main
-# protected, a protected CI variable DEPLOY_SECRET), each with a
-# .gitlab-ci.yml whose one job passes in seconds; an instance runner (shell
+# protected, a protected CI variable DEPLOY_SECRET), each with a test
+# script ci/test.sh and a .gitlab-ci.yml whose one job runs it and passes in
+# seconds; an instance runner (shell
 # executor); a group access token for the gateway (Developer; api,
 # read_repository, write_repository). Secrets go to $STATE (mode 700, outside
 # any checkout): root-password, seed-token (root, api, 2 days), gateway-token.
@@ -131,13 +132,32 @@ fi
 group_id=$(gl GET "/groups/$group" | jq -r .id)
 
 # The job says whether the protected DEPLOY_SECRET reached it, never its
-# value (masked in the log anyway).
+# value (masked in the log anyway), and runs the project's test script, a
+# file in the repository like any project's tests.
 ci='test:
   script:
     - echo "CI of $CI_PROJECT_PATH at $CI_COMMIT_SHORT_SHA on $CI_COMMIT_REF_NAME (protected ref $CI_COMMIT_REF_PROTECTED)"
     - if [ -n "$DEPLOY_SECRET" ]; then echo "DEPLOY_SECRET present"; else echo "DEPLOY_SECRET absent"; fi
-    - sleep 2
+    - sh ci/test.sh
 '
+test_script='#!/bin/sh
+# The project'"'"'s tests.
+echo "ci/test.sh: tests pass"
+sleep 2
+'
+# put_file PROJECT PATH CONTENT: the file on main holds CONTENT.
+put_file() {
+	local enc=$1 f=${2//\//%2F}
+	if [ "$(status GET "/projects/$enc/repository/files/$f?ref=main")" != 200 ]; then
+		echo "adding $2 to ${enc//%2F//}"
+		gl POST "/projects/$enc/repository/files/$f" --data-urlencode branch=main \
+			--data-urlencode "content=$3" --data-urlencode "commit_message=Add $2" >/dev/null
+	elif [ "$(gl GET "/projects/$enc/repository/files/$f/raw?ref=main")" != "$(printf %s "$3")" ]; then
+		echo "updating $2 of ${enc//%2F//}"
+		gl PUT "/projects/$enc/repository/files/$f" --data-urlencode branch=main \
+			--data-urlencode "content=$3" --data-urlencode "commit_message=Update $2" >/dev/null
+	fi
+}
 for p in app-a app-b; do
 	enc="$group%2F$p"
 	if [ "$(status GET "/projects/$enc")" != 200 ]; then
@@ -161,15 +181,8 @@ for p in app-a app-b; do
 			--data-urlencode "value=deploy-$(openssl rand -hex 12)" --data-urlencode protected=true \
 			--data-urlencode masked=true >/dev/null
 	fi
-	if [ "$(status GET "/projects/$enc/repository/files/.gitlab-ci.yml?ref=main")" != 200 ]; then
-		echo "adding .gitlab-ci.yml to $group/$p"
-		gl POST "/projects/$enc/repository/files/.gitlab-ci.yml" --data-urlencode branch=main \
-			--data-urlencode "content=$ci" --data-urlencode 'commit_message=CI: one job that passes' >/dev/null
-	elif [ "$(gl GET "/projects/$enc/repository/files/.gitlab-ci.yml/raw?ref=main")" != "$(printf %s "$ci")" ]; then
-		echo "updating .gitlab-ci.yml of $group/$p"
-		gl PUT "/projects/$enc/repository/files/.gitlab-ci.yml" --data-urlencode branch=main \
-			--data-urlencode "content=$ci" --data-urlencode 'commit_message=CI: say whether DEPLOY_SECRET reached the job' >/dev/null
-	fi
+	put_file "$enc" ci/test.sh "$test_script"
+	put_file "$enc" .gitlab-ci.yml "$ci"
 done
 
 # The runner: registered once, its config in the runner's volume.
