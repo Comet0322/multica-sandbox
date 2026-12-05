@@ -1,5 +1,8 @@
-# Build from the repository root:
-#   docker build -f deploy/Dockerfile.manager -t multica-sandbox-manager:<tag> .
+# Build from the repository root, from a release tag; the image tag is the
+# version (docs/RELEASE.md):
+#   docker build -f deploy/Dockerfile.manager --build-arg VERSION=vX.Y.Z \
+#     --build-arg COMMIT=$(git rev-parse --short HEAD) \
+#     -t multica-sandbox-manager:vX.Y.Z .
 ARG GO_IMAGE=golang:1.27.4-alpine
 
 FROM ${GO_IMAGE} AS builder
@@ -7,7 +10,9 @@ WORKDIR /src/sandbox-manager
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . ./
-RUN CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/sandbox-manager ./cmd/sandbox-manager
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/sandbox-manager ./cmd/sandbox-manager
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates \

@@ -7,7 +7,11 @@
 # repository root, with a checkout of Multica (the version the daemon is built
 # from) as the named build context "multica":
 #   docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-#     -t multica-sandbox-pod:<tag> .
+#     --build-arg VERSION=vX.Y.Z -t multica-sandbox-pod:vX.Y.Z .
+# The image tag is the manager's version (docs/RELEASE.md); VERSION records it
+# in the image's labels. It does not touch the daemon, which reports its own
+# version to Multica (DAEMON_VERSION, DAEMON_COMMIT below): a daemon claiming
+# to be v0.1.0 would fall under Multica's minimum CLI versions.
 # Run: the manager creates the pods from a pod template (deploy/k8s/pod.yaml),
 # which sets the user, the group 2000, the volume, the resources and the
 # dropped capabilities. The default target installs real agent CLIs; --target
@@ -22,11 +26,15 @@ WORKDIR /src/server
 COPY --from=multica server/go.mod server/go.sum ./
 RUN go mod download
 COPY --from=multica server/ ./
-ARG VERSION=dev
-ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/multica ./cmd/multica
+ARG DAEMON_VERSION=dev
+ARG DAEMON_COMMIT=unknown
+RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${DAEMON_VERSION} -X main.commit=${DAEMON_COMMIT}" -o /out/multica ./cmd/multica
 
 FROM ${BASE_IMAGE} AS base
+# The manager version this image belongs to (docs/RELEASE.md).
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="multica-sandbox-pod" \
+	org.opencontainers.image.version="${VERSION}"
 # Addresses baked into the image. Defaults are placeholders; the pod template
 # sets the manager's address (SANDBOX_MANAGER_URL), and a rebuild the mirror's.
 ARG MANAGER_URL=http://sandbox-manager.multica-sandbox.svc.cluster.local:8080

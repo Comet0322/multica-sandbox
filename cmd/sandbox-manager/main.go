@@ -13,7 +13,11 @@ import (
 )
 
 func main() {
+	if printVersion(os.Stdout, os.Args[1:]) {
+		return
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	log.Info("sandbox manager starting", "version", version, "commit", buildCommit())
 	settings, err := loadSettings(os.Getenv)
 	if err == nil {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
