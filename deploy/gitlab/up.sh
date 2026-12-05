@@ -35,27 +35,41 @@ umask 077
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 exists() { docker inspect "$1" >/dev/null 2>&1; }
 
+# Sized for a shared workstation (GitLab's "memory-constrained
+# environments" settings): Puma in single mode, a small Sidekiq, no
+# monitoring, and allocators that hand freed memory back. Omnibus reads this
+# only when the container is created, so a change to it recreates the
+# container; the volumes keep the data.
+omnibus_config="
+external_url 'http://$gitlab'
+gitlab_rails['initial_root_password'] = File.read('/run/secrets/root-password').strip
+gitlab_rails['gitlab_shell_ssh_port'] = 22
+prometheus_monitoring['enable'] = false
+alertmanager['enable'] = false
+registry['enable'] = false
+gitlab_kas['enable'] = false
+puma['worker_processes'] = 0
+sidekiq['concurrency'] = 5
+gitlab_rails['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000' }
+gitaly['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000', 'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2' }
+"
+config_hash=$(printf '%s' "$gitlab_image$omnibus_config" | sha256sum | cut -c1-16)
+if exists "$gitlab" && [ "$(docker inspect -f '{{index .Config.Labels "sandbox-dev/config"}}' "$gitlab")" != "$config_hash" ]; then
+	echo "recreating $gitlab: its configuration changed (the data volumes stay)"
+	docker rm -f "$gitlab" >/dev/null
+fi
 if ! exists "$gitlab"; then
 	echo "creating $gitlab"
 	# The root password is read from a mounted file at first start, never
 	# passed in the environment.
 	docker run -d --name "$gitlab" --hostname "$gitlab" --network "$network" \
-		--restart unless-stopped --shm-size 256m \
+		--restart unless-stopped --shm-size 256m --label "sandbox-dev/config=$config_hash" \
 		-p "127.0.0.1:$port:80" \
 		-v sandbox-dev-gitlab-config:/etc/gitlab \
 		-v sandbox-dev-gitlab-logs:/var/log/gitlab \
 		-v sandbox-dev-gitlab-data:/var/opt/gitlab \
 		-v "$state/root-password:/run/secrets/root-password:ro" \
-		-e GITLAB_OMNIBUS_CONFIG="
-external_url 'http://$gitlab'
-gitlab_rails['initial_root_password'] = File.read('/run/secrets/root-password').strip
-gitlab_rails['gitlab_shell_ssh_port'] = 22
-prometheus_monitoring['enable'] = false
-registry['enable'] = false
-gitlab_kas['enable'] = false
-puma['worker_processes'] = 2
-sidekiq['concurrency'] = 10
-" "$gitlab_image" >/dev/null
+		-e GITLAB_OMNIBUS_CONFIG="$omnibus_config" "$gitlab_image" >/dev/null
 elif ! running "$gitlab"; then
 	echo "starting $gitlab"
 	docker start "$gitlab" >/dev/null
