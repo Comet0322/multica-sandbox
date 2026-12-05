@@ -122,8 +122,12 @@ A member who is not the runtime's owner joins the run's workspace, makes a
 project listing `sandbox-dev/app-a` (`github_repo`, `{"url":
 "http://sandbox-dev-gitlab/sandbox-dev/app-a.git"}`) and two issues for a
 `SANDBOX_FAKE_LOCKED` agent with a bound skill: one in the project, one in
-none. The member gets a LiteLLM virtual key, kept by the gateway. Each
-`PASS` is read from outside the pod:
+none. Two more issues in the project go to real agent CLIs: an opencode
+agent, and a Claude Code agent (the fake execs `claude-real` for it,
+`SANDBOX_FAKE_EXEC`), both on the image's gateway wiring
+(`deploy/locked/README.md`, "The agent's credential") and LiteLLM's mock
+model `claude-haiku-5-5`. The member gets a LiteLLM virtual key, kept by the
+gateway. Each `PASS` is read from outside the pod:
 
 | PASS | Proven by |
 | --- | --- |
@@ -139,6 +143,9 @@ none. The member gets a LiteLLM virtual key, kept by the gateway. Each
 | gitlab no access | a second member, whose GitLab user (public email = its Multica email) has no role on `app-a`, assigns an issue in the same project: the comment and the audit show the clone refused (`... has no access to ...; a read needs Reporter or higher`) and a push of a new repository refused (`... a push needs Developer or higher`) |
 | gitlab reporter | a third member, Reporter of `app-a`: the clone works (audit `access` `Reporter`), the push and the MR are refused with the reason, GitLab has no branch of it |
 | no project | the comment (clone refused, no push) and the audit (403, `the task's issue is in no project, so it has no repositories`) |
+| real agent opencode | Multica (the task completed; its messages hold the `get_pipeline_status` result), the gateway's audit (its LLM calls as the member, `/v1/chat/completions`; its MCP session as the task: `initialize`, `tools/list`, `tools/call get_pipeline_status ok`) and LiteLLM's spend log (a `claude-haiku-5-5` row on the member's key for each real agent's call the gateway let through) |
+| repo checkout | opencode's shell ran `multica repo checkout <repo>`: its output in Multica's messages names the checkout, and the audit shows the daemon's clone (`git-upload-pack 200`) as the task |
+| real agent claude | Multica (the task completed with the mock model's answer), the audit (its LLM calls as the member, `/v1/messages`; its MCP `initialize` and `tools/list` as the task) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
 | privacy | the virtual key is in none of the manager's logs, the gateway's log, squid's log or the comments |
 
@@ -154,11 +161,14 @@ The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `squid-access.log`,
 `litellm-spend.json`, `litellm-key-info.json`, `gitlab-mr.json`,
 `gitlab-branch.json`, `exfil.log` (the listener's requests),
 `ci-agent-pipelines.jsonl`, `ci-agent-jobs.jsonl`, `ci-agent-branch.log` (the
-started job), `ci-main.log` and the comments. On exit the run deletes its MR,
+started job), `ci-main.log`, the comments, `opencode-messages.json`,
+`opencode-checkout.txt` and `claude-messages.json` (the real agents' task
+messages in Multica). On exit the run deletes its MR,
 its branches, the member's LiteLLM key and the gateway's copy, stops the
 listener, then tears down as the other scripts do.
 
-After `pod-image.sh`, delete the sandbox service's idle pods of the runtime
+The runtime's image is `multica-sandbox-pod:kube-fake-agents`
+(`pod-image.sh fake-agents`). After `pod-image.sh`, delete the sandbox service's idle pods of the runtime
 (`kubectl -n sbx-locked delete pod -l app.kubernetes.io/managed-by=sandbox-service`
 when no run is active): an idle pod made before the load keeps the old image
 and serves the next task with the old fake agent.

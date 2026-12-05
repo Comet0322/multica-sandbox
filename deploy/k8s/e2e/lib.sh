@@ -278,16 +278,16 @@ bot_account() {
 	(umask 077 && curl -fsS -X POST "$API/api/tokens" -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' \
 		-d '{"name":"sandbox-e2e"}' | jq -j .token >"$state/pool-token")
 }
-# runtime KIND: wait for the manager's claude runtime of KIND (pool or clean)
-# in $ws and print its ID.
+# runtime KIND [PROVIDER]: wait for the manager's runtime of KIND (pool or
+# clean) for PROVIDER (default claude) in $ws and print its ID.
 runtime() {
-	local sel='.daemon_id | endswith("-clean") | not'
+	local sel='.daemon_id | endswith("-clean") | not' provider=${2:-claude}
 	[ "$1" = clean ] && sel='.daemon_id | endswith("-clean")'
-	rt_present() { call GET /api/runtimes | jq -e "[.[] | select(.provider == \"claude\" and ($sel))] | length > 0" >/dev/null; }
-	wait_for "the manager's $1 runtime in $ws" 60 rt_present
-	call GET /api/runtimes | jq -r "[.[] | select(.provider == \"claude\" and ($sel))][0].id"
+	rt_present() { call GET /api/runtimes | jq -e "[.[] | select(.provider == \"$provider\" and ($sel))] | length > 0" >/dev/null; }
+	wait_for "the manager's $1 $provider runtime in $ws" 60 rt_present
+	call GET /api/runtimes | jq -r "[.[] | select(.provider == \"$provider\" and ($sel))][0].id"
 }
-# make_agent NAME RUNTIME [ENV_JSON]: create a fake-claude agent in $ws.
+# make_agent NAME RUNTIME [ENV_JSON]: create an agent on RUNTIME in $ws.
 make_agent() {
 	local id env=${3:-}
 	[ -n "$env" ] || env='{}'

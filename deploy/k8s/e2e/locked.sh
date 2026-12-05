@@ -8,8 +8,10 @@
 # API and squid's access log. A second task, on an issue in no project, gets
 # no git. The agent also pushes two branches that would send data out through
 # CI (a changed .gitlab-ci.yml, a changed test script), to a listener this
-# script runs on the host: nothing may run until a member starts it. Remote
-# mode only (E2E_SANDBOX_SERVICE_URL).
+# script runs on the host: nothing may run until a member starts it. Two more
+# tasks run real agent CLIs, opencode and Claude Code, on the pod image's
+# gateway wiring against LiteLLM's mock model. Remote mode only
+# (E2E_SANDBOX_SERVICE_URL).
 #
 # Git also needs the member's own rights in GitLab: two more members, whose
 # issues are in the same project, are a Reporter of the repository (clones,
@@ -170,25 +172,35 @@ njwt=$(join "$none_email")
 gitlab_user "$member_email" 30
 gitlab_user "$reporter_email" 20
 gitlab_user "$none_email" 0
-start_manager
+start_manager SANDBOX_PROVIDERS=claude,opencode
 watch_pods &
 watcher=$!
 marker=locked-$run-$RANDOM
 skill=$(create_skill e2e-skill "$(printf -- '---\nname: e2e-skill\ndescription: e2e skill\n---\n\nsandbox-marker: %s\n' "$marker")")
 agent=$(make_agent locked "$(runtime pool)" "$(jq -nc --arg r "$repo_url" --arg x "$exfil_url" '{SANDBOX_FAKE_LOCKED: "1", SANDBOX_FAKE_REPO: $r, SANDBOX_FAKE_EXFIL_URL: $x}')")
 bind_skill "$agent" "$skill"
+# Real agent CLIs beside the fake, with the image's gateway wiring: opencode,
+# and Claude Code, which the daemon starts through the image's wrapper
+# (MULTICA_CLAUDE_PATH) and the fake then execs (SANDBOX_FAKE_EXEC). Its
+# custom environment is what a deployment sets for Claude Code on a backend
+# other than Anthropic's (deploy/SANDBOX.md).
+oagent=$(make_agent locked-opencode "$(runtime pool opencode)")
+cagent=$(call POST /api/agents "$(jq -nc --arg n "locked-claude-$run" --arg r "$(runtime pool)" '{name: $n, runtime_id: $r, visibility: "workspace",
+	max_concurrent_tasks: 10, model: "claude-haiku-5-5", custom_env: {SANDBOX_FAKE_EXEC: "/usr/local/bin/claude-real", ENABLE_TOOL_SEARCH: "false",
+	CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1", ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-5-5"}}')" | jq -r .id)
+echo "$ws $cagent" >>"$state/agents"
 project=$(as_member POST /api/projects "{\"title\":\"locked $run\"}" | jq -r .id)
 as_member POST "/api/projects/$project/resources" "$(jq -nc --arg u "$repo_url" '{resource_type: "github_repo", resource_ref: {url: $u}}')" >/dev/null ||
 	fail "could not add $repo_url to the project"
 echo "member $member_email; project $project lists $repo_url; agent $agent runs on the runtime $E2E_SANDBOX_SERVICE_RUNTIME"
 
 step "the member's LLM key: a LiteLLM virtual key, kept by the gateway"
-vkey=$(llm POST /key/generate "$(jq -nc --arg u "$member_email" --arg a "e2e-$run" '{user_id: $u, key_alias: $a, models: ["mock-gpt"]}')" | jq -r .key)
+vkey=$(llm POST /key/generate "$(jq -nc --arg u "$member_email" --arg a "e2e-$run" '{user_id: $u, key_alias: $a, models: ["mock-gpt", "claude-haiku-5-5"]}')" | jq -r .key)
 [ -n "$vkey" ] && [ "$vkey" != null ] || fail "LiteLLM made no key"
 vkey_hash=$(printf %s "$vkey" | sha256sum | cut -d' ' -f1)
 printf '%s' "$vkey" | lk exec -i deploy/gateway -- sandbox-gateway key set -email "$member_email" -key-file /dev/stdin | tail -n 1
 
-step "two issues by the member: one in the project, one in none"
+step "issues by the member: one in the project, one in none; one each for opencode and Claude Code"
 ip=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, in the project", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 in=$(as_member POST /api/issues "$(jq -nc --arg a "$agent" '{title: "locked, no project", assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 agent_branch=agent/$ip
@@ -196,10 +208,14 @@ agent_branch=agent/$ip
 # with no access to it.
 ir=$(as "$rjwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, a Reporter in GitLab", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 ix=$(as "$njwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, no access in GitLab", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
+io=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$oagent" '{title: "locked, opencode", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
+ic=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$cagent" '{title: "locked, Claude Code", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 tp=$(wait_tasks "$ip" 1 completed 600)
 tn=$(wait_tasks "$in" 1 completed 300)
 tr=$(wait_tasks "$ir" 1 completed 300)
 tx=$(wait_tasks "$ix" 1 completed 300)
+to=$(wait_tasks "$io" 1 completed 600)
+tc=$(wait_tasks "$ic" 1 completed 600)
 cp=$(last_comment "$ip")
 cn=$(last_comment "$in")
 cr=$(last_comment "$ir")
@@ -221,12 +237,25 @@ lk logs deploy/gateway --since-time="$start" | grep -E '"msg":"(llm|git|mcp) cal
 lk logs deploy/squid --since-time="$start" | awk 'NF == 6 && $1 ~ /^[0-9.]+$/ && $3 != "-"' >"$state/squid-access.log" || true
 # audit TASK MSG [JQ FILTER]: the task's audit lines of one kind.
 audit() { jq -c --arg t "$1" --arg m "$2" "select(.task == \$t and .msg == \$m)${3:+ | select($3)}" "$state/gateway-audit.jsonl"; }
-# LiteLLM writes spend in batches: wait for both tasks' calls on the key's
-# log (rows keyed by the key's SHA-256) and on the key's total.
+# real_llm TASK PATH: how many LLM calls the task made through the gateway as
+# the member.
+real_llm() { audit "$1" "llm call" '.member == "'"$member_email"'" and .path == "'"$2"'" and .model == "claude-haiku-5-5" and .status == 200' | grep -c . || true; }
+ollm=$(real_llm "$to" /v1/chat/completions)
+cllm=$(real_llm "$tc" /v1/messages)
+# rows CALL_TYPE: LiteLLM's claude-haiku-5-5 rows of that call type on the
+# member's key.
+rows() { jq --arg c "$1" '[.[] | select(.model_group == "claude-haiku-5-5" and .call_type == $c and .spend > 0)] | length' "$state/litellm-spend.json"; }
+# LiteLLM writes spend in batches: wait for the calls on the key's log (rows
+# keyed by the key's SHA-256) and on the key's total: the fake tasks' two,
+# each of opencode's, and Claude Code's. LiteLLM's mock answers a streaming
+# /v1/messages with one JSON body and logs no spend for it; Claude Code then
+# asks again without streaming, which is logged: one row of its calls.
 spend_rows() {
 	llm GET "/spend/logs?api_key=$vkey" | jq -c --arg h "$vkey_hash" '[.[] | select(.api_key == $h)]' >"$state/litellm-spend.json" &&
 		llm GET "/key/info?key=$vkey" | jq -c '.info | {key_alias, user_id, spend, models}' >"$state/litellm-key-info.json" &&
-		[ "$(jq length "$state/litellm-spend.json")" -ge 2 ] && jq -e '.spend > 0' "$state/litellm-key-info.json" >/dev/null
+		jq -e '[.[] | select(.model_group == "mock-gpt")] | length >= 2' "$state/litellm-spend.json" >/dev/null &&
+		[ "$(rows acompletion)" -ge "$ollm" ] && [ "$(rows anthropic_messages)" -ge 1 ] &&
+		jq -e '.spend > 0' "$state/litellm-key-info.json" >/dev/null
 }
 wait_for "LiteLLM's spend log of the member's key" 60 spend_rows
 gl GET "/projects/$repo_enc/merge_requests/$mr_iid" | jq -c '{iid, state, source_branch, target_branch, head_pipeline: (.head_pipeline // {} | {id, status}), description}' >"$state/gitlab-mr.json" 2>/dev/null || true
@@ -247,9 +276,9 @@ case "$cp" in *'llm ok ("hello from the mock model behind LiteLLM")'*) ;; *) fai
 case "$cn" in *'llm ok ('*) ;; *) fail "the no-project task got no LLM: $cn" ;; esac
 [ -n "$(audit "$tp" "llm call" '.member == "'"$member_email"'" and .path == "/v1/chat/completions" and .status == 200')" ] ||
 	fail "the gateway's audit has no LLM call of task $tp as $member_email: $(audit "$tp" "llm call")"
-n=$(jq length "$state/litellm-spend.json")
-[ "$n" -ge 2 ] || fail "LiteLLM recorded $n calls on the member's key, want both tasks' 2"
-jq -e --arg u "$member_email" 'all(.[]; .user == $u and .model_group == "mock-gpt" and .spend > 0)' "$state/litellm-spend.json" >/dev/null ||
+n=$(jq '[.[] | select(.model_group == "mock-gpt")] | length' "$state/litellm-spend.json")
+[ "$n" -ge 2 ] || fail "LiteLLM recorded $n mock-gpt calls on the member's key, want both fake tasks' 2"
+jq -e --arg u "$member_email" 'all(.[] | select(.model_group == "mock-gpt"); .user == $u and .spend > 0)' "$state/litellm-spend.json" >/dev/null ||
 	fail "LiteLLM's spend rows are not the member's mock-gpt calls: $(cat "$state/litellm-spend.json")"
 pass "locked llm: the agent's chat completion went through the gateway as $member_email (audit: $(audit "$tp" "llm call" | jq -c '{member, path, model, status}')) and reached LiteLLM with the member's virtual key: LiteLLM logged $n calls on that key (sha256 ${vkey_hash:0:12}, user $member_email, model mock-gpt), key spend $(jq -r .spend "$state/litellm-key-info.json")"
 
@@ -362,6 +391,35 @@ case "$cr" in *"mr refused (sandbox gateway: $reporter_email (GitLab user $rep_u
 [ -n "$(audit "$tr" "git call" '.op == "git-upload-pack" and .status == 200 and .access == "Reporter"')" ] || fail "the audit has no clone by the Reporter"
 ! gl GET "/projects/$repo_enc/repository/branches/agent%2F$ir" >/dev/null 2>&1 || fail "GitLab has the Reporter's branch agent/$ir"
 pass "locked gitlab reporter: $reporter_email (GitLab user $rep_user, Reporter of $repo_path) cloned it (audit: git-upload-pack 200, access Reporter) but was refused the push ('$rep_push') and the merge request; GitLab has no agent/$ir"
+
+# The real agent CLIs. The mock model has opencode run `multica repo
+# checkout` in its shell, call the gateway's MCP tool, then answer; Claude
+# Code gets the answer at once (the mock's tools are opencode's).
+# mcp_session TASK: the task's MCP requests as the member, "method[ tool result]".
+mcp_session() { audit "$1" "mcp call" '.member == "'"$member_email"'" and .reason == null' | jq -r '.method + (if .tool then " " + .tool + " " + .result else "" end)' | paste -sd, -; }
+call GET "/api/tasks/$to/messages" >"$state/opencode-messages.json"
+call GET "/api/tasks/$tc/messages" >"$state/claude-messages.json"
+
+[ "$ollm" -ge 3 ] || fail "the gateway's audit has $ollm LLM calls of opencode's task $to as $member_email, want 3 or more: $(audit "$to" "llm call")"
+osession=$(mcp_session "$to")
+case "$osession" in initialize,tools/list*"tools/call get_pipeline_status ok"*) ;; *) fail "opencode's MCP session as task $to: '$osession' ($(audit "$to" "mcp call"))" ;; esac
+jq -e '[.[] | select(.type == "tool_result" and .tool == "gateway_get_pipeline_status") | .output | fromjson | .pipeline.ref] == ["main"]' "$state/opencode-messages.json" >/dev/null ||
+	fail "Multica's messages of task $to have no get_pipeline_status result: see $state/opencode-messages.json"
+pass "locked real agent opencode: task $to completed in Multica; with the image's gateway config (OPENCODE_CONFIG) its $ollm LLM calls went through the gateway as $member_email (/v1/chat/completions, claude-haiku-5-5) and LiteLLM logged them on the member's virtual key ($(rows acompletion) claude-haiku-5-5 rows); its MCP session as that task: $osession"
+
+checkout=$(jq -r '[.[] | select(.type == "tool_result" and .tool == "bash") | .output][0] // ""' "$state/opencode-messages.json")
+printf '%s\n' "$checkout" >"$state/opencode-checkout.txt"
+[ -n "$(audit "$to" "git call" '.op == "git-upload-pack" and .status == 200')" ] ||
+	fail "the daemon's clone for opencode's multica repo checkout did not reach the gateway as task $to: $(audit "$to" "git call"); its shell said: $checkout"
+case "$checkout" in */workspaces/*app-a*) ;; *) fail "opencode's multica repo checkout did not print a checkout: $checkout" ;; esac
+pass "locked repo checkout: opencode's \`multica repo checkout $repo_url\` printed $(grep -m1 /workspaces/ <<<"$checkout" | sed 's|.*/workspaces/|<workspaces>/|'); the daemon cloned it through the gateway as task $to (audit: $(audit "$to" "git call" | jq -r '"\(.op) \(.status)"' | sort | uniq -c | sed 's/^ *//' | paste -sd, -))"
+
+[ "$cllm" -ge 1 ] || fail "the gateway's audit has no Anthropic-style LLM call of Claude Code's task $tc as $member_email: $(audit "$tc" "llm call")"
+csession=$(mcp_session "$tc")
+case "$csession" in initialize*tools/list*) ;; *) fail "Claude Code's MCP session as task $tc: '$csession' ($(audit "$tc" "mcp call"))" ;; esac
+jq -e 'any(.[]; .type == "text" and .content == "hello from the mock model behind LiteLLM")' "$state/claude-messages.json" >/dev/null ||
+	fail "Multica's messages of task $tc lack the mock model's answer: see $state/claude-messages.json"
+pass "locked real agent claude: Claude Code (the image's wrapper, MULTICA_CLAUDE_PATH) ran task $tc to completed with the mock model's answer in Multica; its $cllm LLM calls went through the gateway as $member_email (/v1/messages, claude-haiku-5-5) and LiteLLM logged its call on the member's virtual key ($(rows anthropic_messages) anthropic_messages row; the mock logs no streamed one); its MCP session as that task: $csession"
 
 case "$cp" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the locked agent: $cp" ;; esac
 pass "locked skill: the skill bound in Multica reached the agent in the locked pod (skill e2e-skill (marker $marker))"
