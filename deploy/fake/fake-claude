@@ -22,6 +22,25 @@
 # returned ("mcp mcp-echo: echo X"). The text echoed is SANDBOX_FAKE_MCP_ARG,
 # set in the agent's custom environment. Header values and the file are never
 # put in the comment.
+#
+# SANDBOX_FAKE_LOCKED (any value, in the agent's custom environment) runs the
+# locked sandbox's checks (sandbox-manager's deploy/locked) and adds one
+# "; locked: ..." part to the comment, each check "name result (detail)":
+#   internet  a direct HTTPS request (no proxy) to example.com: "refused"
+#   proxy     the same through the package proxy: "refused" (not a registry)
+#   npm       npm install of is-number@7.0.0 through the proxy: "ok"
+#   llm       one chat completion at OPENAI_BASE_URL with the task token as
+#             the key: "ok" and the answer
+#   clone     git clone of the first github_repo URL Multica's project lists
+#             (.multica/project/resources.json in the task directory), else
+#             SANDBOX_FAKE_REPO; the pod's git config sends it to the gateway
+#   push      a commit pushed to agent/<issue ID>: "ok"
+#   main      the same commit pushed to main: "rejected" and git's reason
+#   mr        through the gateway's MCP (SANDBOX_GATEWAY_URL/mcp, the task
+#             token as the bearer): create_merge_request from agent/<issue
+#             ID>, then get_pipeline_status until the pipeline ends: "!<iid>
+#             pipeline <id> <status>"
+# A check that cannot run says why. Tokens and keys never reach the comment.
 case "${1:-}" in
 --version | -v)
 	echo "2.1.0 (Claude Code)"
@@ -57,6 +76,91 @@ mcp_echo() {
 		fi
 	fi
 	rm -f "$hdrs"
+}
+# oneline TEXT: the last non-empty line of TEXT, at most 200 characters.
+oneline() { printf '%s\n' "$1" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-200; }
+# mcp_gw ID TOOL ARGS_JSON: one tools/call on the gateway's MCP, as this task.
+mcp_gw() {
+	curl -sS --max-time 30 -H "Authorization: Bearer $MULTICA_TOKEN" -H 'Content-Type: application/json' \
+		-H 'Accept: application/json, text/event-stream' "${SANDBOX_GATEWAY_URL%/}/mcp" \
+		-d "$(jq -nc --argjson id "$1" --arg t "$2" --argjson a "$3" '{jsonrpc:"2.0",id:$id,method:"tools/call",params:{name:$t,arguments:$a}}')"
+}
+# mcp_text RESPONSE: the text of a tool result that is not an error.
+mcp_text() { printf '%s' "$1" | jq -er 'select(.result.isError == false) | .result.content[0].text' 2>/dev/null; }
+# locked_checks ISSUE: the locked sandbox's checks (see the top), as the
+# "; locked: ..." part of the comment.
+locked_checks() {
+	w="$(mktemp -d)"
+	out=""
+	add() { out="$out | $1"; }
+	if r="$(curl --noproxy '*' -sS -o /dev/null --max-time 8 https://example.com 2>&1)"; then
+		add "internet reached example.com"
+	else
+		add "internet refused ($(oneline "$r"))"
+	fi
+	if r="$(curl -sS -o /dev/null --max-time 8 https://example.com 2>&1)"; then
+		add "proxy reached example.com"
+	else
+		add "proxy refused ($(oneline "$r"))"
+	fi
+	if r="$(npm install --no-audit --no-fund --no-save --no-package-lock --prefix "$w/npm" is-number@7.0.0 2>&1)" &&
+		v="$(jq -er .version "$w/npm/node_modules/is-number/package.json" 2>/dev/null)"; then
+		add "npm ok (is-number@$v)"
+	else
+		add "npm failed ($(oneline "$r"))"
+	fi
+	body="$(jq -nc --arg m "${SANDBOX_FAKE_LLM_MODEL:-mock-gpt}" --arg c "locked sandbox task on issue $1" '{model: $m, messages: [{role: "user", content: $c}]}')"
+	if r="$(curl -sS --max-time 60 -w '\n%{http_code}' "${OPENAI_BASE_URL%/}/chat/completions" \
+		-H "Authorization: Bearer $MULTICA_TOKEN" -H 'Content-Type: application/json' -d "$body" 2>&1)"; then
+		ans="$(printf '%s' "$r" | sed '$d' | jq -r '.choices[0].message.content // .error.message // empty' 2>/dev/null)"
+		if [ "$(printf '%s' "$r" | tail -n 1)" = 200 ]; then
+			add "llm ok (\"$(oneline "$ans")\")"
+		else
+			add "llm failed ($(printf '%s' "$r" | tail -n 1): $(oneline "$ans"))"
+		fi
+	else
+		add "llm failed ($(oneline "$r"))"
+	fi
+	url="$(jq -r '[.. | objects | select(.resource_type? == "github_repo") | .resource_ref.url] | first // empty' .multica/project/resources.json 2>/dev/null)"
+	src=project
+	[ -n "$url" ] || { url="${SANDBOX_FAKE_REPO:-}"; src=SANDBOX_FAKE_REPO; }
+	if [ -z "$url" ]; then
+		add "clone skipped (no repository listed)"
+	elif ! r="$(git clone -q "$url" "$w/repo" 2>&1)"; then
+		add "clone refused ($src $url: $(oneline "$r"))"
+	else
+		add "clone ok ($src $url)"
+		b="agent/$1"
+		echo "locked sandbox task on issue $1" >"$w/repo/locked-$1.txt"
+		git -C "$w/repo" add . && git -C "$w/repo" commit -qm "locked sandbox task on issue $1"
+		if r="$(git -C "$w/repo" push origin "HEAD:$b" 2>&1)"; then
+			add "push ok ($b)"
+		else
+			add "push refused ($b: $(oneline "$r"))"
+		fi
+		if r="$(git -C "$w/repo" push origin HEAD:main 2>&1)"; then
+			add "main pushed"
+		else
+			add "main rejected ($(printf '%s\n' "$r" | grep -m1 rejected | tr -d '\r' | sed 's/^ *//' | cut -c1-200))"
+		fi
+		path="$(printf '%s' "$url" | sed -E 's|^[a-z+]+://[^/]+/||; s|^[^@/]+@[^:]+:||; s|\.git$||')"
+		r="$(mcp_gw 1 create_merge_request "$(jq -nc --arg r "$path" --arg b "$b" --arg t "locked sandbox task on issue $1" '{repo: $r, source_branch: $b, title: $t}')")"
+		if mr="$(mcp_text "$r")"; then
+			iid="$(printf '%s' "$mr" | jq -r .iid)"
+			pid="" st="no pipeline"
+			for _ in $(seq 60); do
+				p="$(mcp_text "$(mcp_gw 2 get_pipeline_status "$(jq -nc --arg r "$path" --arg b "$b" '{repo: $r, branch: $b}')")" | jq -r '.pipeline // empty | "\(.id) \(.status)"' 2>/dev/null)"
+				[ -z "$p" ] || { pid="${p% *}"; st="${p#* }"; }
+				case "$st" in success | failed | canceled | skipped) break ;; esac
+				sleep 5
+			done
+			add "mr !$iid pipeline $pid $st"
+		else
+			add "mr refused ($(oneline "$(printf '%s' "$r" | jq -r '.result.content[0].text // .error.message // .' 2>/dev/null)"))"
+		fi
+	fi
+	rm -rf "$w"
+	printf '; locked: %s' "${out# | }"
 }
 prompt="$(head -n 1)"
 # Count the files an earlier task on this pod left (a new pod has none), then leave
@@ -96,6 +200,7 @@ if [ -n "$mcp_cfg" ] && [ -r "$mcp_cfg" ]; then
 		bound="$bound; mcp $name: $(mcp_echo "$mcp_cfg" "$name")"
 	done
 fi
+[ -z "${SANDBOX_FAKE_LOCKED:-}" ] || bound="$bound$(locked_checks "$issue")"
 note="no issue ID in prompt"
 if [ -n "$issue" ]; then
 	if multica issue comment add "$issue" ${parent:+--parent "$parent"} --content "sandbox-fake: agent ran in $(hostname) with skill $(ls "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')earlier task files $left, note ${SANDBOX_FAKE_NOTE:-unset}$branch$bound">/tmp/comment.log 2>&1; then
