@@ -47,6 +47,15 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   project are refused. `deploy/locked/` deploys the gateway, LiteLLM and
   squid in kind; the fake agent gains `SANDBOX_FAKE_LOCKED`. The manager is
   unchanged: it runs with `SANDBOX_SERVICE_RUNTIME=multica-locked`.
+- Real agent CLIs in a locked sandbox. The pod image carries what hands the
+  task token to them, for a locked runtime's template to name: opencode's
+  `opencode-gateway.json` (`OPENCODE_CONFIG`), Claude Code's wrapper
+  `claude-gateway` (`MULTICA_CLAUDE_PATH`) and the git credential helper
+  `multica-task`, which also serves the daemon's clone behind `multica repo
+  checkout` (`deploy/locked/README.md`, "The agent's credential"). The
+  `locked` scenario runs opencode and Claude Code against LiteLLM's mock
+  model on the image `multica-sandbox-pod:kube-fake-agents`
+  (`pod-image.sh fake-agents`).
 
 ## [v0.1.0] - 2026-12-06
 
