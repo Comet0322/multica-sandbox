@@ -1,0 +1,43 @@
+# The sandbox gateway (gateway/): the only service a locked sandbox reaches
+# besides squid. It reads Multica's database read-only (role
+# sandbox_gateway on multica-pg), keeps the members' LiteLLM keys in its own
+# database, forwards /llm/ to LiteLLM, and /git/ and /mcp to the dev GitLab
+# (deploy/gitlab, on the kind network as sandbox-dev-gitlab) with the group
+# token. Its stdout is the audit (one JSON line per call), stderr its log.
+apiVersion: v1
+kind: Service
+metadata: {name: gateway}
+spec:
+  selector: {app: gateway}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway}
+spec:
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: gateway
+          image: multica-sandbox-gateway:dev
+          imagePullPolicy: Never
+          env:
+            - {name: GATEWAY_LISTEN, value: ":8080"}
+            - {name: GATEWAY_MULTICA_DATABASE_URL_FILE, value: /etc/gateway/multica-database-url}
+            - {name: GATEWAY_DATABASE_URL_FILE, value: /etc/gateway/database-url}
+            - {name: GATEWAY_SEAL_KEY_FILE, value: /etc/gateway/seal-key}
+            - {name: GATEWAY_LLM_UPSTREAM, value: "http://litellm.sandbox-locked.svc:4000"}
+            - {name: GATEWAY_GITLAB_URL, value: "http://sandbox-dev-gitlab"}
+            - {name: GATEWAY_GITLAB_TOKEN_FILE, value: /etc/gateway/gitlab-token}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: secrets, mountPath: /etc/gateway, readOnly: true}]
+      volumes:
+        - {name: secrets, secret: {secretName: gateway, defaultMode: 0440}}
