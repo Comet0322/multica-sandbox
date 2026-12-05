@@ -25,6 +25,20 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Fixed
+
+- **With the sandbox service, a task handed again after a restart could run
+  more than once.** The remote client did not ask for one daemon task slot
+  per pod (`MULTICA_DAEMON_MAX_CONCURRENT_TASKS=1`, which the manager's own
+  pods always had), so a daemon with free slots claimed the re-handed task
+  several times at once. v0.1.0 with `SANDBOX_SERVICE_URL` is affected; its
+  scenarios passed by chance.
+
+### Added
+
+- The `skills-and-mcp` scenario: a skill and an MCP server bound to an agent
+  in Multica reach the agent in the pod and work there, in both modes.
+
 ## [v0.1.0] - 2026-12-06
 
 The first versioned release: the manager as it runs today, in the pod
