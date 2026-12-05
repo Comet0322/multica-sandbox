@@ -34,17 +34,11 @@ func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, err
 	return f, nil
 }
 
-type keys map[string]map[policy.Provider]string
+type keys map[string]string
 
-func (k keys) Keys(_ context.Context, email string) (map[policy.Provider]string, error) {
-	out := map[policy.Provider]string{}
-	for p, key := range k[email] {
-		out[p] = key
-	}
-	return out, nil
-}
+func (k keys) Key(_ context.Context, email string) (string, error) { return k[email], nil }
 
-// upstream is a fake provider that records what reached it.
+// upstream is a fake LLM upstream that records what reached it.
 type upstream struct {
 	mu   sync.Mutex
 	got  []*http.Request
@@ -122,13 +116,10 @@ func gateway(t *testing.T, up *upstream) (*httptest.Server, *auditLog) {
 			orphan:     {State: policy.TaskLive, TaskID: "task-3", WorkspaceID: "ws-1"},
 			keyless:    {State: policy.TaskLive, TaskID: "task-4", WorkspaceID: "ws-1", Member: bo},
 		},
-		Keys: keys{"ana@example.com": {policy.Anthropic: "sk-ant-ana", policy.OpenAI: "sk-oa-ana"}},
-		Upstreams: map[policy.Provider]*url.URL{
-			policy.Anthropic: base,
-			policy.OpenAI:    base,
-		},
-		Audit: slog.New(slog.NewJSONHandler(audit, nil)),
-		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Keys:     keys{"ana@example.com": "sk-litellm-ana"},
+		Upstream: base,
+		Audit:    slog.New(slog.NewJSONHandler(audit, nil)),
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	gw := httptest.NewServer(h)
 	t.Cleanup(gw.Close)
@@ -166,11 +157,14 @@ func auditLines(t *testing.T, audit *auditLog) []map[string]any {
 	return out
 }
 
-func TestAnthropicCallGoesUpstreamWithTheMembersKey(t *testing.T) {
+// An Anthropic-style call (the token in x-api-key) goes to the same path
+// under the upstream's base, query and headers kept, with the member's key
+// as the bearer and no x-api-key.
+func TestACallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, audit := gateway(t, up)
 	body := `{"model":"claude-test","messages":[{"role":"user","content":"secret prompt"}]}`
-	resp, got := post(t, gw.URL+"/llm/anthropic/v1/messages?beta=true",
+	resp, got := post(t, gw.URL+"/llm/v1/messages?beta=true",
 		map[string]string{"x-api-key": liveToken, "anthropic-version": "2023-06-01"}, body)
 	if resp.StatusCode != 200 || got != `{"id":"msg_1"}` {
 		t.Fatalf("status %d body %s", resp.StatusCode, got)
@@ -179,8 +173,8 @@ func TestAnthropicCallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	if r.URL.Path != "/base/v1/messages" || r.URL.RawQuery != "beta=true" {
 		t.Errorf("upstream got %s", r.URL)
 	}
-	if r.Header.Get("X-Api-Key") != "sk-ant-ana" || r.Header.Get("Authorization") != "" {
-		t.Errorf("upstream got x-api-key %q authorization %q", r.Header.Get("X-Api-Key"), r.Header.Get("Authorization"))
+	if r.Header.Get("Authorization") != "Bearer sk-litellm-ana" || r.Header.Get("X-Api-Key") != "" {
+		t.Errorf("upstream got authorization %q x-api-key %q", r.Header.Get("Authorization"), r.Header.Get("X-Api-Key"))
 	}
 	if r.Header.Get("Anthropic-Version") != "2023-06-01" || up.body[0] != body {
 		t.Errorf("upstream got version %q body %q", r.Header.Get("Anthropic-Version"), up.body[0])
@@ -189,7 +183,7 @@ func TestAnthropicCallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("audit: %s", audit)
 	}
-	want := map[string]any{"msg": "llm call", "task": "task-1", "member": "ana@example.com", "provider": "anthropic", "model": "claude-test", "status": float64(200)}
+	want := map[string]any{"msg": "llm call", "task": "task-1", "member": "ana@example.com", "path": "/v1/messages", "model": "claude-test", "status": float64(200)}
 	for k, v := range want {
 		if lines[0][k] != v {
 			t.Errorf("audit %s = %v, want %v", k, lines[0][k], v)
@@ -198,23 +192,25 @@ func TestAnthropicCallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	if _, ok := lines[0]["duration_ms"]; !ok {
 		t.Error("audit has no duration_ms")
 	}
-	for _, secret := range []string{"sk-ant-ana", liveToken, "secret prompt"} {
+	for _, secret := range []string{"sk-litellm-ana", liveToken, "secret prompt"} {
 		if strings.Contains(audit.String(), secret) {
 			t.Errorf("the audit line carries %q", secret)
 		}
 	}
 }
 
-func TestOpenAICallTakesTheTokenAsBearer(t *testing.T) {
+// An OpenAI-style call (the token as the bearer) gets the member's key in
+// its place.
+func TestTheTokenAsBearerIsReplaced(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, _ := gateway(t, up)
-	resp, _ := post(t, gw.URL+"/llm/openai/v1/chat/completions", map[string]string{"Authorization": "Bearer " + liveToken}, `{"model":"gpt-test"}`)
+	resp, _ := post(t, gw.URL+"/llm/v1/chat/completions", map[string]string{"Authorization": "Bearer " + liveToken}, `{"model":"gpt-test"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	r := up.got[0]
-	if r.Header.Get("Authorization") != "Bearer sk-oa-ana" || r.Header.Get("X-Api-Key") != "" {
-		t.Errorf("upstream got authorization %q x-api-key %q", r.Header.Get("Authorization"), r.Header.Get("X-Api-Key"))
+	if r.URL.Path != "/base/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer sk-litellm-ana" {
+		t.Errorf("upstream got %s with authorization %q", r.URL.Path, r.Header.Get("Authorization"))
 	}
 }
 
@@ -230,12 +226,12 @@ func TestDenials(t *testing.T) {
 		"random token":       {"mat_0123456789", 401, policy.ReasonUnknownTask},
 		"ended task":         {endedToken, 403, policy.ReasonTaskEnded},
 		"no member":          {orphan, 403, policy.ReasonNoMember},
-		"member with no key": {keyless, 403, "the gateway holds no anthropic key for bo@example.com"},
+		"member with no key": {keyless, 403, "the gateway holds no LLM key for bo@example.com"},
 		"Multica unreadable": {"mat_broken", 503, "Multica's database cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			audit.Reset()
-			resp, body := post(t, gw.URL+"/llm/anthropic/v1/messages", map[string]string{"x-api-key": tc.token}, `{"model":"m"}`)
+			resp, body := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": tc.token}, `{"model":"m"}`)
 			var e struct {
 				Error struct{ Type, Message string }
 			}
@@ -266,7 +262,7 @@ func TestServerSentEventsStreamUnbuffered(t *testing.T) {
 	})
 	defer close(release)
 	gw, _ := gateway(t, up)
-	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/llm/anthropic/v1/messages", strings.NewReader(`{"stream":true}`))
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/llm/v1/messages", strings.NewReader(`{"stream":true}`))
 	req.Header.Set("x-api-key", liveToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -292,7 +288,7 @@ func TestAnUnreachableUpstreamIsABadGateway(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, audit := gateway(t, up)
 	up.Close()
-	resp, _ := post(t, gw.URL+"/llm/anthropic/v1/messages", map[string]string{"x-api-key": liveToken}, `{}`)
+	resp, _ := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": liveToken}, `{}`)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status %d", resp.StatusCode)
 	}

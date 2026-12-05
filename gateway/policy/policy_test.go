@@ -7,7 +7,7 @@ import (
 )
 
 func TestDecide(t *testing.T) {
-	member := &policy.Member{Email: "ana@example.com", LLMKeys: []policy.Provider{policy.Anthropic}}
+	member := &policy.Member{Email: "ana@example.com", HasLLMKey: true}
 	live := policy.TaskFacts{State: policy.TaskLive, TaskID: "t1", WorkspaceID: "w1", Member: member}
 	repoA := policy.RepoOf("gitlab.example", "group/app-a")
 	repoB := policy.RepoOf("gitlab.example", "group/app-b")
@@ -21,8 +21,7 @@ func TestDecide(t *testing.T) {
 	ended.State = policy.TaskEnded
 	noMember := inProject
 	noMember.Member = nil
-	anthropic := policy.Request{Kind: policy.LLM, Provider: policy.Anthropic}
-	openai := policy.Request{Kind: policy.LLM, Provider: policy.OpenAI}
+	llm := policy.Request{Kind: policy.LLM}
 	read := func(r policy.Repo) policy.Request { return policy.Request{Kind: policy.RepoRead, Repo: r} }
 	push := func(r policy.Repo, u ...policy.RefUpdate) policy.Request {
 		return policy.Request{Kind: policy.Push, Repo: r, Updates: u}
@@ -40,20 +39,19 @@ func TestDecide(t *testing.T) {
 		reason string
 	}{
 		// Identity, for every kind of request.
-		"live task, member with a key":       {live, anthropic, true, ""},
-		"live task on an issue in a project": {withIssue, anthropic, true, ""},
-		"unknown token":                      {policy.TaskFacts{}, anthropic, false, policy.ReasonUnknownTask},
+		"live task, member with a key":       {live, llm, true, ""},
+		"live task on an issue in a project": {withIssue, llm, true, ""},
+		"unknown token":                      {policy.TaskFacts{}, llm, false, policy.ReasonUnknownTask},
 		"unknown token, git":                 {policy.TaskFacts{}, read(repoA), false, policy.ReasonUnknownTask},
-		"ended task":                         {ended, anthropic, false, policy.ReasonTaskEnded},
+		"ended task":                         {ended, llm, false, policy.ReasonTaskEnded},
 		"ended task, git":                    {ended, read(repoA), false, policy.ReasonTaskEnded},
-		"ended task without a member":        {policy.TaskFacts{State: policy.TaskEnded}, anthropic, false, policy.ReasonTaskEnded},
-		"no member found":                    {noMember, anthropic, false, policy.ReasonNoMember},
+		"ended task without a member":        {policy.TaskFacts{State: policy.TaskEnded}, llm, false, policy.ReasonTaskEnded},
+		"no member found":                    {noMember, llm, false, policy.ReasonNoMember},
 		"no member found, git":               {noMember, read(repoA), false, policy.ReasonNoMember},
 		"a request of no kind":               {live, policy.Request{}, false, "unknown request kind 0"},
 
 		// LLM.
-		"member without a key for that provider": {live, openai, false, "the gateway holds no openai key for ana@example.com"},
-		"member without any key":                 {policy.TaskFacts{State: policy.TaskLive, Member: &policy.Member{Email: "bo@example.com"}}, anthropic, false, "the gateway holds no anthropic key for bo@example.com"},
+		"member without a key": {policy.TaskFacts{State: policy.TaskLive, Member: &policy.Member{Email: "bo@example.com"}}, llm, false, "the gateway holds no LLM key for bo@example.com"},
 
 		// Reading a repository: only one the issue's project lists.
 		"clone a repo of the project":              {inProject, read(repoA), true, ""},

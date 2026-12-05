@@ -8,11 +8,20 @@ the manager.
 - An agent's Multica task token (`mat_`) identifies its task, issue, project
   and the member behind it, read from Multica v0.11's database read-only.
 - The policy: an unknown token, an ended task, a task with no member, and a
-  member without a key for the provider are denied, each with its reason.
-- `/llm/anthropic/…` and `/llm/openai/…` forward with the member's key in
-  place of the token, streaming the answer; one JSON audit line per call.
-- The key database of its own, keys sealed with AES-256-GCM, migrated at
-  start; `sandbox-gateway key set` (from a file) and `key delete`.
+  member whose key the gateway does not hold are denied, each with its
+  reason.
+- `/llm/…` forwards, path-transparent, to the one LLM upstream
+  (`GATEWAY_LLM_UPSTREAM`, LiteLLM) with the member's virtual key as the
+  bearer in place of the token, streaming the answer; one JSON audit line
+  per call (`path`, `model`, `status`). The per-provider routes
+  `/llm/anthropic/` and `/llm/openai/` and their settings
+  `GATEWAY_ANTHROPIC_UPSTREAM`, `GATEWAY_OPENAI_UPSTREAM` are gone
+  (`.scratch/full-path-and-gateway/llm-gateway.md`).
+- The key database of its own, one key per member email (the member's
+  LiteLLM virtual key), sealed with AES-256-GCM, migrated at start;
+  `sandbox-gateway key set -email E -key-file F` and `key delete -email E`.
+  The table changed in place from one key per member and provider: no key
+  database was ever kept, so there is nothing to migrate.
 - A project's repositories (`project_resource` rows of type `github_repo`)
   are read into the task's facts; the policy lets a task clone and fetch
   only those of its issue's project, push only branches under `agent/` (no
@@ -28,4 +37,5 @@ the manager.
   `GATEWAY_GITLAB_REPO_HOST`; the Multica role needs `SELECT` on
   `project_resource` too.
 - Compatibility: Multica v0.11 (`security/v0.11.0`), Go 1.27.4, Postgres for
-  the key database, GitLab CE 19.5.8 (`deploy/gitlab/`).
+  the key database, GitLab CE 19.5.8 (`deploy/gitlab/`), LiteLLM v1.110.2
+  (`ghcr.io/berriai/litellm-database`, `deploy/locked/`).

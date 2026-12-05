@@ -17,12 +17,11 @@ func TestKeyCommandRefusesBadArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no subcommand":    {[]string{"key"}, "usage"},
-		"unknown provider": {[]string{"key", "set", "-email", "a@b.c", "-provider", "gemini", "-key-file", "k"}, "-provider must be one of"},
-		"no key file":      {[]string{"key", "set", "-email", "a@b.c", "-provider", "anthropic"}, "never taken from the command line"},
-		"a key on argv":    {[]string{"key", "set", "-email", "a@b.c", "-provider", "anthropic", "-key", "sk-ant"}, "flag provided but not defined: -key"},
-		"no email":         {[]string{"key", "delete", "-provider", "openai"}, "-email is required"},
-		"unknown command":  {[]string{"serve-all"}, "unknown command"},
+		"no subcommand":   {[]string{"key"}, "usage"},
+		"no key file":     {[]string{"key", "set", "-email", "a@b.c"}, "never taken from the command line"},
+		"a key on argv":   {[]string{"key", "set", "-email", "a@b.c", "-key", "sk-litellm"}, "flag provided but not defined: -key"},
+		"no email":        {[]string{"key", "delete"}, "-email is required"},
+		"unknown command": {[]string{"serve-all"}, "unknown command"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := run(t.Context(), tc.args, env, &bytes.Buffer{}, &bytes.Buffer{})
@@ -33,13 +32,16 @@ func TestKeyCommandRefusesBadArguments(t *testing.T) {
 	}
 }
 
-func TestServeRefusesBadGitLabSettings(t *testing.T) {
+func TestServeRefusesBadSettings(t *testing.T) {
+	llm := "http://litellm.example:4000"
 	for name, tc := range map[string]struct {
 		env  map[string]string
 		want string
 	}{
-		"a URL without a token": {map[string]string{"GATEWAY_GITLAB_URL": "http://gitlab.example"}, "GATEWAY_GITLAB_TOKEN_FILE is required"},
-		"not an http URL":       {map[string]string{"GATEWAY_GITLAB_URL": "ssh://gitlab.example"}, "GATEWAY_GITLAB_URL must be an http(s) URL"},
+		"no LLM upstream":                  {map[string]string{}, "GATEWAY_LLM_UPSTREAM is required"},
+		"an LLM upstream not http":         {map[string]string{"GATEWAY_LLM_UPSTREAM": "litellm:4000"}, "GATEWAY_LLM_UPSTREAM must be an http(s) URL"},
+		"a GitLab URL without a token":     {map[string]string{"GATEWAY_LLM_UPSTREAM": llm, "GATEWAY_GITLAB_URL": "http://gitlab.example"}, "GATEWAY_GITLAB_TOKEN_FILE is required"},
+		"a GitLab URL that is not http(s)": {map[string]string{"GATEWAY_LLM_UPSTREAM": llm, "GATEWAY_GITLAB_URL": "ssh://gitlab.example"}, "GATEWAY_GITLAB_URL must be an http(s) URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := run(t.Context(), nil, func(k string) string { return tc.env[k] }, &bytes.Buffer{}, &bytes.Buffer{})
@@ -65,22 +67,22 @@ func TestKeySetAndDelete(t *testing.T) {
 		"GATEWAY_SEAL_KEY_FILE":     write("seal", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))+"\n"),
 	}
 	env := func(k string) string { return settings[k] }
-	keyFile := write("key", "sk-ant-cmd\n")
+	keyFile := write("key", "sk-litellm-cmd\n")
 	var out bytes.Buffer
-	if err := run(t.Context(), []string{"key", "set", "-email", "ana@example.com", "-provider", "anthropic", "-key-file", keyFile}, env, &out, &out); err != nil {
+	if err := run(t.Context(), []string{"key", "set", "-email", "ana@example.com", "-key-file", keyFile}, env, &out, &out); err != nil {
 		t.Fatal(err)
 	}
 	var n int
 	if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM llm_key WHERE email = 'ana@example.com'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("llm_key holds %d rows (%v)", n, err)
 	}
-	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com", "-provider", "anthropic"}, env, &out, &out); err != nil {
+	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com"}, env, &out, &out); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com", "-provider", "anthropic"}, env, &out, &out); err == nil {
+	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com"}, env, &out, &out); err == nil {
 		t.Error("deleting a key that is gone succeeded")
 	}
-	if strings.Contains(out.String(), "sk-ant-cmd") {
+	if strings.Contains(out.String(), "sk-litellm-cmd") {
 		t.Errorf("the output carries the key: %s", out.String())
 	}
 }

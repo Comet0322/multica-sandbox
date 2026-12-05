@@ -3,9 +3,9 @@
 // task's project, and an MCP for merge requests and CI status; it keeps the
 // members' LLM keys.
 //
-//	sandbox-gateway                                   serve (settings in README.md)
-//	sandbox-gateway key set -email E -provider P -key-file F
-//	sandbox-gateway key delete -email E -provider P
+//	sandbox-gateway                         serve (settings in README.md)
+//	sandbox-gateway key set -email E -key-file F
+//	sandbox-gateway key delete -email E
 package main
 
 import (
@@ -20,7 +20,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,7 +30,6 @@ import (
 	"sandbox-gateway/llm"
 	"sandbox-gateway/mcp"
 	"sandbox-gateway/multica"
-	"sandbox-gateway/policy"
 )
 
 func main() {
@@ -86,10 +84,10 @@ func openKeys(ctx context.Context, env func(string) string) (*keys.Store, error)
 	return keys.Open(ctx, dbURL, seal)
 }
 
-func upstream(env func(string) string, name, fallback string) (*url.URL, error) {
+func upstream(env func(string) string, name string) (*url.URL, error) {
 	s := env(name)
 	if s == "" {
-		s = fallback
+		return nil, fmt.Errorf("%s is required", name)
 	}
 	u, err := url.Parse(s)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -103,7 +101,7 @@ func forgeSettings(env func(string) string) (base *url.URL, token, repoHost stri
 	if env("GATEWAY_GITLAB_URL") == "" {
 		return nil, "", "", nil
 	}
-	if base, err = upstream(env, "GATEWAY_GITLAB_URL", ""); err != nil {
+	if base, err = upstream(env, "GATEWAY_GITLAB_URL"); err != nil {
 		return nil, "", "", err
 	}
 	if token, err = secretFile(env, "GATEWAY_GITLAB_TOKEN_FILE"); err != nil {
@@ -123,11 +121,7 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	if listen == "" {
 		listen = "127.0.0.1:8080"
 	}
-	anthropic, err := upstream(env, "GATEWAY_ANTHROPIC_UPSTREAM", "https://api.anthropic.com")
-	if err != nil {
-		return err
-	}
-	openai, err := upstream(env, "GATEWAY_OPENAI_UPSTREAM", "https://api.openai.com")
+	llmUpstream, err := upstream(env, "GATEWAY_LLM_UPSTREAM")
 	if err != nil {
 		return err
 	}
@@ -151,12 +145,12 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	defer store.Close()
 
 	mux := http.NewServeMux()
-	mux.Handle("/llm/", llm.New(llm.Config{
-		Tasks:     tasks,
-		Keys:      store,
-		Upstreams: map[policy.Provider]*url.URL{policy.Anthropic: anthropic, policy.OpenAI: openai},
-		Audit:     audit,
-		Log:       log,
+	mux.Handle(llm.Prefix+"/", llm.New(llm.Config{
+		Tasks:    tasks,
+		Keys:     store,
+		Upstream: llmUpstream,
+		Audit:    audit,
+		Log:      log,
 	}))
 	if forgeURL != nil {
 		mux.Handle("/git/", git.New(git.Config{
@@ -173,7 +167,7 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	srv := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("serving", "listen", listen, "anthropic", anthropic.String(), "openai", openai.String())
+	log.Info("serving", "listen", listen, "llm_upstream", llmUpstream.String())
 	select {
 	case err := <-errc:
 		return err
@@ -186,18 +180,13 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 
 func keyCommand(ctx context.Context, args []string, env func(string) string, stdout io.Writer) error {
 	if len(args) == 0 || (args[0] != "set" && args[0] != "delete") {
-		return errors.New("usage: key set -email E -provider P -key-file F | key delete -email E -provider P")
+		return errors.New("usage: key set -email E -key-file F | key delete -email E")
 	}
 	fs := flag.NewFlagSet("key "+args[0], flag.ContinueOnError)
 	email := fs.String("email", "", "the member's email in Multica")
-	provider := fs.String("provider", "", "anthropic or openai")
-	keyFile := fs.String("key-file", "", "the file that holds the key (set only)")
+	keyFile := fs.String("key-file", "", "the file that holds the member's LLM key (set only)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
-	}
-	p := policy.Provider(*provider)
-	if !slices.Contains(policy.Providers, p) {
-		return fmt.Errorf("-provider must be one of %v", policy.Providers)
 	}
 	if !strings.Contains(*email, "@") {
 		return errors.New("-email is required")
@@ -221,19 +210,19 @@ func keyCommand(ctx context.Context, args []string, env func(string) string, std
 	}
 	defer store.Close()
 	if args[0] == "set" {
-		if err := store.Set(ctx, *email, p, key); err != nil {
+		if err := store.Set(ctx, *email, key); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "set the %s key of %s\n", p, *email)
+		fmt.Fprintf(stdout, "set the LLM key of %s\n", *email)
 		return nil
 	}
-	found, err := store.Delete(ctx, *email, p)
+	found, err := store.Delete(ctx, *email)
 	if err != nil {
 		return err
 	}
 	if !found {
-		return fmt.Errorf("%s has no %s key", *email, p)
+		return fmt.Errorf("%s has no LLM key", *email)
 	}
-	fmt.Fprintf(stdout, "deleted the %s key of %s\n", p, *email)
+	fmt.Fprintf(stdout, "deleted the LLM key of %s\n", *email)
 	return nil
 }

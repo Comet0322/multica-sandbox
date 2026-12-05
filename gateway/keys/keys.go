@@ -1,7 +1,8 @@
 // Package keys keeps the members' LLM keys in the gateway's own Postgres
-// database: one key per member email and provider. A key is sealed with
-// AES-256-GCM before it is written, its email and provider as additional
-// data, so a dump of the database holds no usable key.
+// database: one key per member email, the member's virtual key on the LLM
+// upstream (LiteLLM). A key is sealed with AES-256-GCM before it is written,
+// its email as additional data, so a dump of the database holds no usable
+// key.
 package keys
 
 import (
@@ -15,19 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"sandbox-gateway/policy"
 )
 
 // migrations are applied in order, each once; a migration's version is its
 // index plus one. Append only.
 var migrations = []string{
 	`CREATE TABLE llm_key (
-		email      text NOT NULL,
-		provider   text NOT NULL,
+		email      text PRIMARY KEY,
 		sealed     bytea NOT NULL,
-		updated_at timestamptz NOT NULL DEFAULT now(),
-		PRIMARY KEY (email, provider)
+		updated_at timestamptz NOT NULL DEFAULT now()
 	)`,
 }
 
@@ -99,57 +96,44 @@ func (s *Store) Close() { s.pool.Close() }
 // normal is the form an email is kept and looked up in.
 func normal(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
-func additional(email string, p policy.Provider) []byte {
-	return []byte(email + "\x00" + string(p))
-}
-
-// Set keeps key as the member's key for provider p, replacing any.
-func (s *Store) Set(ctx context.Context, email string, p policy.Provider, key string) error {
+// Set keeps key as the member's LLM key, replacing any.
+func (s *Store) Set(ctx context.Context, email, key string) error {
 	email = normal(email)
 	nonce := make([]byte, s.aead.NonceSize())
 	rand.Read(nonce)
-	sealed := s.aead.Seal(nonce, nonce, []byte(key), additional(email, p))
+	sealed := s.aead.Seal(nonce, nonce, []byte(key), []byte(email))
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO llm_key (email, provider, sealed) VALUES ($1, $2, $3)
-		ON CONFLICT (email, provider) DO UPDATE SET sealed = excluded.sealed, updated_at = now()`,
-		email, string(p), sealed)
+		INSERT INTO llm_key (email, sealed) VALUES ($1, $2)
+		ON CONFLICT (email) DO UPDATE SET sealed = excluded.sealed, updated_at = now()`,
+		email, sealed)
 	return err
 }
 
-// Delete removes the member's key for provider p, and reports whether there
-// was one.
-func (s *Store) Delete(ctx context.Context, email string, p policy.Provider) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM llm_key WHERE email = $1 AND provider = $2`, normal(email), string(p))
+// Delete removes the member's key, and reports whether there was one.
+func (s *Store) Delete(ctx context.Context, email string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM llm_key WHERE email = $1`, normal(email))
 	return tag.RowsAffected() > 0, err
 }
 
-// Keys returns the member's keys by provider; a member with none gets an
-// empty map. A key that does not open (the seal key changed) is an error.
-func (s *Store) Keys(ctx context.Context, email string) (map[policy.Provider]string, error) {
+// Key returns the member's key, or "" when the gateway holds none. A key
+// that does not open (the seal key changed) is an error.
+func (s *Store) Key(ctx context.Context, email string) (string, error) {
 	email = normal(email)
-	rows, err := s.pool.Query(ctx, `SELECT provider, sealed FROM llm_key WHERE email = $1`, email)
+	var sealed []byte
+	err := s.pool.QueryRow(ctx, `SELECT sealed FROM llm_key WHERE email = $1`, email).Scan(&sealed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer rows.Close()
-	out := map[policy.Provider]string{}
-	for rows.Next() {
-		var (
-			p      string
-			sealed []byte
-		)
-		if err := rows.Scan(&p, &sealed); err != nil {
-			return nil, err
-		}
-		n := s.aead.NonceSize()
-		if len(sealed) < n {
-			return nil, fmt.Errorf("the %s key of %s is not sealed", p, email)
-		}
-		key, err := s.aead.Open(nil, sealed[:n], sealed[n:], additional(email, policy.Provider(p)))
-		if err != nil {
-			return nil, fmt.Errorf("the %s key of %s does not open: was the seal key changed?", p, email)
-		}
-		out[policy.Provider(p)] = string(key)
+	n := s.aead.NonceSize()
+	if len(sealed) < n {
+		return "", fmt.Errorf("the key of %s is not sealed", email)
 	}
-	return out, rows.Err()
+	key, err := s.aead.Open(nil, sealed[:n], sealed[n:], []byte(email))
+	if err != nil {
+		return "", fmt.Errorf("the key of %s does not open: was the seal key changed?", email)
+	}
+	return string(key), nil
 }

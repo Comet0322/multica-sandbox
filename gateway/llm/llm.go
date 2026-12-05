@@ -1,8 +1,10 @@
-// Package llm is the gateway's LLM reverse proxy. An agent calls
-// /llm/<provider>/... with its Multica task token as its credential; the
-// proxy finds the member behind the task, asks the policy, and forwards the
-// call upstream with that member's key in place of the token. Responses,
-// server-sent events included, stream through unbuffered.
+// Package llm is the gateway's LLM reverse proxy. An agent calls /llm/...
+// with its Multica task token as its credential; the proxy finds the member
+// behind the task, asks the policy, and forwards the call to the one LLM
+// upstream (LiteLLM) at the same path under its base URL, with that member's
+// virtual key in place of the token. The proxy does not read the API format:
+// whatever path the upstream serves works. Responses, server-sent events
+// included, stream through unbuffered.
 package llm
 
 import (
@@ -21,32 +23,30 @@ import (
 	"sandbox-gateway/policy"
 )
 
+// Prefix is the path the proxy serves; what follows it is the upstream's
+// path.
+const Prefix = "/llm"
+
 // Tasks tells the facts of the task a token names.
 type Tasks interface {
 	TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error)
 }
 
-// Keys gives a member's LLM keys by provider.
+// Keys gives a member's LLM key, "" when the gateway holds none.
 type Keys interface {
-	Keys(ctx context.Context, email string) (map[policy.Provider]string, error)
+	Key(ctx context.Context, email string) (string, error)
 }
 
 // MaxBody is the largest request body the proxy forwards.
 const MaxBody = 64 << 20
 
-// setKey puts a member's key in the header each provider reads it from.
-var setKey = map[policy.Provider]func(http.Header, string){
-	policy.Anthropic: func(h http.Header, key string) { h.Set("X-Api-Key", key) },
-	policy.OpenAI:    func(h http.Header, key string) { h.Set("Authorization", "Bearer "+key) },
-}
-
 // Config is what New needs.
 type Config struct {
 	Tasks Tasks
 	Keys  Keys
-	// Upstreams is the base URL each provider is forwarded to. A provider
-	// without one is not served.
-	Upstreams map[policy.Provider]*url.URL
+	// Upstream is the LLM upstream's base URL; /llm/<path> goes to
+	// Upstream/<path>.
+	Upstream *url.URL
 	// Transport carries the calls upstream. Nil means
 	// http.DefaultTransport.
 	Transport http.RoundTripper
@@ -54,33 +54,24 @@ type Config struct {
 	Audit, Log *slog.Logger
 }
 
-// New returns the handler of /llm/<provider>/ for every provider in
-// cfg.Upstreams.
+// New returns the handler of Prefix + "/".
 func New(cfg Config) http.Handler {
-	mux := http.NewServeMux()
-	for p, base := range cfg.Upstreams {
-		prefix := "/llm/" + string(p)
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, &proxy{cfg: cfg, provider: p, base: base}))
-	}
-	return mux
+	return http.StripPrefix(Prefix, &proxy{cfg: cfg})
 }
 
-type proxy struct {
-	cfg      Config
-	provider policy.Provider
-	base     *url.URL
-}
+type proxy struct{ cfg Config }
 
 // call is what the audit line tells of one call.
 type call struct {
 	start  time.Time
 	facts  policy.TaskFacts
+	path   string
 	model  string
 	reason string
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c := call{start: time.Now()}
+	c := call{start: time.Now(), path: r.URL.Path}
 	rec := &recorder{ResponseWriter: w}
 	defer func() { p.audit(c, rec.status) }()
 
@@ -91,21 +82,19 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(rec, http.StatusServiceUnavailable, "api_error", c.reason)
 		return
 	}
-	var memberKeys map[policy.Provider]string
+	var key string
 	if facts.Member != nil {
-		memberKeys, err = p.cfg.Keys.Keys(r.Context(), facts.Member.Email)
+		key, err = p.cfg.Keys.Key(r.Context(), facts.Member.Email)
 		if err != nil {
-			p.cfg.Log.Error("read a member's keys", "task", facts.TaskID, "error", err)
+			p.cfg.Log.Error("read a member's key", "task", facts.TaskID, "error", err)
 			c.facts, c.reason = facts, "the key database cannot be read"
 			deny(rec, http.StatusServiceUnavailable, "api_error", c.reason)
 			return
 		}
-		for prov := range memberKeys {
-			facts.Member.LLMKeys = append(facts.Member.LLMKeys, prov)
-		}
+		facts.Member.HasLLMKey = key != ""
 	}
 	c.facts = facts
-	d := policy.Decide(facts, policy.Request{Kind: policy.LLM, Provider: p.provider})
+	d := policy.Decide(facts, policy.Request{Kind: policy.LLM})
 	if !d.Allow {
 		c.reason = d.Reason
 		if d.Reason == policy.ReasonUnknownTask {
@@ -131,18 +120,16 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.model = model(body)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
-	key := memberKeys[p.provider]
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(p.base)
-			pr.Out.Header.Del("Authorization")
+			pr.SetURL(p.cfg.Upstream)
 			pr.Out.Header.Del("X-Api-Key")
-			setKey[p.provider](pr.Out.Header, key)
+			pr.Out.Header.Set("Authorization", "Bearer "+key)
 		},
 		Transport:     p.cfg.Transport,
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			p.cfg.Log.Error("call the upstream", "provider", p.provider, "error", err)
+			p.cfg.Log.Error("call the LLM upstream", "error", err)
 			c.reason = "the upstream cannot be reached"
 			deny(w, http.StatusBadGateway, "api_error", c.reason)
 		},
@@ -158,7 +145,7 @@ func (p *proxy) audit(c call, status int) {
 	attrs := []any{
 		"task", c.facts.TaskID,
 		"member", member,
-		"provider", p.provider,
+		"path", c.path,
 		"model", c.model,
 		"status", status,
 		"duration_ms", time.Since(c.start).Milliseconds(),

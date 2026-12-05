@@ -16,11 +16,12 @@ its environment). For each call the gateway:
    issue and the issue's project, the project's repositories, and the member
    Multica authorizes the run as (`multica/`; the query and why:
    `.scratch/full-path-and-gateway/identity.md`);
-2. for an LLM call, reads that member's keys from its own database (`keys/`);
+2. for an LLM call, reads that member's LLM key from its own database
+   (`keys/`): one key per member, the member's LiteLLM virtual key;
 3. asks the policy (`policy/`, a pure function), which denies an unknown
    token (401), an ended task, or a task with no member (403), then applies
    the rules of the kind of call, each denial with its reason:
-   - LLM: the gateway must hold the member's key for the provider;
+   - LLM: the gateway must hold the member's key;
    - git read (clone, fetch) and the MCP's reads: the repository must be one
      the project of the task's issue lists. A task not on an issue (a chat,
      a run-only autopilot) or on an issue in no project gets no git;
@@ -34,18 +35,19 @@ its environment). For each call the gateway:
 
 | Path | Upstream | Agent's token in | Put in |
 | --- | --- | --- | --- |
-| `/llm/anthropic/…` | `GATEWAY_ANTHROPIC_UPSTREAM` + `…` | `x-api-key` or `Authorization: Bearer` | the member's key, `x-api-key` |
-| `/llm/openai/…` | `GATEWAY_OPENAI_UPSTREAM` + `…` | `Authorization: Bearer` or `x-api-key` | the member's key, `Authorization: Bearer` |
+| `/llm/…` | `GATEWAY_LLM_UPSTREAM` + `…` (LiteLLM; any path, the gateway does not read the format) | `Authorization: Bearer` or `x-api-key` | the member's key, `Authorization: Bearer` (no `x-api-key`) |
 | `/git/<project path>.git/…` | `GATEWAY_GITLAB_URL/<project path>.git/…` (`info/refs`, `git-upload-pack`, `git-receive-pack`) | the HTTP Basic password (any user name) | the GitLab token, Basic |
 | `POST /mcp` | GitLab's API | `Authorization: Bearer` | the GitLab token, `PRIVATE-TOKEN` |
 | `GET /healthz` | | | |
 
 ### The agent's side
 
-- LLM: `ANTHROPIC_BASE_URL=http://<gateway>/llm/anthropic` with
-  `ANTHROPIC_API_KEY=$MULTICA_TOKEN`, or
-  `OPENAI_BASE_URL=http://<gateway>/llm/openai/v1` with
-  `OPENAI_API_KEY=$MULTICA_TOKEN`.
+- LLM: `OPENAI_BASE_URL=http://<gateway>/llm/v1` with
+  `OPENAI_API_KEY=$MULTICA_TOKEN`; an Anthropic-style client
+  (`ANTHROPIC_BASE_URL=http://<gateway>/llm`) works where LiteLLM serves
+  `/v1/messages`. The pod's template can set the base URL, not the key: the
+  token is per task, so the agent (or its CLI's key helper) reads it from
+  `MULTICA_TOKEN`.
 - git: a credential helper that answers with the token, so the token stays
   out of remote URLs, `.git/config` and the process list:
 
@@ -91,7 +93,8 @@ Each call writes one JSON line to stdout: `msg` (`llm call`, `git call`,
 `mcp call`), `time`, `task`, `member`, `duration_ms`, `reason` for a denial,
 and
 
-- LLM: `provider`, `model` (when the body names one), `status`;
+- LLM: `path` (under `/llm`, no query), `model` (when the body names one),
+  `status`;
 - git: `repo`, `op` (`info/refs?service=…`, `git-upload-pack`,
   `git-receive-pack`), `refs` a push updates (`delete <ref>` for a delete),
   `status`;
@@ -107,10 +110,9 @@ Never a body, a token or a key. Errors go to stderr.
 | `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource` |
 | `GATEWAY_DATABASE_URL_FILE` | required | File holding the Postgres URL of the gateway's own key database; its schema is migrated at start |
 | `GATEWAY_SEAL_KEY_FILE` | required | File holding 32 random bytes in base64 (`openssl rand -base64 32`); keys are sealed with it (AES-256-GCM). Changing it makes every stored key unreadable |
-| `GATEWAY_ANTHROPIC_UPSTREAM` | `https://api.anthropic.com` | Base URL `/llm/anthropic/` forwards to |
-| `GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com` | Base URL `/llm/openai/` forwards to |
+| `GATEWAY_LLM_UPSTREAM` | required | Base URL of the LLM upstream (LiteLLM): `/llm/<path>` goes to `<base>/<path>`. Budgets, rate limits, models, retries and spend are LiteLLM's (`.scratch/full-path-and-gateway/llm-gateway.md`) |
 | `GATEWAY_GITLAB_URL` | unset: no `/git/`, no `/mcp` | Base URL of the GitLab the gateway calls |
-| `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: a group access token, role Developer, scopes `api`, `read_repository`, `write_repository`, on the group of the agents' projects. Keep the default branches protected in GitLab too |
+| `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: a group access token, role Developer, scopes `api`, `read_repository`, `write_repository`, on the group of the agents' projects. Keep the default branches protected in GitLab too (see below) |
 | `GATEWAY_GITLAB_REPO_HOST` | `GATEWAY_GITLAB_URL`'s host | The host name Multica's repository URLs give that GitLab |
 
 A read-only role for Multica's database, created by its administrator:
@@ -120,24 +122,41 @@ CREATE ROLE sandbox_gateway LOGIN PASSWORD '…';
 GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource TO sandbox_gateway;
 ```
 
+### GitLab beside the gateway
+
+The gateway's policy is the only thing that keeps one task inside its
+project: the group token reaches every project of the group. So, in GitLab:
+
+- keep every default branch protected (push and merge: Maintainers), so even
+  a gateway bug cannot push `main` with the Developer token;
+- keep deploy credentials in protected CI variables: a pipeline on an
+  `agent/` branch, which runs at once on every push, does not get them (the
+  locked e2e scenario checks this from a job's log);
+- when the group holds more than the agents' projects, prefer one project
+  access token per project (or a GitLab push rule limiting branch names to
+  `agent/`) over one group token. The gateway takes one token today; a token
+  per project is a change to `forge/` and the settings.
+
 ## Run it
 
 ```sh
 cd gateway
 go build ./cmd/sandbox-gateway
 GATEWAY_MULTICA_DATABASE_URL_FILE=… GATEWAY_DATABASE_URL_FILE=… GATEWAY_SEAL_KEY_FILE=… \
-  GATEWAY_GITLAB_URL=… GATEWAY_GITLAB_TOKEN_FILE=… ./sandbox-gateway
+  GATEWAY_LLM_UPSTREAM=http://litellm:4000 GATEWAY_GITLAB_URL=… GATEWAY_GITLAB_TOKEN_FILE=… ./sandbox-gateway
 ```
 
-Keys, with the same database and seal key settings (the key is read from a
-file, never from the command line):
+A member's LiteLLM virtual key, with the same database and seal key settings
+(the key is read from a file, never from the command line):
 
 ```sh
-./sandbox-gateway key set -email ana@example.com -provider anthropic -key-file ./ana.key
-./sandbox-gateway key delete -email ana@example.com -provider anthropic
+./sandbox-gateway key set -email ana@example.com -key-file ./ana.key
+./sandbox-gateway key delete -email ana@example.com
 ```
 
-Image: `docker build -t multica-sandbox-gateway:<tag> gateway`.
+Image: `docker build -t multica-sandbox-gateway:<tag> gateway`. In kind,
+behind a locked sandbox with LiteLLM and a package proxy:
+`deploy/locked/` (README there).
 
 ## Check it
 
@@ -161,3 +180,5 @@ Live, on the host against the kind namespace's Multica:
   (`deploy/gitlab/up.sh`, a GitLab CE in Docker on the kind network, seeded
   with two projects, CI and a runner). It starts a manager and two tasks
   itself, so the namespace must be free (`doctor.sh`).
+- From inside a locked sandbox, with a real LiteLLM: the e2e scenario
+  `locked` (`deploy/k8s/e2e/locked.sh`).

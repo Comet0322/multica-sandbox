@@ -6,7 +6,7 @@
 #   gateway/scripts/live-check.sh TOKEN_FILE MEMBER_EMAIL
 #
 # TOKEN_FILE holds a task token (mat_) read from a pod; MEMBER_EMAIL is the
-# member Multica names behind that task, who gets a made-up anthropic key.
+# member Multica names behind that task, who gets a made-up LLM key.
 # Prints each call's status and answer, the gateway's audit lines, and the
 # added latency over 100 calls. STATE is the dev namespace's .state.
 set -euo pipefail
@@ -33,12 +33,12 @@ sed -n 's/^DATABASE_URL=//p' "$state/backend.env" | sed "s|@multica-pg:5432|@$no
 mpsql "CREATE SCHEMA $schema"
 echo "$(cat "$state/manager-db-url")&search_path=$schema" >"$work/db-url"
 openssl rand -base64 32 >"$work/seal"
-member_key="sk-ant-live-check-$(openssl rand -hex 8)"
+member_key="sk-live-check-$(openssl rand -hex 8)"
 echo "$member_key" >"$work/member-key"
 export GATEWAY_DATABASE_URL_FILE=$work/db-url GATEWAY_SEAL_KEY_FILE=$work/seal \
 	GATEWAY_MULTICA_DATABASE_URL_FILE=$work/multica-url GATEWAY_LISTEN=$gw \
-	GATEWAY_ANTHROPIC_UPSTREAM=http://$up GATEWAY_OPENAI_UPSTREAM=http://$up
-"$work/sandbox-gateway" key set -email "$member" -provider anthropic -key-file "$work/member-key"
+	GATEWAY_LLM_UPSTREAM=http://$up
+"$work/sandbox-gateway" key set -email "$member" -key-file "$work/member-key"
 
 "$work/fake-llm" -listen "$up" 2>"$work/upstream.log" &
 uppid=$!
@@ -56,14 +56,13 @@ call() {
 	sed 's/^/  /' "$work/out"
 	echo
 }
-call "live task token as x-api-key, anthropic" /llm/anthropic/v1/messages "x-api-key: $token"
-call "live task token as bearer, anthropic" /llm/anthropic/v1/messages "Authorization: Bearer $token"
-call "live task token, openai (the member has no openai key)" /llm/openai/v1/chat/completions "Authorization: Bearer $token"
-call "random task token" /llm/anthropic/v1/messages "x-api-key: mat_$(openssl rand -hex 20)"
-call "no token" /llm/anthropic/v1/messages "x-api-key: "
+call "live task token as x-api-key (Anthropic style)" /llm/v1/messages "x-api-key: $token"
+call "live task token as bearer (OpenAI style)" /llm/v1/chat/completions "Authorization: Bearer $token"
+call "random task token" /llm/v1/messages "x-api-key: mat_$(openssl rand -hex 20)"
+call "no token" /llm/v1/messages "x-api-key: "
 printf '\nstreaming, with the time each line arrived\n'
 start=$(date +%s.%N)
-curl -sSN -X POST "http://$gw/llm/anthropic/v1/messages" -H "x-api-key: $token" -d '{"stream":true}' |
+curl -sSN -X POST "http://$gw/llm/v1/messages" -H "x-api-key: $token" -d '{"stream":true}' |
 	while IFS= read -r l; do
 		if [ -n "$l" ]; then printf '  +%.1fs %s\n' "$(echo "$(date +%s.%N) - $start" | bc)" "$l"; fi
 	done
@@ -74,7 +73,7 @@ p50() {
 		sort -n | sed -n 50p
 }
 direct=$(p50 "http://$up/v1/messages" "x-api-key: direct")
-via=$(p50 "http://$gw/llm/anthropic/v1/messages" "x-api-key: $token")
+via=$(p50 "http://$gw/llm/v1/messages" "x-api-key: $token")
 printf '\np50 of 100 calls: direct %ss, through the gateway %ss\n' "$direct" "$via"
 printf 'audit statuses of the gateway calls (status count): %s\n' "$(tail -n 100 "$work/audit.jsonl" | jq -r .status | sort | uniq -c | xargs)"
 

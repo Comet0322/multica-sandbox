@@ -2,14 +2,12 @@ package keys_test
 
 import (
 	"bytes"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
 	"sandbox-gateway/internal/pgtest"
 	"sandbox-gateway/keys"
-	"sandbox-gateway/policy"
 )
 
 var seal = bytes.Repeat([]byte{7}, 32)
@@ -24,60 +22,64 @@ func open(t *testing.T, url string, key []byte) *keys.Store {
 	return s
 }
 
-func TestSetKeysDelete(t *testing.T) {
+func TestSetKeyDelete(t *testing.T) {
 	url, conn := pgtest.Schema(t)
 	s := open(t, url, seal)
 	ctx := t.Context()
-	if err := s.Set(ctx, "Ana@Example.com ", policy.Anthropic, "sk-ant-1"); err != nil {
+	if err := s.Set(ctx, "Ana@Example.com ", "sk-litellm-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Set(ctx, "ana@example.com", policy.OpenAI, "sk-oa-1"); err != nil {
+	if err := s.Set(ctx, "ana@example.com", "sk-litellm-2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Set(ctx, "ana@example.com", policy.Anthropic, "sk-ant-2"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Keys(ctx, "ANA@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[policy.Provider]string{policy.Anthropic: "sk-ant-2", policy.OpenAI: "sk-oa-1"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Keys = %v, want %v", got, want)
+	if got, err := s.Key(ctx, "ANA@example.com"); err != nil || got != "sk-litellm-2" {
+		t.Errorf("Key = %q, %v, want the last key set", got, err)
 	}
 
 	var raw []byte
-	if err := conn.QueryRow(ctx, `SELECT sealed FROM llm_key WHERE provider = 'anthropic'`).Scan(&raw); err != nil {
+	if err := conn.QueryRow(ctx, `SELECT sealed FROM llm_key`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(raw, []byte("sk-ant")) {
+	if bytes.Contains(raw, []byte("sk-litellm")) {
 		t.Error("the database holds the key in the clear")
 	}
 
-	if ok, err := s.Delete(ctx, "ana@example.com", policy.OpenAI); err != nil || !ok {
+	if ok, err := s.Delete(ctx, "ana@example.com"); err != nil || !ok {
 		t.Fatalf("Delete = %v, %v", ok, err)
 	}
-	if ok, err := s.Delete(ctx, "ana@example.com", policy.OpenAI); err != nil || ok {
+	if ok, err := s.Delete(ctx, "ana@example.com"); err != nil || ok {
 		t.Fatalf("second Delete = %v, %v", ok, err)
 	}
-	got, _ = s.Keys(ctx, "ana@example.com")
-	if !reflect.DeepEqual(got, map[policy.Provider]string{policy.Anthropic: "sk-ant-2"}) {
-		t.Errorf("Keys after Delete = %v", got)
+	if got, err := s.Key(ctx, "ana@example.com"); err != nil || got != "" {
+		t.Errorf("Key after Delete = %q, %v", got, err)
 	}
-	got, err = s.Keys(ctx, "bo@example.com")
-	if err != nil || len(got) != 0 {
-		t.Errorf("Keys of a member with none = %v, %v", got, err)
+}
+
+// A sealed key is bound to its email: moved to another member's row, it
+// does not open.
+func TestAKeyMovedToAnotherEmailDoesNotOpen(t *testing.T) {
+	url, conn := pgtest.Schema(t)
+	s := open(t, url, seal)
+	ctx := t.Context()
+	if err := s.Set(ctx, "ana@example.com", "sk-litellm-ana"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO llm_key (email, sealed) SELECT 'bo@example.com', sealed FROM llm_key`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Key(ctx, "bo@example.com"); err == nil || got != "" {
+		t.Errorf("Key of the moved row = %q, %v, want an error", got, err)
 	}
 }
 
 func TestAKeySealedWithAnotherKeyDoesNotOpen(t *testing.T) {
 	url, _ := pgtest.Schema(t)
-	if err := open(t, url, seal).Set(t.Context(), "ana@example.com", policy.Anthropic, "sk-ant-1"); err != nil {
+	if err := open(t, url, seal).Set(t.Context(), "ana@example.com", "sk-litellm-1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := open(t, url, bytes.Repeat([]byte{8}, 32)).Keys(t.Context(), "ana@example.com")
-	if err == nil || strings.Contains(err.Error(), "sk-ant") {
-		t.Errorf("Keys with another seal key = %v", err)
+	_, err := open(t, url, bytes.Repeat([]byte{8}, 32)).Key(t.Context(), "ana@example.com")
+	if err == nil || strings.Contains(err.Error(), "sk-litellm") {
+		t.Errorf("Key with another seal key = %v", err)
 	}
 }
 

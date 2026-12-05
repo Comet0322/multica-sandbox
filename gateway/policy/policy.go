@@ -20,32 +20,11 @@ const (
 	TaskEnded
 )
 
-// Provider is an LLM provider the gateway forwards to.
-type Provider string
-
-const (
-	Anthropic Provider = "anthropic"
-	OpenAI    Provider = "openai"
-)
-
-// Providers lists every provider the gateway knows.
-var Providers = []Provider{Anthropic, OpenAI}
-
 // Member is the person behind a task.
 type Member struct {
 	Email string
-	// LLMKeys lists the providers the gateway holds a key of this member's
-	// for.
-	LLMKeys []Provider
-}
-
-func (m *Member) hasKey(p Provider) bool {
-	for _, k := range m.LLMKeys {
-		if k == p {
-			return true
-		}
-	}
-	return false
+	// HasLLMKey: the gateway holds this member's LLM key.
+	HasLLMKey bool
 }
 
 // Repo is a repository on the forge: the host name its URLs use (no port)
@@ -84,7 +63,7 @@ type TaskFacts struct {
 type Kind int
 
 const (
-	// LLM is a call to an LLM provider's API.
+	// LLM is a call to the LLM upstream.
 	LLM Kind = iota + 1
 	// RepoRead reads a repository: a clone or fetch, or one of its merge
 	// requests or pipelines.
@@ -109,8 +88,6 @@ const AgentBranches = "refs/heads/agent/"
 // Request is what an agent asks for.
 type Request struct {
 	Kind Kind
-	// Provider is the LLM provider, for Kind LLM.
-	Provider Provider
 	// Repo is the repository, for every kind but LLM.
 	Repo Repo
 	// Updates lists the refs a Push changes. The advertisement before a
@@ -182,9 +159,9 @@ func inTheProject(f TaskFacts, r Request) string {
 
 // byKind holds each kind's rules, checked after identity.
 var byKind = map[Kind][]rule{
-	LLM: {func(f TaskFacts, r Request) string {
-		if !f.Member.hasKey(r.Provider) {
-			return fmt.Sprintf("the gateway holds no %s key for %s", r.Provider, f.Member.Email)
+	LLM: {func(f TaskFacts, _ Request) string {
+		if !f.Member.HasLLMKey {
+			return fmt.Sprintf("the gateway holds no LLM key for %s", f.Member.Email)
 		}
 		return ""
 	}},
