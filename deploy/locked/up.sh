@@ -8,7 +8,7 @@
 #   deploy/locked/up.sh     deploy, wait until ready
 #   deploy/locked/down.sh   delete the namespace and the gateway's Multica role
 #
-# Needs the dev GitLab (deploy/gitlab/up.sh: the gateway's group token) and
+# Needs the dev GitLab (deploy/gitlab/up.sh: the gateway's token) and
 # the kind namespace multica-sandbox (deploy/k8s/dev/up.sh: Multica's
 # Postgres, where this creates the read-only role sandbox_gateway). The
 # locked runtime itself is the sandbox service's (sandbox-service.patch).
@@ -81,7 +81,7 @@ echo "== Multica: read-only role sandbox_gateway"
 kubectl --context "$ctx" -n multica-sandbox exec -i multica-pg-0 -- psql -U multica -d multica -v ON_ERROR_STOP=1 -qAt >/dev/null <<SQL
 SELECT 'CREATE ROLE sandbox_gateway LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'sandbox_gateway')\gexec
 ALTER ROLE sandbox_gateway PASSWORD '$(cat "$state/multica-ro-password")';
-GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource TO sandbox_gateway;
+GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource, workspace TO sandbox_gateway;
 SQL
 
 echo "== LiteLLM, squid, gateway"

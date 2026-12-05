@@ -134,7 +134,10 @@ none. The member gets a LiteLLM virtual key, kept by the gateway. Each
 | ci gate | the agent pushes `agent/<issue>-ci-yml`, whose `.gitlab-ci.yml` posts to a listener the run starts on the host (`E2E_EXFIL_PORT`, default 8799), and `agent/<issue>-ci-script`, whose `ci/test.sh` (run by the CI config) does too; its own request to the listener times out. GitLab's API: every pipeline on the agent's three branches and its MR is `manual`, every job `manual`; the listener logged nothing |
 | ci manual start | the run starts the job on `agent/<issue>-ci-yml` as a member would: it passes and its log shows the protected config (`CI config apps.gitlab-ci.yml@sandbox-dev/ci-config (protected)`, `ci/test.sh: tests pass`); the listener still logged nothing |
 | mcp | the comment (`mr !N pipeline P manual`), GitLab's API (the MR from `agent/<issue>` into `main`, its head pipeline `manual`) and the audit |
-| ci | the started job's log says `DEPLOY_SECRET absent`, a pipeline the run starts on the protected `main` says `present`; the value in neither; `main` pushable by Maintainers only |
+| ci | the started job's log says `DEPLOY_SECRET absent`, a pipeline the run starts on the protected `main` says `present`; the value in neither; no one may push `main` |
+| mr requester | GitLab's MR: its description ends `Requested by E2E Member <run> (<email>) in Multica issue [<KEY>](http://127.0.0.1:13001/<workspace>/issues/<KEY>)` |
+| gitlab no access | a second member, whose GitLab user (public email = its Multica email) has no role on `app-a`, assigns an issue in the same project: the comment and the audit show the clone refused (`... has no access to ...; a read needs Reporter or higher`) and a push of a new repository refused (`... a push needs Developer or higher`) |
+| gitlab reporter | a third member, Reporter of `app-a`: the clone works (audit `access` `Reporter`), the push and the MR are refused with the reason, GitLab has no branch of it |
 | no project | the comment (clone refused, no push) and the audit (403, `the task's issue is in no project, so it has no repositories`) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
 | privacy | the virtual key is in none of the manager's logs, the gateway's log, squid's log or the comments |

@@ -41,6 +41,17 @@ the manager.
   branches and their merge requests wait for a member's manual start; the
   new setting `GATEWAY_GITLAB_CI_CONFIG_PROJECTS` names those projects, and
   the gateway refuses every push and merge request to them (README, "CI").
+- Git needs the member's own rights in GitLab as well as the repository in
+  the issue's project: Reporter or higher to clone, fetch and read MRs and
+  pipelines, Developer or higher to push and open an MR. Looked up for every
+  request with the gateway's token, never cached; the member's GitLab user
+  is found by public email or by `username@<domain>`
+  (`GATEWAY_GITLAB_USER_MATCH`). The token is one non-admin user's personal
+  access token (dev: `sandbox-gateway-bot`, Maintainer) in place of the
+  group access token; default branches: no one may push.
+- A merge request's description ends with the requester (name and email)
+  and the Multica issue, linked with `GATEWAY_MULTICA_APP_URL`. The Multica
+  role needs `SELECT` on `workspace` too.
 - Compatibility: Multica v0.11 (`security/v0.11.0`), Go 1.27.4, Postgres for
   the key database, GitLab CE 19.5.8 (`deploy/gitlab/`), LiteLLM v1.110.2
   (`ghcr.io/berriai/litellm-database`, `deploy/locked/`).

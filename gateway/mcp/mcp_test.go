@@ -43,6 +43,19 @@ func (g *gitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	mr := `{"iid":1,"title":"Fix","state":"opened","detailed_merge_status":"mergeable","source_branch":"agent/x","target_branch":"main","sha":"abc","web_url":"http://gitlab.example/group/app-a/-/merge_requests/1","head_pipeline":{"id":7,"status":"success"}}`
 	switch r.Method + " " + r.URL.EscapedPath() {
+	case "GET /api/v4/users": // ana and bo set their public emails
+		switch r.URL.Query().Get("search") {
+		case "ana@example.com":
+			io.WriteString(w, `[{"id":1,"username":"ana","state":"active","public_email":"ana@example.com"}]`)
+		case "bo@example.com":
+			io.WriteString(w, `[{"id":2,"username":"bo","state":"active","public_email":"bo@example.com"}]`)
+		default:
+			io.WriteString(w, `[]`)
+		}
+	case "GET " + project + "/members/all/1":
+		io.WriteString(w, `{"id":1,"access_level":30,"state":"active"}`)
+	case "GET " + project + "/members/all/2":
+		io.WriteString(w, `{"id":2,"access_level":20,"state":"active"}`)
 	case "GET " + project:
 		io.WriteString(w, `{"id":3,"default_branch":"main"}`)
 	case "POST " + project + "/merge_requests":
@@ -89,19 +102,24 @@ func newFixture(t *testing.T) fixture {
 	glSrv := httptest.NewServer(gl)
 	t.Cleanup(glSrv.Close)
 	base, _ := url.Parse(glSrv.URL)
-	member := &policy.Member{Email: "ana@example.com"}
-	live := policy.TaskFacts{State: policy.TaskLive, TaskID: "t1", IssueID: "i1", ProjectID: "p1",
+	member := &policy.Member{Email: "ana@example.com", Name: "Ana Lima"}
+	live := policy.TaskFacts{State: policy.TaskLive, TaskID: "t1", IssueID: "i1", IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: "p1",
 		Repos: []policy.Repo{policy.RepoOf("gitlab.example", "group/app-a")}, Member: member}
 	ended := live
 	ended.State = policy.TaskEnded
 	chat := policy.TaskFacts{State: policy.TaskLive, TaskID: "t3", Member: member}
+	reporter := live
+	reporter.TaskID, reporter.Member = "t4", &policy.Member{Email: "bo@example.com"}
+	stranger := live
+	stranger.TaskID, stranger.Member = "t5", &policy.Member{Email: "cy@example.com"}
 	audit := &bytes.Buffer{}
 	srv := httptest.NewServer(mcp.New(mcp.Config{
-		Tasks:    tasks{"mat_live": live, "mat_ended": ended, "mat_chat": chat},
-		Forge:    forge.New(forge.Config{Base: base, Token: forgeToken, CIConfigProjects: []string{"group/ci-config"}}),
-		RepoHost: "gitlab.example",
-		Audit:    slog.New(slog.NewJSONHandler(audit, nil)),
-		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Tasks:      tasks{"mat_live": live, "mat_ended": ended, "mat_chat": chat, "mat_reporter": reporter, "mat_stranger": stranger},
+		MulticaURL: "http://multica.example/",
+		Forge:      forge.New(forge.Config{Base: base, Token: forgeToken, CIConfigProjects: []string{"group/ci-config"}}),
+		RepoHost:   "gitlab.example",
+		Audit:      slog.New(slog.NewJSONHandler(audit, nil)),
+		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}))
 	t.Cleanup(srv.Close)
 	return fixture{srv.URL, gl, audit}
@@ -210,6 +228,9 @@ func TestTools(t *testing.T) {
 		"MR on a repo outside":      {"mat_live", "create_merge_request", map[string]any{"repo": "group/app-b", "source_branch": "agent/x", "title": "x"}, true, "sandbox gateway: gitlab.example/group/app-b is not a repository of the task's project"},
 		"MR from an ended task":     {"mat_ended", "create_merge_request", map[string]any{"repo": "group/app-a", "source_branch": "agent/x", "title": "x"}, true, "sandbox gateway: " + policy.ReasonTaskEnded},
 		"MR from a chat":            {"mat_chat", "create_merge_request", map[string]any{"repo": "group/app-a", "source_branch": "agent/x", "title": "x"}, true, "sandbox gateway: " + policy.ReasonNoIssue},
+		"MR by a Reporter":          {"mat_reporter", "create_merge_request", map[string]any{"repo": "group/app-a", "source_branch": "agent/x", "title": "x"}, true, "sandbox gateway: bo@example.com (GitLab user bo) has Reporter access to gitlab.example/group/app-a; a merge request needs Developer or higher"},
+		"a Reporter reads an MR":    {"mat_reporter", "get_merge_request", map[string]any{"repo": "group/app-a", "iid": 1}, false, `"iid": 1`},
+		"no GitLab user reads":      {"mat_stranger", "get_merge_request", map[string]any{"repo": "group/app-a", "iid": 1}, true, "sandbox gateway: no GitLab user matches cy@example.com (the GitLab user's public email), so a read of gitlab.example/group/app-a is refused"},
 		"MR without a title":        {"mat_live", "create_merge_request", map[string]any{"repo": "group/app-a", "source_branch": "agent/x"}, true, "repo, source_branch and title are required"},
 		"read an MR outside":        {"mat_live", "get_merge_request", map[string]any{"repo": "group/app-b", "iid": 1}, true, "is not a repository of the task's project"},
 		"pipeline, both selectors":  {"mat_live", "get_pipeline_status", map[string]any{"repo": "group/app-a", "branch": "agent/x", "merge_request_iid": 1}, true, "one of branch or merge_request_iid"},
@@ -234,7 +255,8 @@ func TestTools(t *testing.T) {
 	if isError || json.Unmarshal([]byte(text), &mr) != nil || mr.IID != 1 || mr.TargetBranch != "main" {
 		t.Fatalf("create_merge_request = %v %s", isError, text)
 	}
-	want := map[string]string{"source_branch": "agent/x", "target_branch": "main", "title": "Fix", "description": "d"}
+	want := map[string]string{"source_branch": "agent/x", "target_branch": "main", "title": "Fix",
+		"description": "d\n\n---\nRequested by Ana Lima (ana@example.com) in Multica issue [ENG-12](http://multica.example/acme/issues/ENG-12); opened by the sandbox gateway for task t1."}
 	if len(f.gitlab.opened) != 1 || !equal(f.gitlab.opened[0], want) {
 		t.Errorf("GitLab was asked to open %v, want %v", f.gitlab.opened, want)
 	}

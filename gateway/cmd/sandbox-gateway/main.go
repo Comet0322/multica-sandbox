@@ -130,6 +130,16 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		return err
 	}
 	ciConfig := strings.FieldsFunc(env("GATEWAY_GITLAB_CI_CONFIG_PROJECTS"), func(r rune) bool { return r == ',' || r == ' ' })
+	users, err := forge.ParseUserMatch(env("GATEWAY_GITLAB_USER_MATCH"))
+	if err != nil {
+		return err
+	}
+	multicaApp := env("GATEWAY_MULTICA_APP_URL")
+	if multicaApp != "" {
+		if _, err := upstream(env, "GATEWAY_MULTICA_APP_URL"); err != nil {
+			return err
+		}
+	}
 	multicaURL, err := secretFile(env, "GATEWAY_MULTICA_DATABASE_URL_FILE")
 	if err != nil {
 		return err
@@ -154,14 +164,14 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		Log:      log,
 	}))
 	if forgeURL != nil {
-		gitlab := forge.New(forge.Config{Base: forgeURL, Token: forgeToken, CIConfigProjects: ciConfig})
+		gitlab := forge.New(forge.Config{Base: forgeURL, Token: forgeToken, Users: users, CIConfigProjects: ciConfig})
 		mux.Handle("/git/", git.New(git.Config{
 			Tasks: tasks, Targets: gitlab, Forge: forgeURL, Token: forgeToken, RepoHost: repoHost, Audit: audit, Log: log,
 		}))
 		mux.Handle("/mcp", mcp.New(mcp.Config{
-			Tasks: tasks, Forge: gitlab, RepoHost: repoHost, Audit: audit, Log: log,
+			Tasks: tasks, Forge: gitlab, RepoHost: repoHost, MulticaURL: multicaApp, Audit: audit, Log: log,
 		}))
-		log.Info("serving git and MCP", "gitlab", forgeURL.String(), "repo_host", repoHost, "ci_config_projects", ciConfig)
+		log.Info("serving git and MCP", "gitlab", forgeURL.String(), "repo_host", repoHost, "ci_config_projects", ciConfig, "users", users.String())
 	} else {
 		log.Info("GATEWAY_GITLAB_URL is unset: no git, no MCP")
 	}

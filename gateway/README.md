@@ -23,14 +23,19 @@ its environment). For each call the gateway:
    the rules of the kind of call, each denial with its reason:
    - LLM: the gateway must hold the member's key;
    - git read (clone, fetch) and the MCP's reads: the repository must be one
-     the project of the task's issue lists. A task not on an issue (a chat,
-     a run-only autopilot) or on an issue in no project gets no git;
-   - push: the same, the repository must not be one that holds the
-     projects' CI configuration (`GATEWAY_GITLAB_CI_CONFIG_PROJECTS`), and
+     the project of the task's issue lists, and the member must be Reporter
+     or higher on it in GitLab (below). A task not on an issue (a chat, a
+     run-only autopilot) or on an issue in no project gets no git;
+   - push: the same with Developer or higher, the repository must not be
+     one that holds the projects' CI configuration
+     (`GATEWAY_GITLAB_CI_CONFIG_PROJECTS`), and
      every ref it updates must be a branch under `agent/`; deleting a ref
      and pushing a tag are refused;
-   - opening a merge request: the same repository rules, from a branch
-     under `agent/`, into the project's default branch;
+   - opening a merge request: the same rules as a push, from a branch
+     under `agent/`, into the project's default branch. Its description
+     ends with the gateway's own line: `Requested by <name> (<email>) in
+     Multica issue [ENG-12](<GATEWAY_MULTICA_APP_URL>/<workspace>/issues/ENG-12);
+     opened by the sandbox gateway for task <task>`;
 4. forwards the call with the gateway's credential in place of the token
    (the member's LLM key, or the gateway's GitLab token) and streams the
    answer back (`llm/`, `git/`, `mcp/` with `forge/`).
@@ -77,6 +82,47 @@ its environment). For each call the gateway:
   Streamable HTTP, each POST one JSON-RPC message answered with JSON; no
   event stream, no session.
 
+### The member's own rights in GitLab
+
+A repository in the issue's project is not enough: the member behind the
+task (Multica's originator, by email) must also have the right in GitLab,
+looked up for every git request and MCP tool call, never cached
+(`forge.Target`):
+
+| Request | GitLab role the member needs on the project, inherited included |
+| --- | --- |
+| clone, fetch, read an MR or a pipeline | Reporter or higher |
+| push, open an MR | Developer or higher |
+
+The gateway's GitLab token is one high-privilege user's, not an admin's
+(dev: `sandbox-gateway-bot`, Maintainer of the group). What such a token can
+use in GitLab 19.5, checked on the dev GitLab 19.5.8 with a Maintainer and
+with an Owner of the group:
+
+- the member's role: `GET /projects/:id/members/all/:user_id` gives the
+  access level, inherited and invited memberships included, and the user's
+  `state`; 404 means no access;
+- the user of an email: `GET /users?search=<email>` matches a **public**
+  email only (an admin token also matches private ones); no members API,
+  `/search?scope=users` or group endpoint shows or matches a private email,
+  for a Maintainer or an Owner.
+
+So an email cannot be mapped to a GitLab user reliably without an admin
+token, unless something ties them. `GATEWAY_GITLAB_USER_MATCH` names what:
+
+- `email` (default): the active user whose public email (or, for an admin
+  token, any email) is the member's email. Every member sets their Multica
+  email as their public email in GitLab (Edit profile > Public email; GitLab
+  allows only an email the user verified). A member who has not gets
+  `no GitLab user matches <email> (the GitLab user's public email)`.
+- `username@<domain>`: an email `<name>@<domain>` is the GitLab user
+  `<name>`; any other domain maps to no one. Right when GitLab usernames come
+  from the company directory (LDAP or SSO) that also gives the emails.
+
+A denial names the user and the role: `ana@example.com (GitLab user ana)
+has Reporter access to gitlab.example/group/app; a push needs Developer or
+higher`. The audit line of a git call carries `gitlab_user` and `access`.
+
 ### A project's repositories
 
 Multica records them as `project_resource` rows of type `github_repo`, its
@@ -99,7 +145,7 @@ and
   `status`;
 - git: `repo`, `op` (`info/refs?service=…`, `git-upload-pack`,
   `git-receive-pack`), `refs` a push updates (`delete <ref>` for a delete),
-  `status`;
+  `gitlab_user` and `access` (the member's, when looked up), `status`;
 - MCP: `tool`, `repo`, `result` (`ok`, `denied`, `error`).
 
 Never a body, a token or a key. Errors go to stderr.
@@ -109,12 +155,14 @@ Never a body, a token or a key. Errors go to stderr.
 | Variable | Default | What |
 | --- | --- | --- |
 | `GATEWAY_LISTEN` | `127.0.0.1:8080` (image: `:8080`) | Address to serve on |
-| `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource` |
+| `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource`, `workspace` |
 | `GATEWAY_DATABASE_URL_FILE` | required | File holding the Postgres URL of the gateway's own key database; its schema is migrated at start |
 | `GATEWAY_SEAL_KEY_FILE` | required | File holding 32 random bytes in base64 (`openssl rand -base64 32`); keys are sealed with it (AES-256-GCM). Changing it makes every stored key unreadable |
 | `GATEWAY_LLM_UPSTREAM` | required | Base URL of the LLM upstream (LiteLLM): `/llm/<path>` goes to `<base>/<path>`. Budgets, rate limits, models, retries and spend are LiteLLM's (`.scratch/full-path-and-gateway/llm-gateway.md`) |
 | `GATEWAY_GITLAB_URL` | unset: no `/git/`, no `/mcp` | Base URL of the GitLab the gateway calls |
-| `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: a group access token, role Developer, scopes `api`, `read_repository`, `write_repository`, on the group of the agents' projects. Keep the default branches protected in GitLab too (see below) |
+| `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: the personal access token of one user with high rights but no admin (Maintainer or Owner of the agents' projects), scopes `api`, `read_repository`, `write_repository`. It reads members' roles, clones, pushes and opens merge requests. Keep the default branches protected in GitLab too (see below) |
+| `GATEWAY_GITLAB_USER_MATCH` | `email` | How a member's email maps to a GitLab user: `email` (the user's public email) or `username@<domain>` (above) |
+| `GATEWAY_MULTICA_APP_URL` | unset: no link | Base URL of Multica's web app, for the issue's link in a merge request's description |
 | `GATEWAY_GITLAB_REPO_HOST` | `GATEWAY_GITLAB_URL`'s host | The host name Multica's repository URLs give that GitLab |
 | `GATEWAY_GITLAB_CI_CONFIG_PROJECTS` | none | The paths of the projects that hold the agent projects' CI config, comma-separated (dev: `sandbox-dev/ci-config`); no agent may push to them or open a merge request in them (see CI below) |
 
@@ -122,24 +170,24 @@ A read-only role for Multica's database, created by its administrator:
 
 ```sql
 CREATE ROLE sandbox_gateway LOGIN PASSWORD '…';
-GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource TO sandbox_gateway;
+GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource, workspace TO sandbox_gateway;
 ```
 
 ### GitLab beside the gateway
 
-The gateway's policy is the only thing that keeps one task inside its
-project: the group token reaches every project of the group. So, in GitLab:
+The gateway's token reaches every project its user can, as a Maintainer;
+the gateway's policy keeps one task to its project, its member's rights and
+`agent/` branches. So, in GitLab:
 
-- keep every default branch protected (push and merge: Maintainers), so even
-  a gateway bug cannot push `main` with the Developer token;
+- protect every default branch so that no one may push it (merge:
+  Maintainers): even a gateway bug cannot push `main` with the Maintainer
+  token, and work reaches `main` only through a merge request;
 - keep deploy credentials in protected CI variables: a pipeline on an
   `agent/` branch does not get them (the locked e2e scenario checks this
   from a job's log);
 - gate CI on agent branches (next section);
-- when the group holds more than the agents' projects, prefer one project
-  access token per project (or a GitLab push rule limiting branch names to
-  `agent/`) over one group token. The gateway takes one token today; a token
-  per project is a change to `forge/` and the settings.
+- a GitLab push rule limiting branch names to `agent/` (Premium) would add
+  a second line behind the gateway's own rule.
 
 ### CI: nothing an agent pushes runs until a member starts it
 

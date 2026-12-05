@@ -10,12 +10,13 @@
 # data in named volumes. GitLab answers the host on 127.0.0.1:$PORT.
 #
 # Seeded: the group sandbox-dev with projects app-a and app-b (main
-# protected, a protected CI variable DEPLOY_SECRET, a test script
+# pushed by no one, a protected CI variable DEPLOY_SECRET, a test script
 # ci/test.sh), whose CI config is apps.gitlab-ci.yml in the project
 # ci-config (main: no one pushes), one job that runs the test script and
 # waits for a manual start on agent/ branches; an instance runner (shell
-# executor); a group access token for the gateway (Developer; api,
-# read_repository, write_repository). Secrets go to $STATE (mode 700, outside
+# executor); the user sandbox-gateway-bot, Maintainer of the group, and its
+# personal access token for the gateway (api, read_repository,
+# write_repository). Secrets go to $STATE (mode 700, outside
 # any checkout): root-password, seed-token (root, api, 2 days), gateway-token.
 # $STATE/env names the URLs.
 set -euo pipefail
@@ -243,9 +244,10 @@ for p in app-a app-b; do
 	fi
 	put_file "$enc" ci/test.sh "$test_script"
 	put_file "$enc" .gitlab-ci.yml "$ci"
-	# The default branch stays protected (push and merge: Maintainers), so the
-	# gateway's Developer token cannot push it whatever the gateway decides.
-	protect_main "$enc" 40
+	# No one may push the default branch, so even the gateway's Maintainer
+	# token cannot push it whatever the gateway decides; work reaches it
+	# through merge requests, merged by Maintainers.
+	protect_main "$enc" 0
 done
 
 # The runner: registered once, its config in the runner's volume.
@@ -258,15 +260,38 @@ if ! docker exec "$runner" grep -q '^\[\[runners\]\]' /etc/gitlab-runner/config.
 fi
 docker exec "$runner" gitlab-runner verify 2>&1 | grep -E 'is (alive|valid)' | sed 's/^/runner: /' || true
 
-# The gateway's token: a group access token, reused while it is valid.
-if [ ! -s "$state/gateway-token" ] || [ "$(curl -sS -o /dev/null -w '%{http_code}' "$api/personal_access_tokens/self" -H "PRIVATE-TOKEN: $(cat "$state/gateway-token")")" != 200 ]; then
-	echo "creating the gateway's group access token"
-	gl POST "/groups/$group_id/access_tokens" -H 'Content-Type: application/json' -d "{
-		\"name\": \"sandbox-gateway\", \"access_level\": 30,
-		\"scopes\": [\"api\", \"read_repository\", \"write_repository\"],
-		\"expires_at\": \"$(date -d '+364 days' +%F)\"}" | jq -j .token >"$state/gateway-token"
-	[ -s "$state/gateway-token" ] || { echo "the group access token was not created" >&2; exit 1; }
+# The gateway's token. The company gives the gateway one token of a user
+# with high rights but no admin: here the user sandbox-gateway-bot,
+# Maintainer of the group, and its personal access token (api,
+# read_repository, write_repository), minted by root as an admin would for
+# a service account. The gateway uses it to read each member's role on a
+# project and to clone, push and open merge requests. It is reused while it
+# is valid and the bot's; the group access token it replaces is revoked.
+bot=sandbox-gateway-bot
+bot_id=$(gl GET "/users?username=$bot" | jq -r '.[0].id // empty')
+if [ -z "$bot_id" ]; then
+	echo "creating the user $bot"
+	bot_id=$(gl POST /users --data-urlencode "username=$bot" --data-urlencode "name=Sandbox gateway" \
+		--data-urlencode "email=$bot@noreply.$gitlab" --data-urlencode skip_confirmation=true \
+		--data-urlencode "password=$(openssl rand -base64 24)Aa1!" | jq -r .id)
 fi
+if [ "$(gl GET "/groups/$group_id/members/$bot_id" | jq -r '.access_level // empty')" != 40 ]; then
+	echo "making $bot a Maintainer of $group"
+	gl DELETE "/groups/$group_id/members/$bot_id" >/dev/null 2>&1 || true
+	gl POST "/groups/$group_id/members" --data-urlencode "user_id=$bot_id" --data-urlencode access_level=40 >/dev/null
+fi
+token_user() { curl -sS "$api/personal_access_tokens/self" -H "PRIVATE-TOKEN: $(cat "$state/gateway-token")" | jq -r '.user_id // empty'; }
+if [ ! -s "$state/gateway-token" ] || [ "$(token_user)" != "$bot_id" ]; then
+	echo "minting $bot's personal access token for the gateway"
+	gl POST "/users/$bot_id/personal_access_tokens" -H 'Content-Type: application/json' -d "{
+		\"name\": \"sandbox-gateway\", \"scopes\": [\"api\", \"read_repository\", \"write_repository\"],
+		\"expires_at\": \"$(date -d '+364 days' +%F)\"}" | jq -j .token >"$state/gateway-token"
+	[ -s "$state/gateway-token" ] || { echo "the personal access token was not created" >&2; exit 1; }
+fi
+for t in $(gl GET "/groups/$group_id/access_tokens" | jq -r '.[] | select(.name == "sandbox-gateway" and .active) | .id'); do
+	echo "revoking the gateway's former group access token $t"
+	gl DELETE "/groups/$group_id/access_tokens/$t" >/dev/null
+done
 
 cat >"$state/env" <<EOF
 GATEWAY_GITLAB_URL=http://127.0.0.1:$port

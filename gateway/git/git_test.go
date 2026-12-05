@@ -28,11 +28,14 @@ func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, err
 }
 
 // targets is what GitLab tells of a repository, by "<email> <path>"; a
-// pair it does not list gets the zero Target.
+// pair it does not list is a Developer's.
 type targets map[string]policy.Target
 
 func (t targets) Target(_ context.Context, email, path string) (policy.Target, error) {
-	return t[email+" "+path], nil
+	if tg, ok := t[email+" "+path]; ok {
+		return tg, nil
+	}
+	return policy.Target{User: "ana", UserRule: "public email", Access: policy.Developer}, nil
 }
 
 const forgeToken = "glpat-the-gateways-own"
@@ -181,8 +184,16 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	noProject := policy.TaskFacts{State: policy.TaskLive, TaskID: "t2", IssueID: "i2", Member: member}
 	ciConfig := live
 	ciConfig.TaskID, ciConfig.Repos = "t3", []policy.Repo{policy.RepoOf("gitlab.example", "group/app-b")}
-	gw := newGateway(t, f, tasks{"mat_live": live, "mat_noproject": noProject, "mat_ciconfig": ciConfig},
-		targets{"ana@example.com group/app-b": {CIConfig: true}})
+	reporter := live
+	reporter.TaskID, reporter.Member = "t4", &policy.Member{Email: "bo@example.com"}
+	stranger := live
+	stranger.TaskID, stranger.Member = "t5", &policy.Member{Email: "cy@example.com"}
+	gw := newGateway(t, f, tasks{"mat_live": live, "mat_noproject": noProject, "mat_ciconfig": ciConfig, "mat_reporter": reporter, "mat_stranger": stranger},
+		targets{
+			"ana@example.com group/app-b": {User: "ana", UserRule: "public email", Access: policy.Developer, CIConfig: true},
+			"bo@example.com group/app-a":  {User: "bo", UserRule: "public email", Access: policy.Reporter},
+			"cy@example.com group/app-a":  {User: "cy", UserRule: "public email"},
+		})
 	repoA, repoB := gw.url+"/git/group/app-a.git", gw.url+"/git/group/App-B.git"
 	work := t.TempDir()
 	clone := filepath.Join(work, "a")
@@ -265,6 +276,15 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	expect("clone the CI config project", out, ok, true)
 	out, ok = run("mat_ciconfig", "-C", clone, "push", repoB, "HEAD:agent/x")
 	expect("push to the CI config project", out, ok, false, "remote: sandbox gateway: gitlab.example/group/app-b holds the projects' CI configuration, which no agent may change")
+	out, ok = run("mat_reporter", "clone", "-q", repoA, filepath.Join(work, "r"))
+	expect("clone by a Reporter", out, ok, true)
+	out, ok = run("mat_reporter", "-C", clone, "push", repoA, "HEAD:agent/r")
+	expect("push by a Reporter", out, ok, false, "remote: sandbox gateway: bo@example.com (GitLab user bo) has Reporter access to gitlab.example/group/app-a; a push needs Developer or higher")
+	out, ok = run("mat_stranger", "clone", "-q", repoA, filepath.Join(work, "s"))
+	expect("clone with no access in GitLab", out, ok, false, "remote: sandbox gateway: cy@example.com (GitLab user cy) has no access to gitlab.example/group/app-a; a read needs Reporter or higher")
+	if f.ref(t, "group/app-a.git", "refs/heads/agent/r") != "" {
+		t.Error("the Reporter's push reached the forge")
+	}
 	out, ok = run("mat_unknown", "clone", "-q", repoA, filepath.Join(work, "d"))
 	expect("clone with an unknown token", out, ok, false, "Authentication failed")
 	out, ok = run("", "clone", "-q", repoA, filepath.Join(work, "e"))

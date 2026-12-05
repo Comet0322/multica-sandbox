@@ -15,6 +15,12 @@ func TestDecide(t *testing.T) {
 	withIssue.IssueID, withIssue.ProjectID = "i1", "p1"
 	inProject := withIssue
 	inProject.Repos = []policy.Repo{repoA}
+	inProject.Target = policy.Target{User: "ana", UserRule: "public email", Access: policy.Developer}
+	// as: the task on the project's issue, the member's GitLab user having
+	// role a on the repository.
+	as := func(a policy.Access) policy.TaskFacts { f := inProject; f.Target.Access = a; return f }
+	noUser := inProject
+	noUser.Target = policy.Target{UserRule: "public email"}
 	issueNoProject := live
 	issueNoProject.IssueID = "i2"
 	ended := inProject
@@ -88,6 +94,28 @@ func TestDecide(t *testing.T) {
 		"advertisement before a push to it":     {ciConfig, push(repoA), false, ciConfigReason},
 		"open an MR in it":                      {ciConfig, mr(repoA, "agent/x"), false, ciConfigReason},
 		"a repo outside the project, CI or not": {ciConfig, push(repoB, agentX), false, notInProject},
+
+		// The member's own role on the repository in GitLab: reading needs
+		// Reporter, pushing and opening a merge request Developer.
+		"clone, no GitLab user":           {noUser, read(repoA), false, "no GitLab user matches ana@example.com (public email), so a read of gitlab.example/group/app-a is refused"},
+		"push, no GitLab user":            {noUser, push(repoA, agentX), false, "no GitLab user matches ana@example.com (public email), so a push of gitlab.example/group/app-a is refused"},
+		"clone, no access":                {as(policy.NoAccess), read(repoA), false, "ana@example.com (GitLab user ana) has no access to gitlab.example/group/app-a; a read needs Reporter or higher"},
+		"push, no access":                 {as(policy.NoAccess), push(repoA, agentX), false, "ana@example.com (GitLab user ana) has no access to gitlab.example/group/app-a; a push needs Developer or higher"},
+		"clone, Guest":                    {as(policy.Guest), read(repoA), false, "ana@example.com (GitLab user ana) has Guest access to gitlab.example/group/app-a; a read needs Reporter or higher"},
+		"clone, Planner":                  {as(policy.Planner), read(repoA), false, "ana@example.com (GitLab user ana) has Planner access to gitlab.example/group/app-a; a read needs Reporter or higher"},
+		"clone, Reporter":                 {as(policy.Reporter), read(repoA), true, ""},
+		"push, Reporter":                  {as(policy.Reporter), push(repoA, agentX), false, "ana@example.com (GitLab user ana) has Reporter access to gitlab.example/group/app-a; a push needs Developer or higher"},
+		"advertisement, Reporter":         {as(policy.Reporter), push(repoA), false, "ana@example.com (GitLab user ana) has Reporter access to gitlab.example/group/app-a; a push needs Developer or higher"},
+		"MR, Reporter":                    {as(policy.Reporter), mr(repoA, "agent/x"), false, "ana@example.com (GitLab user ana) has Reporter access to gitlab.example/group/app-a; a merge request needs Developer or higher"},
+		"clone, Developer":                {as(policy.Developer), read(repoA), true, ""},
+		"push, Developer":                 {as(policy.Developer), push(repoA, agentX), true, ""},
+		"MR, Developer":                   {as(policy.Developer), mr(repoA, "agent/x"), true, ""},
+		"push, Maintainer":                {as(policy.Maintainer), push(repoA, agentX), true, ""},
+		"push, Owner":                     {as(policy.Owner), push(repoA, agentX), true, ""},
+		"Owner still pushes only agent/":  {as(policy.Owner), push(repoA, policy.RefUpdate{Ref: "refs/heads/main"}), false, "only branches under agent/ may be pushed, not refs/heads/main"},
+		"Owner still only in the project": {as(policy.Owner), read(repoB), false, notInProject},
+		"Owner still not the CI config":   {func() policy.TaskFacts { f := as(policy.Owner); f.Target.CIConfig = true; return f }(), push(repoA, agentX), false, ciConfigReason},
+		"the LLM needs no GitLab access":  {noUser, llm, true, ""},
 
 		// Merge requests: the same repo rule, from an agent branch.
 		"open an MR from an agent branch": {inProject, mr(repoA, "agent/x"), true, ""},

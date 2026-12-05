@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ type Config struct {
 	Forge *forge.GitLab
 	// RepoHost is the host name Multica's repository URLs give the forge.
 	RepoHost string
+	// MulticaURL is the base URL of Multica's web app, for the issue's link
+	// in a merge request's description; empty: no link.
+	MulticaURL string
 	// Audit gets one line per tool call. Log gets the errors.
 	Audit, Log *slog.Logger
 }
@@ -252,7 +256,7 @@ var tools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			return s.cfg.Forge.CreateMergeRequest(ctx, repo.Path, a.SourceBranch, target, a.Title, a.Description)
+			return s.cfg.Forge.CreateMergeRequest(ctx, repo.Path, a.SourceBranch, target, a.Title, s.description(facts, a.Description))
 		},
 	},
 	{
@@ -297,6 +301,25 @@ var tools = []tool{
 			return map[string]any{"pipeline": p}, nil
 		},
 	},
+}
+
+// description is the agent's description of a merge request, followed by
+// the gateway's own last line: who asked for the work and on which issue.
+func (s *server) description(f policy.TaskFacts, agents string) string {
+	issue := f.IssueKey
+	if s.cfg.MulticaURL != "" && f.WorkspaceSlug != "" {
+		issue = fmt.Sprintf("[%s](%s/%s/issues/%s)", f.IssueKey, strings.TrimSuffix(s.cfg.MulticaURL, "/"),
+			url.PathEscape(f.WorkspaceSlug), url.PathEscape(f.IssueKey))
+	}
+	who := f.Member.Email
+	if f.Member.Name != "" {
+		who = f.Member.Name + " (" + who + ")"
+	}
+	line := fmt.Sprintf("Requested by %s in Multica issue %s; opened by the sandbox gateway for task %s.", who, issue, f.TaskID)
+	if strings.TrimSpace(agents) == "" {
+		return line
+	}
+	return strings.TrimRight(agents, "\n") + "\n\n---\n" + line
 }
 
 // answer writes one JSON-RPC response.

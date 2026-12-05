@@ -23,6 +23,8 @@ const (
 // Member is the person behind a task.
 type Member struct {
 	Email string
+	// Name is the member's name in Multica.
+	Name string
 	// HasLLMKey: the gateway holds this member's LLM key.
 	HasLLMKey bool
 }
@@ -53,6 +55,10 @@ type TaskFacts struct {
 	// issue no project.
 	IssueID   string
 	ProjectID string
+	// IssueKey is the issue's identifier in its workspace (ENG-12), and
+	// WorkspaceSlug the workspace's slug: with them a person finds the
+	// issue in Multica. Empty without an issue.
+	IssueKey, WorkspaceSlug string
 	// Repos lists the repositories of the issue's project.
 	Repos []Repo
 	// Member is nil when Multica names no member behind the task.
@@ -66,10 +72,50 @@ type TaskFacts struct {
 // it names, from GitLab and its own settings (forge.Target). Nothing of it
 // is cached.
 type Target struct {
+	// User is the GitLab user the member's email maps to by UserRule; ""
+	// when none does.
+	User string
+	// UserRule says how an email maps to a GitLab user
+	// (GATEWAY_GITLAB_USER_MATCH), for a denial's reason.
+	UserRule string
+	// Access is User's role on the repository, inherited ones included.
+	Access Access
 	// CIConfig: the repository holds the CI configuration of the agents'
 	// projects (GATEWAY_GITLAB_CI_CONFIG_PROJECTS), which no agent may
 	// change.
 	CIConfig bool
+}
+
+// Access is a GitLab access level: a user's role on a project.
+type Access int
+
+// GitLab's access levels.
+const (
+	NoAccess   Access = 0
+	Guest      Access = 10
+	Planner    Access = 15
+	Reporter   Access = 20
+	Developer  Access = 30
+	Maintainer Access = 40
+	Owner      Access = 50
+)
+
+func (a Access) String() string {
+	switch {
+	case a >= Owner:
+		return "Owner"
+	case a >= Maintainer:
+		return "Maintainer"
+	case a >= Developer:
+		return "Developer"
+	case a >= Reporter:
+		return "Reporter"
+	case a >= Planner:
+		return "Planner"
+	case a >= Guest:
+		return "Guest"
+	}
+	return "no"
 }
 
 // Kind is what a request asks the gateway for.
@@ -179,6 +225,21 @@ func notCIConfig(f TaskFacts, r Request) string {
 	return ""
 }
 
+// atLeast: the member's GitLab user has at least role want on the
+// repository; what names the request in the reason.
+func atLeast(want Access, what string) rule {
+	return func(f TaskFacts, r Request) string {
+		t := f.Target
+		if t.User == "" {
+			return fmt.Sprintf("no GitLab user matches %s (%s), so %s of %s is refused", f.Member.Email, t.UserRule, what, r.Repo)
+		}
+		if t.Access < want {
+			return fmt.Sprintf("%s (GitLab user %s) has %s access to %s; %s needs %s or higher", f.Member.Email, t.User, t.Access, r.Repo, what, want)
+		}
+		return ""
+	}
+}
+
 // byKind holds each kind's rules, checked after identity.
 var byKind = map[Kind][]rule{
 	LLM: {func(f TaskFacts, _ Request) string {
@@ -187,8 +248,8 @@ var byKind = map[Kind][]rule{
 		}
 		return ""
 	}},
-	RepoRead: {inTheProject},
-	Push: {inTheProject, notCIConfig, func(_ TaskFacts, r Request) string {
+	RepoRead: {inTheProject, atLeast(Reporter, "a read")},
+	Push: {inTheProject, notCIConfig, atLeast(Developer, "a push"), func(_ TaskFacts, r Request) string {
 		for _, u := range r.Updates {
 			if !strings.HasPrefix(u.Ref, AgentBranches) {
 				return fmt.Sprintf("only branches under agent/ may be pushed, not %s", u.Ref)
@@ -199,7 +260,7 @@ var byKind = map[Kind][]rule{
 		}
 		return ""
 	}},
-	OpenMergeRequest: {inTheProject, notCIConfig, func(_ TaskFacts, r Request) string {
+	OpenMergeRequest: {inTheProject, notCIConfig, atLeast(Developer, "a merge request"), func(_ TaskFacts, r Request) string {
 		if !strings.HasPrefix("refs/heads/"+r.Branch, AgentBranches) {
 			return fmt.Sprintf("a merge request's source branch must be under agent/, not %q", r.Branch)
 		}

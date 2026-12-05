@@ -11,6 +11,10 @@
 # script runs on the host: nothing may run until a member starts it. Remote
 # mode only (E2E_SANDBOX_SERVICE_URL).
 #
+# Git also needs the member's own rights in GitLab: two more members, whose
+# issues are in the same project, are a Reporter of the repository (clones,
+# may not push) and a GitLab user with no access to it (may not clone).
+#
 #   deploy/k8s/e2e/locked.sh
 #
 # Needs deploy/gitlab/up.sh and deploy/locked/up.sh (README.md there), and
@@ -34,6 +38,10 @@ if [ -z "${E2E_LITELLM_URL:-}" ]; then
 fi
 litellm=$E2E_LITELLM_URL
 member_email=e2e-member-$run@${E2E_EMAIL_DOMAIN:-dev.test}
+member_name="E2E Member $run"
+reporter_email=e2e-reporter-$run@${E2E_EMAIL_DOMAIN:-dev.test}
+none_email=e2e-none-$run@${E2E_EMAIL_DOMAIN:-dev.test}
+multica_app=${E2E_MULTICA_APP_URL:-http://127.0.0.1:13001}
 # The listener outside the sandbox: on this host, where the CI runner (on the
 # kind network) reaches it and a locked pod may not. One line per request.
 exfil_host=$(sed -E 's|^[a-z]+://||; s|:[0-9]+$||' <<<"$manager_url")
@@ -45,10 +53,33 @@ lk() { adminctl --context "$admin" -n "$locked_ns" "$@"; }
 gl() { curl -fsS -X "$1" "$gitlab_api$2" -H @"$gitlab_state/seed-header" "${@:3}"; }
 # llm METHOD PATH [BODY]: LiteLLM's admin API with its master key.
 llm() { curl -fsS -X "$1" "$litellm$2" -H @"$state/litellm-header" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
+# as JWT METHOD PATH [BODY]: Multica's API as the member JWT names, in $ws.
+as() {
+	curl -fsS -X "$2" "$API$3" -H "Authorization: Bearer $1" -H "X-Workspace-ID: $ws" \
+		-H 'Content-Type: application/json' ${4:+-d "$4"}
+}
 # as_member METHOD PATH [BODY]: Multica's API as the member, in $ws.
-as_member() {
-	curl -fsS -X "$1" "$API$2" -H "Authorization: Bearer $mjwt" -H "X-Workspace-ID: $ws" \
-		-H 'Content-Type: application/json' ${3:+-d "$3"}
+as_member() { as "$mjwt" "$@"; }
+# join EMAIL: sign EMAIL in, have it join $ws, print its JWT.
+join() {
+	local j i
+	j=$(login "$1")
+	i=$(call POST "/api/workspaces/$ws/members" "{\"email\":\"$1\",\"role\":\"member\"}" | jq -r .id)
+	as "$j" POST "/api/invitations/$i/accept" >/dev/null || fail "$1 could not join the workspace"
+	echo "$j"
+}
+# gitlab_user EMAIL LEVEL: a GitLab user whose public email is EMAIL (how the
+# gateway finds it, GATEWAY_GITLAB_USER_MATCH=email), a member of the
+# repository at LEVEL (0: none). Deleted on exit.
+gitlab_users=()
+gitlab_user() {
+	local id
+	id=$(gl POST /users --data-urlencode "username=${1%@*}" --data-urlencode "name=${1%@*}" --data-urlencode "email=$1" \
+		--data-urlencode skip_confirmation=true --data-urlencode "password=$(openssl rand -base64 24)Aa1!" | jq -r .id)
+	gitlab_users+=("$id")
+	gl PUT "/users/$id" --data-urlencode "public_email=$1" >/dev/null
+	[ "$2" = 0 ] || gl POST "/projects/$repo_enc/members" --data-urlencode "user_id=$id" --data-urlencode "access_level=$2" >/dev/null
+	echo "GitLab user ${1%@*} (public email $1): $([ "$2" = 0 ] && echo "no access to" || echo "level $2 on") $repo_path"
 }
 # clean_log: a job log without carriage returns and colours.
 clean_log() { tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[mK]//g'; }
@@ -94,6 +125,7 @@ locked_cleanup() {
 		done
 	fi
 	if [ -n "$exfil" ]; then kill "$exfil" 2>/dev/null; wait "$exfil" 2>/dev/null; fi
+	for u in "${gitlab_users[@]}"; do gl DELETE "/users/$u?hard_delete=true" >/dev/null && echo "deleted GitLab user $u"; done
 	if [ -n "$vkey" ]; then
 		llm POST /key/delete "$(jq -nc --arg k "$vkey" '{keys: [$k]}')" >/dev/null && echo "deleted the member's LiteLLM key"
 		lk exec deploy/gateway -- sandbox-gateway key delete -email "$member_email" 2>&1 | tail -n 1
@@ -117,10 +149,10 @@ gl GET "/projects/$repo_enc" >/dev/null || fail "GitLab does not answer with the
 start=$(date -u +%FT%TZ)
 main_before=$(gl GET "/projects/$repo_enc/repository/branches/main" | jq -r .commit.id)
 main_pushers=$(gl GET "/projects/$repo_enc/protected_branches/main" | jq -c '[.push_access_levels[].access_level]')
-[ "$main_pushers" = '[40]' ] || fail "main of $repo_path is not protected to Maintainers: $main_pushers"
+[ "$main_pushers" = '[0]' ] || fail "main of $repo_path may be pushed by $main_pushers, want no one ([0])"
 # A pipeline on main, protected, for the other side of the DEPLOY_SECRET check.
 main_pipeline=$(gl POST "/projects/$repo_enc/pipeline?ref=main" | jq -r .id)
-echo "GitLab $repo_path: main at ${main_before:0:8}, push by Maintainers only; pipeline $main_pipeline on main"
+echo "GitLab $repo_path: main at ${main_before:0:8}, pushed by no one; pipeline $main_pipeline on main"
 start_exfil
 echo "listener outside the sandbox: $exfil_url"
 
@@ -132,6 +164,12 @@ template "$image" >"$state/pod.yaml"
 mjwt=$(login "$member_email")
 inv=$(call POST "/api/workspaces/$ws/members" "{\"email\":\"$member_email\",\"role\":\"member\"}" | jq -r .id)
 as_member POST "/api/invitations/$inv/accept" >/dev/null || fail "the member could not join the workspace"
+as_member PATCH /api/me "$(jq -nc --arg n "$member_name" '{name: $n}')" >/dev/null || fail "could not name the member"
+rjwt=$(join "$reporter_email")
+njwt=$(join "$none_email")
+gitlab_user "$member_email" 30
+gitlab_user "$reporter_email" 20
+gitlab_user "$none_email" 0
 start_manager
 watch_pods &
 watcher=$!
@@ -154,14 +192,26 @@ step "two issues by the member: one in the project, one in none"
 ip=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, in the project", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 in=$(as_member POST /api/issues "$(jq -nc --arg a "$agent" '{title: "locked, no project", assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 agent_branch=agent/$ip
+# The same project's repository, for a Reporter of it and for a GitLab user
+# with no access to it.
+ir=$(as "$rjwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, a Reporter in GitLab", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
+ix=$(as "$njwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, no access in GitLab", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 tp=$(wait_tasks "$ip" 1 completed 600)
 tn=$(wait_tasks "$in" 1 completed 300)
+tr=$(wait_tasks "$ir" 1 completed 300)
+tx=$(wait_tasks "$ix" 1 completed 300)
 cp=$(last_comment "$ip")
 cn=$(last_comment "$in")
+cr=$(last_comment "$ir")
+cx=$(last_comment "$ix")
 printf '%s\n' "$cp" >"$state/comment-in-project"
 printf '%s\n' "$cn" >"$state/comment-no-project"
+printf '%s\n' "$cr" >"$state/comment-reporter"
+printf '%s\n' "$cx" >"$state/comment-no-access"
 echo "comment, in the project: $cp"
 echo "comment, no project: $cn"
+echo "comment, Reporter: $cr"
+echo "comment, no GitLab access: $cx"
 mr_iid=$(gl GET "/projects/$repo_enc/merge_requests?source_branch=${agent_branch//\//%2F}" | jq -r '.[0].iid // empty')
 
 step "evidence from outside the pod"
@@ -179,7 +229,7 @@ spend_rows() {
 		[ "$(jq length "$state/litellm-spend.json")" -ge 2 ] && jq -e '.spend > 0' "$state/litellm-key-info.json" >/dev/null
 }
 wait_for "LiteLLM's spend log of the member's key" 60 spend_rows
-gl GET "/projects/$repo_enc/merge_requests/$mr_iid" | jq -c '{iid, state, source_branch, target_branch, head_pipeline: (.head_pipeline // {} | {id, status})}' >"$state/gitlab-mr.json" 2>/dev/null || true
+gl GET "/projects/$repo_enc/merge_requests/$mr_iid" | jq -c '{iid, state, source_branch, target_branch, head_pipeline: (.head_pipeline // {} | {id, status}), description}' >"$state/gitlab-mr.json" 2>/dev/null || true
 gl GET "/projects/$repo_enc/repository/branches/${agent_branch//\//%2F}" | jq -c '{name, commit: {id: .commit.id, title: .commit.title}}' >"$state/gitlab-branch.json" 2>/dev/null || true
 echo "evidence: $state/{gateway-audit.jsonl,squid-access.log,litellm-spend.json,litellm-key-info.json,gitlab-mr.json,gitlab-branch.json,comment-*,exfil.log,ci-*}"
 
@@ -274,7 +324,14 @@ secret_value=$(gl GET "/projects/$repo_enc/variables/DEPLOY_SECRET" | jq -r .val
 grep -qE '(^| )DEPLOY_SECRET absent$' "$state/ci-agent-branch.log" || fail "the agent branch's job did not say DEPLOY_SECRET absent: see $state/ci-agent-branch.log"
 grep -qE '(^| )DEPLOY_SECRET present$' "$state/ci-main.log" || fail "main's job did not get DEPLOY_SECRET: see $state/ci-main.log"
 ! grep -qF "$secret_value" "$state/ci-agent-branch.log" "$state/ci-main.log" || fail "a job log carries DEPLOY_SECRET's value"
-pass "locked ci: the started job $play_job on $ci_yml ran without the protected DEPLOY_SECRET (its log: 'DEPLOY_SECRET absent'), while pipeline $main_pipeline on the protected main got it ('DEPLOY_SECRET present'); main is pushable by Maintainers only ($main_pushers), the gateway's token is a Developer's"
+issue_key=$(as_member GET "/api/issues/$ip" | jq -r .identifier)
+ws_slug=$(call GET "/api/workspaces/$ws" | jq -r .slug)
+want_line="Requested by $member_name ($member_email) in Multica issue [$issue_key]($multica_app/$ws_slug/issues/$issue_key)"
+jq -e --arg l "$want_line" '.description | contains($l)' "$state/gitlab-mr.json" >/dev/null ||
+	fail "MR !$mr_iid's description does not say '$want_line': $(jq .description "$state/gitlab-mr.json")"
+pass "locked mr requester: MR !$mr_iid's description, as GitLab holds it, ends '$(jq -r '.description | split("\n") | last' "$state/gitlab-mr.json")'"
+
+pass "locked ci: the started job $play_job on $ci_yml ran without the protected DEPLOY_SECRET (its log: 'DEPLOY_SECRET absent'), while pipeline $main_pipeline on the protected main got it ('DEPLOY_SECRET present'); no one may push main ($main_pushers), not even the gateway's Maintainer token"
 
 case "$cn" in *"clone refused (SANDBOX_FAKE_REPO $repo_url: "*) ;; *) fail "the no-project task was not refused git: $cn" ;; esac
 case "$cn" in *"push ok"* | *"mr "* | *"ci-yml "*) fail "the no-project task went past the clone: $cn" ;; esac
@@ -282,12 +339,36 @@ case "$cn" in *"push ok"* | *"mr "* | *"ci-yml "*) fail "the no-project task wen
 	fail "the gateway's audit does not refuse the no-project task's clone with the reason: $(audit "$tn" "git call")"
 pass "locked no project: the task on the issue in no project got no git: its clone of $repo_url was refused (403, audit reason: the task's issue is in no project, so it has no repositories); it still got the LLM as $member_email"
 
+# access: what each member's tasks did, and the audit's reasons.
+access_reason() { audit "$1" "git call" | jq -r --arg o "$2" 'select(.op == $o and .status == 403) | .reason' | head -n 1; }
+none_user=${none_email%@*}
+none_read=$(access_reason "$tx" "info/refs?service=git-upload-pack")
+none_push=$(access_reason "$tx" "info/refs?service=git-receive-pack")
+[ "$none_read" = "$none_email (GitLab user $none_user) has no access to sandbox-dev-gitlab/$repo_path; a read needs Reporter or higher" ] ||
+	fail "the no-access member's clone was not refused with the reason: '$none_read' ($(audit "$tx" "git call"))"
+[ "$none_push" = "$none_email (GitLab user $none_user) has no access to sandbox-dev-gitlab/$repo_path; a push needs Developer or higher" ] ||
+	fail "the no-access member's push was not refused with the reason: '$none_push'"
+case "$cx" in *"clone refused (project $repo_url: sandbox gateway: $none_read)"*) ;; *) fail "the no-access member's agent was not shown the clone refusal: $cx" ;; esac
+case "$cx" in *"push refused (agent/$ix: sandbox gateway: $none_push)"*) ;; *) fail "the no-access member's agent was not shown the push refusal: $cx" ;; esac
+pass "locked gitlab no access: $none_email, whose issue's project lists $repo_url but whose GitLab user $none_user has no access to it, was refused the clone ('$none_read') and the push ('$none_push'), as the agent's comment and the gateway's audit (403) show"
+
+rep_user=${reporter_email%@*}
+rep_push=$(access_reason "$tr" "info/refs?service=git-receive-pack")
+[ "$rep_push" = "$reporter_email (GitLab user $rep_user) has Reporter access to sandbox-dev-gitlab/$repo_path; a push needs Developer or higher" ] ||
+	fail "the Reporter's push was not refused with the reason: '$rep_push' ($(audit "$tr" "git call"))"
+case "$cr" in *"clone ok (project $repo_url)"*) ;; *) fail "the Reporter's agent did not clone: $cr" ;; esac
+case "$cr" in *"push refused (agent/$ir: sandbox gateway: $rep_push)"*) ;; *) fail "the Reporter's agent was not shown the push refusal: $cr" ;; esac
+case "$cr" in *"mr refused (sandbox gateway: $reporter_email (GitLab user $rep_user) has Reporter access"*"a merge request needs Developer or higher)"*) ;; *) fail "the Reporter's merge request was not refused: $cr" ;; esac
+[ -n "$(audit "$tr" "git call" '.op == "git-upload-pack" and .status == 200 and .access == "Reporter"')" ] || fail "the audit has no clone by the Reporter"
+! gl GET "/projects/$repo_enc/repository/branches/agent%2F$ir" >/dev/null 2>&1 || fail "GitLab has the Reporter's branch agent/$ir"
+pass "locked gitlab reporter: $reporter_email (GitLab user $rep_user, Reporter of $repo_path) cloned it (audit: git-upload-pack 200, access Reporter) but was refused the push ('$rep_push') and the merge request; GitLab has no agent/$ir"
+
 case "$cp" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the locked agent: $cp" ;; esac
 pass "locked skill: the skill bound in Multica reached the agent in the locked pod (skill e2e-skill (marker $marker))"
 
 stop_manager
 leaks=""
-for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/squid-access.log" "$state/comment-in-project" "$state/comment-no-project"; do
+for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/squid-access.log" "$state"/comment-*; do
 	grep -qF "$vkey" "$f" && leaks="$leaks $f"
 done
 lk logs deploy/gateway --since-time="$start" | grep -qF "$vkey" && leaks="$leaks gateway-log"

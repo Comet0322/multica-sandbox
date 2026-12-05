@@ -254,6 +254,9 @@ func (p *proxy) audit(c call, status int) {
 		"status", status,
 		"duration_ms", time.Since(c.start).Milliseconds(),
 	}
+	if t := c.facts.Target; t.UserRule != "" {
+		attrs = append(attrs, "gitlab_user", t.User, "access", t.Access.String())
+	}
 	if c.refs != nil {
 		attrs = append(attrs, "refs", c.refs)
 	}

@@ -15,13 +15,15 @@ import (
 
 // The columns of Multica v0.11's tables that the gateway reads.
 const standIn = `
-CREATE TABLE "user" (id uuid PRIMARY KEY, email text NOT NULL);
-CREATE TABLE issue (id uuid PRIMARY KEY, project_id uuid);
+CREATE TABLE "user" (id uuid PRIMARY KEY, email text NOT NULL, name text NOT NULL);
+CREATE TABLE workspace (id uuid PRIMARY KEY, slug text NOT NULL, issue_prefix text NOT NULL);
+CREATE TABLE issue (id uuid PRIMARY KEY, project_id uuid, number int NOT NULL);
 CREATE TABLE agent_task_queue (id uuid PRIMARY KEY, status text NOT NULL, issue_id uuid, originator_user_id uuid);
 CREATE TABLE task_token (token_hash text NOT NULL UNIQUE, task_id uuid NOT NULL, workspace_id uuid NOT NULL, expires_at timestamptz NOT NULL);
-INSERT INTO "user" VALUES ('00000000-0000-0000-0000-0000000000a1', 'ana@example.com');
-INSERT INTO issue VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000c1'),
-                         ('00000000-0000-0000-0000-0000000000b2', NULL);
+INSERT INTO "user" VALUES ('00000000-0000-0000-0000-0000000000a1', 'ana@example.com', 'Ana Lima');
+INSERT INTO workspace VALUES ('00000000-0000-0000-0000-0000000000f1', 'acme', 'ENG');
+INSERT INTO issue VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000c1', 12),
+                         ('00000000-0000-0000-0000-0000000000b2', NULL, 13);
 CREATE TABLE project_resource (project_id uuid NOT NULL, workspace_id uuid NOT NULL, resource_type text NOT NULL, resource_ref jsonb NOT NULL, position int NOT NULL DEFAULT 0);
 INSERT INTO project_resource VALUES
   ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', 'github_repo', '{"url": "git@gitlab.example:group/app-c.git"}', 2),
@@ -71,7 +73,7 @@ func TestTaskFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	member := &policy.Member{Email: "ana@example.com"}
+	member := &policy.Member{Email: "ana@example.com", Name: "Ana Lima"}
 	cases := map[string]struct {
 		token string
 		task  *task
@@ -81,7 +83,7 @@ func TestTaskFacts(t *testing.T) {
 		"a token Multica does not hold": {token: "mat_00", want: policy.TaskFacts{}},
 		"running task on an issue in a project": {
 			token: "mat_01", task: &task{"00000000-0000-0000-0000-000000000001", "running", issue, ana, "1 hour"},
-			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000001", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
+			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000001", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"dispatched chat task, no issue": {
 			token: "mat_02", task: &task{"00000000-0000-0000-0000-000000000002", "dispatched", "", ana, "1 hour"},
@@ -89,15 +91,15 @@ func TestTaskFacts(t *testing.T) {
 		},
 		"issue without a project": {
 			token: "mat_03", task: &task{"00000000-0000-0000-0000-000000000003", "running", noProj, ana, "1 hour"},
-			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000003", WorkspaceID: ws, IssueID: noProj, Member: member},
+			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000003", WorkspaceID: ws, IssueID: noProj, IssueKey: "ENG-13", WorkspaceSlug: "acme", Member: member},
 		},
 		"completed task whose token was not revoked": {
 			token: "mat_04", task: &task{"00000000-0000-0000-0000-000000000004", "completed", issue, ana, "1 hour"},
-			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000004", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
+			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000004", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"running task, token expired": {
 			token: "mat_05", task: &task{"00000000-0000-0000-0000-000000000005", "running", issue, ana, "-1 second"},
-			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000005", WorkspaceID: ws, IssueID: issue, ProjectID: project, Repos: repos, Member: member},
+			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000005", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"no originator": {
 			token: "mat_06", task: &task{"00000000-0000-0000-0000-000000000006", "running", "", "", "1 hour"},

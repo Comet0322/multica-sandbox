@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +23,7 @@ import (
 type GitLab struct {
 	base     *url.URL
 	token    string
+	match    UserMatch
 	ciConfig map[string]bool
 	client   *http.Client
 }
@@ -30,6 +33,8 @@ type Config struct {
 	// Base is GitLab's base URL; Token the gateway's token for it.
 	Base  *url.URL
 	Token string
+	// Users is how a member's email maps to a GitLab user.
+	Users UserMatch
 	// CIConfigProjects are the paths of the projects that hold the agents'
 	// projects' CI configuration.
 	CIConfigProjects []string
@@ -39,17 +44,108 @@ type Config struct {
 
 // New returns the client of the GitLab cfg names.
 func New(cfg Config) *GitLab {
-	g := &GitLab{base: cfg.Base, token: cfg.Token, ciConfig: map[string]bool{}, client: &http.Client{Transport: cfg.Transport}}
+	g := &GitLab{base: cfg.Base, token: cfg.Token, match: cfg.Users, ciConfig: map[string]bool{}, client: &http.Client{Transport: cfg.Transport}}
 	for _, p := range cfg.CIConfigProjects {
 		g.ciConfig[policy.RepoOf("", p).Path] = true
 	}
 	return g
 }
 
+// UserMatch is how the gateway finds the GitLab user of a member's email
+// (GATEWAY_GITLAB_USER_MATCH). A token without admin rights cannot see a
+// user's private emails: GitLab's user search matches only public ones for
+// it, and no members API shows an email. So either every user sets the
+// email Multica knows as their public email in GitLab (the default), or
+// GitLab usernames are the local parts of the company's emails (as with
+// LDAP or SSO). An admin token also matches private emails by default.
+type UserMatch struct {
+	// Domain, when set, maps <name>@<Domain> to the GitLab user <name>, and
+	// an email in any other domain to none.
+	Domain string
+}
+
+// ParseUserMatch reads GATEWAY_GITLAB_USER_MATCH: "" or "email" for the
+// public email, "username@<domain>" for usernames from emails in <domain>.
+func ParseUserMatch(s string) (UserMatch, error) {
+	switch {
+	case s == "" || s == "email":
+		return UserMatch{}, nil
+	case strings.HasPrefix(s, "username@") && len(s) > len("username@") && !strings.ContainsAny(s[len("username@"):], "@/ "):
+		return UserMatch{Domain: strings.ToLower(s[len("username@"):])}, nil
+	}
+	return UserMatch{}, fmt.Errorf(`GATEWAY_GITLAB_USER_MATCH must be "email" or "username@<domain>", got %q`, s)
+}
+
+func (m UserMatch) String() string {
+	if m.Domain != "" {
+		return "GitLab username = the local part of an @" + m.Domain + " email"
+	}
+	return "the GitLab user's public email"
+}
+
 // Target tells the policy what it needs of the project at path for a
-// request of the member with email. It asks GitLab afresh every time.
-func (g *GitLab) Target(_ context.Context, _, path string) (policy.Target, error) {
-	return policy.Target{CIConfig: g.ciConfig[policy.RepoOf("", path).Path]}, nil
+// request of the member with email: the member's GitLab user and its role
+// on the project. It asks GitLab afresh every time; nothing is cached.
+func (g *GitLab) Target(ctx context.Context, email, path string) (policy.Target, error) {
+	t := policy.Target{UserRule: g.match.String(), CIConfig: g.ciConfig[policy.RepoOf("", path).Path]}
+	u, err := g.user(ctx, email)
+	if err != nil || u == nil {
+		return t, err
+	}
+	t.User = u.Username
+	var m struct {
+		AccessLevel int    `json:"access_level"`
+		State       string `json:"state"`
+	}
+	err = g.do(ctx, http.MethodGet, project(path)+"/members/all/"+strconv.Itoa(u.ID), nil, nil, &m)
+	var gerr *Error
+	switch {
+	case errors.As(err, &gerr) && gerr.Status == http.StatusNotFound:
+		return t, nil
+	case err != nil:
+		return t, err
+	case m.State == "active":
+		t.Access = policy.Access(m.AccessLevel)
+	}
+	return t, nil
+}
+
+type user struct {
+	ID          int    `json:"id"`
+	Username    string `json:"username"`
+	State       string `json:"state"`
+	PublicEmail string `json:"public_email"`
+	// Email is shown to admin tokens only.
+	Email string `json:"email"`
+}
+
+// user is the active GitLab user email maps to, or nil.
+func (g *GitLab) user(ctx context.Context, email string) (*user, error) {
+	var list []user
+	if g.match.Domain != "" {
+		name, domain, ok := strings.Cut(strings.ToLower(email), "@")
+		if !ok || domain != g.match.Domain || name == "" {
+			return nil, nil
+		}
+		if err := g.do(ctx, http.MethodGet, "/users", url.Values{"username": {name}}, nil, &list); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := g.do(ctx, http.MethodGet, "/users", url.Values{"search": {email}, "per_page": {"100"}}, nil, &list); err != nil {
+			return nil, err
+		}
+		list = slices.DeleteFunc(list, func(u user) bool {
+			return !strings.EqualFold(u.PublicEmail, email) && !strings.EqualFold(u.Email, email)
+		})
+	}
+	list = slices.DeleteFunc(list, func(u user) bool { return u.State != "active" })
+	switch len(list) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &list[0], nil
+	}
+	return nil, fmt.Errorf("%d GitLab users match %s", len(list), email)
 }
 
 // Error is an answer of GitLab's other than 2xx.

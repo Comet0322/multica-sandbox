@@ -2,8 +2,8 @@
 # besides squid. It reads Multica's database read-only (role
 # sandbox_gateway on multica-pg), keeps the members' LiteLLM keys in its own
 # database, forwards /llm/ to LiteLLM, and /git/ and /mcp to the dev GitLab
-# (deploy/gitlab, on the kind network as sandbox-dev-gitlab) with the group
-# token. Its stdout is the audit (one JSON line per call), stderr its log.
+# (deploy/gitlab, on the kind network as sandbox-dev-gitlab) with the bot
+# user's token. Its stdout is the audit (one JSON line per call), stderr its log.
 apiVersion: v1
 kind: Service
 metadata: {name: gateway}
@@ -34,6 +34,8 @@ spec:
             - {name: GATEWAY_GITLAB_URL, value: "http://sandbox-dev-gitlab"}
             - {name: GATEWAY_GITLAB_TOKEN_FILE, value: /etc/gateway/gitlab-token}
             - {name: GATEWAY_GITLAB_CI_CONFIG_PROJECTS, value: sandbox-dev/ci-config}
+            - {name: GATEWAY_GITLAB_USER_MATCH, value: email}
+            - {name: GATEWAY_MULTICA_APP_URL, value: "http://127.0.0.1:13001"}
           ports: [{containerPort: 8080}]
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}

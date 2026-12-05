@@ -49,6 +49,10 @@ func Open(ctx context.Context, url string) (*DB, error) {
 func (d *DB) Close() { d.pool.Close() }
 
 // Multica keeps only the SHA-256 of a task token (task_token.token_hash).
+// The issue's key (ENG-12) is the workspace's issue prefix and the issue's
+// number, as Multica shows it; with the workspace's slug it makes the
+// issue's link.
+//
 // The member behind the task is agent_task_queue.originator_user_id, the
 // human Multica authorizes the run as, stamped at enqueue for every kind of
 // task. task_token.user_id is the runtime's owner, not that member.
@@ -59,7 +63,8 @@ func (d *DB) Close() { d.pool.Close() }
 // "ref"?: ..., "default_branch_hint"?: ...}.
 const factsQuery = `
 SELECT q.id, tt.workspace_id, q.status, tt.expires_at > now(),
-       q.issue_id, i.project_id, u.email,
+       q.issue_id, i.project_id, u.email, u.name,
+       w.slug, w.issue_prefix || '-' || i.number,
        ARRAY(SELECT pr.resource_ref->>'url' FROM project_resource pr
              WHERE pr.project_id = i.project_id AND pr.workspace_id = tt.workspace_id
                AND pr.resource_type = 'github_repo' AND pr.resource_ref->>'url' IS NOT NULL
@@ -68,6 +73,7 @@ FROM task_token tt
 JOIN agent_task_queue q ON q.id = tt.task_id
 LEFT JOIN issue i ON i.id = q.issue_id
 LEFT JOIN "user" u ON u.id = q.originator_user_id
+LEFT JOIN workspace w ON w.id = tt.workspace_id
 WHERE tt.token_hash = $1`
 
 // liveStatus lists the task statuses that hold a running agent. A token is
@@ -86,11 +92,11 @@ func (d *DB) TaskFacts(ctx context.Context, token string) (policy.TaskFacts, err
 		taskID, workspaceID, issueID, projectID pgtype.UUID
 		status                                  string
 		unexpired                               bool
-		email                                   pgtype.Text
+		email, name, slug, issueKey             pgtype.Text
 		repoURLs                                []string
 	)
 	err := d.pool.QueryRow(ctx, factsQuery, hex.EncodeToString(sum[:])).
-		Scan(&taskID, &workspaceID, &status, &unexpired, &issueID, &projectID, &email, &repoURLs)
+		Scan(&taskID, &workspaceID, &status, &unexpired, &issueID, &projectID, &email, &name, &slug, &issueKey, &repoURLs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return policy.TaskFacts{}, nil
 	}
@@ -104,11 +110,14 @@ func (d *DB) TaskFacts(ctx context.Context, token string) (policy.TaskFacts, err
 		IssueID:     uuid(issueID),
 		ProjectID:   uuid(projectID),
 	}
+	if issueKey.Valid {
+		f.IssueKey, f.WorkspaceSlug = issueKey.String, slug.String
+	}
 	if unexpired && liveStatus[status] {
 		f.State = policy.TaskLive
 	}
 	if email.Valid && email.String != "" {
-		f.Member = &policy.Member{Email: email.String}
+		f.Member = &policy.Member{Email: email.String, Name: name.String}
 	}
 	for _, u := range repoURLs {
 		if r, ok := ParseRepoURL(u); ok {
