@@ -33,6 +33,14 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   pods always had), so a daemon with free slots claimed the re-handed task
   several times at once. v0.1.0 with `SANDBOX_SERVICE_URL` is affected; its
   scenarios passed by chance.
+- **A task placed on a pod before a restart could fail with "runtime went
+  offline before the run started".** Until a pod registers again, the
+  restarted manager answers its heartbeat with "runtime not found"; the
+  daemon drops that runtime and claims at once for the ones left, and the
+  manager handed it the task of the dropped runtime anyway. A claim now gets
+  a task only when it names the task's runtime, as from Multica; the pod gets
+  the task once its daemon has registered again. This made the
+  `restart before start` scenario fail now and then, in both modes.
 
 ### Added
 
