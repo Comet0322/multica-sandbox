@@ -118,10 +118,10 @@ only; nothing is pushed.
 
 ### PR6 v0.2.0
 
-- [ ] Depends on: PR5.
-- [ ] Files: `CHANGELOG.md`, `gateway/CHANGELOG.md` (the gateway versions on its own, starting at v0.1.0).
-- [ ] Change: the CHANGELOG entry; tag locally.
-- [ ] Verify: `e2e.sh scenarios` (both modes) and `locked` at the tag.
+- [x] Depends on: PR5.
+- [x] Files: `CHANGELOG.md`, `gateway/CHANGELOG.md` (the gateway versions on its own, starting at v0.1.0).
+- [x] Change: the CHANGELOG entry; tag locally.
+- [x] Verify: `e2e.sh scenarios` (both modes) and `locked` at the tag. Done at 73090de: scenarios local exit 0 (`/tmp/verify-sandbox-manager/20261205T224228Z-scenarios`, 11 PASS), remote exit 0 (`20261205T224714Z-scenarios`, 9 PASS), locked exit 0 (`20261205T225038Z-locked`, 17 PASS); go-checks and gateway tests pass. Security scan and /code-review not run (operator: not yet).
 
 ## Decisions (operator, 2026-12-06)
 
