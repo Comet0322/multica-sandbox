@@ -25,6 +25,13 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-06
+
+The whole path Multica, manager, sandbox service and pod tested end to end,
+with what Multica binds to an agent; a locked sandbox behind the sandbox
+gateway (`gateway/`, versioned on its own, `gateway/v0.1.0`), with real
+agent CLIs; and two fixes of the remote and restart paths.
+
 ### Fixed
 
 - **With the sandbox service, a task handed again after a restart could run
@@ -64,6 +71,35 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   `locked` scenario runs opencode and Claude Code against LiteLLM's mock
   model on the image `multica-sandbox-pod:kube-fake-agents`
   (`pod-image.sh fake-agents`).
+
+### Pins
+
+- Multica fork: `738d38669` (`security/v0.11.0`), unchanged.
+- Go: `go 1.26.10`, toolchain `go1.27.4`, unchanged.
+- The locked scenario's test pieces: GitLab CE `19.5.8-ce.0` and runner
+  `v19.5.2` (`deploy/gitlab/`), LiteLLM `v1.110.2`
+  (`ghcr.io/berriai/litellm-database`), squid `ubuntu/squid:6.13-25.04_beta`
+  (`deploy/locked/`); Claude Code `2.1.330` in the image
+  `multica-sandbox-pod:kube-fake-agents`.
+
+### Migration
+
+- None: `internal/store/migrations` is unchanged from v0.1.0.
+
+### Compatibility
+
+- Multica v0.11.0 backend.
+- sandbox service **v0.3.0**: smoke, scenarios and skills-and-mcp pass
+  against it. The `locked` scenario needs its runtime `multica-locked`,
+  carried as `deploy/locked/sandbox-service.patch` against v0.3.0.
+- sandbox gateway `gateway/v0.1.0`.
+
+### Deploying
+
+- From v0.1.0: redeploy both images. With `SANDBOX_SERVICE_URL`, take this
+  version for the task-slot fix.
+- A locked runtime is opt-in: its template names the image's gateway
+  wiring (`deploy/locked/README.md`, "The agent's credential").
 
 ## [v0.1.0] - 2026-12-06
 
@@ -127,5 +163,6 @@ stack up to taking pods from the sandbox service.
   and its pods"; the manager runs as one replica with strategy `Recreate`.
 - Build both images from the tag with the same tag (docs/RELEASE.md, step 5).
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.1.0

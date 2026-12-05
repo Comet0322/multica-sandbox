@@ -5,6 +5,11 @@ the manager.
 
 ## Unreleased
 
+## v0.1.0 - 2026-12-06
+
+The first version, released with sandbox-manager v0.2.0 and tested by its
+`locked` scenario.
+
 - An agent's Multica task token (`mat_`) identifies its task, issue, project
   and the member behind it, read from Multica v0.11's database read-only.
 - The policy: an unknown token, an ended task, a task with no member, and a
