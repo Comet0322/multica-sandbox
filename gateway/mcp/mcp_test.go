@@ -188,6 +188,18 @@ func TestProtocol(t *testing.T) {
 	if _, m = f.post(t, "mat_live", `{"jsonrpc":"2.0","id":3,"method":"ping"}`); m["result"] == nil {
 		t.Errorf("ping = %v", m)
 	}
+	var audited []string
+	for _, l := range strings.Split(strings.TrimSpace(f.audit.String()), "\n") {
+		var a map[string]any
+		json.Unmarshal([]byte(l), &a)
+		if a["msg"] != "mcp call" || a["task"] != "t1" || a["member"] != "ana@example.com" {
+			t.Errorf("audit line %s", l)
+		}
+		audited = append(audited, a["method"].(string))
+	}
+	if got := strings.Join(audited, " "); got != "initialize initialize tools/list ping" {
+		t.Errorf("audited methods = %q, want each request but the notification", got)
+	}
 
 	for name, tc := range map[string]struct {
 		token, body string

@@ -37,7 +37,8 @@ type Config struct {
 	// MulticaURL is the base URL of Multica's web app, for the issue's link
 	// in a merge request's description; empty: no link.
 	MulticaURL string
-	// Audit gets one line per tool call. Log gets the errors.
+	// Audit gets one line per request of a known task (a notification
+	// excepted). Log gets the errors.
 	Audit, Log *slog.Logger
 }
 
@@ -109,7 +110,22 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, rerr := s.handle(r.Context(), facts, m)
+	if m.Method != "tools/call" || rerr != nil {
+		// A tool call that ran audits itself, with its tool and result.
+		attrs := []any{"task", facts.TaskID, "member", memberOf(facts), "method", m.Method}
+		if rerr != nil {
+			attrs = append(attrs, "reason", rerr.Message)
+		}
+		s.cfg.Audit.Info("mcp call", attrs...)
+	}
 	answer(w, http.StatusOK, m.ID, result, rerr)
+}
+
+func memberOf(facts policy.TaskFacts) string {
+	if facts.Member == nil {
+		return ""
+	}
+	return facts.Member.Email
 }
 
 func (s *server) handle(ctx context.Context, facts policy.TaskFacts, m message) (any, *rpcError) {
@@ -173,11 +189,7 @@ func (s *server) call(ctx context.Context, facts policy.TaskFacts, t tool, args 
 		out, err = t.run(ctx, s, facts, a)
 	}
 	repo := policy.RepoOf(s.cfg.RepoHost, a.Repo).Path
-	member := ""
-	if facts.Member != nil {
-		member = facts.Member.Email
-	}
-	attrs := []any{"task", facts.TaskID, "member", member, "tool", t.name, "repo", repo, "duration_ms", time.Since(start).Milliseconds()}
+	attrs := []any{"task", facts.TaskID, "member", memberOf(facts), "method", "tools/call", "tool", t.name, "repo", repo, "duration_ms", time.Since(start).Milliseconds()}
 	var denied denial
 	switch {
 	case errors.As(err, &denied):

@@ -146,7 +146,9 @@ and
 - git: `repo`, `op` (`info/refs?service=…`, `git-upload-pack`,
   `git-receive-pack`), `refs` a push updates (`delete <ref>` for a delete),
   `gitlab_user` and `access` (the member's, when looked up), `status`;
-- MCP: `tool`, `repo`, `result` (`ok`, `denied`, `error`).
+- MCP: one line per request (a notification excepted): `method`
+  (`initialize`, `tools/list`, …), and for a tool call that ran `tool`,
+  `repo`, `result` (`ok`, `denied`, `error`).
 
 Never a body, a token or a key. Errors go to stderr.
 

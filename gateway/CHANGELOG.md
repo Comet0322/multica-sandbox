@@ -52,6 +52,9 @@ the manager.
 - A merge request's description ends with the requester (name and email)
   and the Multica issue, linked with `GATEWAY_MULTICA_APP_URL`. The Multica
   role needs `SELECT` on `workspace` too.
+- The MCP audits every request of a known task, not only tool calls: one
+  line with its `method` (`initialize`, `tools/list`, …), so an agent CLI
+  that connects and lists the tools without calling one shows too.
 - Compatibility: Multica v0.11 (`security/v0.11.0`), Go 1.27.4, Postgres for
   the key database, GitLab CE 19.5.8 (`deploy/gitlab/`), LiteLLM v1.110.2
   (`ghcr.io/berriai/litellm-database`, `deploy/locked/`).
