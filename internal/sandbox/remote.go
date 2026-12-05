@@ -33,7 +33,7 @@ type RemoteConfig struct {
 	APIKey string
 	// Runtime is the sandbox service's runtime for the manager's pods: the
 	// stock daemon, started when the sandbox binds the pod (start: on_bind),
-	// with the pod token from the create's env.
+	// with the pod token and one task slot (MaxTasksEnv) from the create's env.
 	Runtime string
 	// Instance names this manager's sandboxes in their metadata, so two
 	// managers sharing a client key never take each other's.
@@ -205,7 +205,7 @@ func (r *RemoteService) create(ctx context.Context) {
 	ticket := r.ticketFor(nonce)
 	body := map[string]any{
 		"extensions": map[string]any{"runtime": r.cfg.Runtime},
-		"env":        map[string]string{PodTicketEnv: ticket},
+		"env":        map[string]string{PodTicketEnv: ticket, MaxTasksEnv: "1"},
 		"metadata":   map[string]string{remoteInstanceKey: r.cfg.Instance, remoteNonceKey: nonce},
 	}
 	var sb remoteSandbox

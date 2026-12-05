@@ -96,10 +96,14 @@ func TestRemoteLifecycle(t *testing.T) {
 	f.mu.Lock()
 	var id string
 	var ticket string
+	var slots string
 	for k, e := range f.env {
-		id, ticket = k, e[PodTicketEnv]
+		id, ticket, slots = k, e[PodTicketEnv], e[MaxTasksEnv]
 	}
 	f.mu.Unlock()
+	if slots != "1" {
+		t.Fatalf("the daemon's task slots = %q, want 1 (a daemon with a free slot runs a task handed again twice)", slots)
+	}
 	if !strings.HasPrefix(ticket, podTicketPrefix) {
 		t.Fatalf("pod token %q", ticket)
 	}
