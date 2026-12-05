@@ -139,6 +139,10 @@ step "clone sandbox-dev/app-a (in the project)" g "$tok_p" clone "$base/sandbox-
 echo "live check $run" >"$work/a/live-$run.txt"
 g "" -C "$work/a" add . && g "" -C "$work/a" commit -qm "live check $run"
 step "push HEAD:$branch" g "$tok_p" -C "$work/a" push origin "HEAD:$branch"
+# 2 MB of noise: over http.postBuffer, so git probes, then sends chunked.
+head -c 2000000 /dev/urandom >"$work/a/noise-$run.bin"
+g "" -C "$work/a" add . && g "" -C "$work/a" commit -qm "noise $run"
+step "push HEAD:$branch again, 2 MB (chunked)" g "$tok_p" -C "$work/a" push origin "HEAD:$branch"
 step "push HEAD:main" g "$tok_p" -C "$work/a" push origin HEAD:main
 step "clone sandbox-dev/app-b (not in the project)" g "$tok_p" clone "$base/sandbox-dev/app-b.git" "$work/b"
 step "clone sandbox-dev/app-a from the task whose issue has no project" g "$tok_n" clone "$base/sandbox-dev/app-a.git" "$work/c"
