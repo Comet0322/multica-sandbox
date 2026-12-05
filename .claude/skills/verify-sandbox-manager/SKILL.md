@@ -26,6 +26,7 @@ The feature map, [features/README.md](features/README.md), says which scenario p
 - A non-root user with `go`, `docker`, `kubectl`, `jq`, `curl`, `openssl` and `git`.
 - `kind` to create or delete the cluster. With the cluster already there, `$V/kind` stands in for it (`get clusters`, `get nodes`, `load docker-image` only); `e2e.sh` and `pod-image.sh` put it on `PATH` when `kind` is missing. For `up.sh` on an existing cluster: `PATH=$V:$PATH deploy/k8s/dev/up.sh`.
 - The Multica fork for the pod image: a checkout or worktree of Multica on `security/v0.11.0`, by default `../multica` next to this repository (`MULTICA_SRC` names another). Only `pod-image.sh` reads it. The backend runs the stock `ghcr.io/multica-ai/multica-backend:v0.11.0` image, not the fork.
+- From a git worktree: run the helpers as usual. `deploy/k8s/dev/.state` is gitignored, so a worktree has none; every script that reads it (`e2e.sh`, `doctor.sh`, `go-checks.sh`, `manager.sh`, `deploy/devpods/run.sh`) takes the main checkout's through `deploy/k8s/dev/state-dir.sh`. Run `up.sh` and `down.sh` from the main checkout only. The kind namespace is still one: one check at a time across all worktrees.
 - The store tests need `SANDBOX_TEST_DATABASE_URL`, a Postgres the tests may create schemas in. `go-checks.sh` uses the kind namespace's manager database (`deploy/k8s/dev/.state/manager-db-url`) when it is unset.
 
 ## Launch

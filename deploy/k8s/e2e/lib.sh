@@ -9,7 +9,7 @@
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-devstate=${E2E_DEV_STATE:-$root/deploy/k8s/dev/.state}
+devstate=${E2E_DEV_STATE:-$("$root/deploy/k8s/dev/state-dir.sh")}
 API=${E2E_API:-http://127.0.0.1:18080}
 export KUBECONFIG=${E2E_KUBECONFIG:-$devstate/dev-user.kubeconfig}
 [ -r "$KUBECONFIG" ] || {

@@ -9,7 +9,7 @@ root=$(git -C "$here" rev-parse --show-toplevel)
 cluster=${CLUSTER:-sandbox-dev}
 ns=${NAMESPACE:-multica-sandbox}
 ctx=kind-$cluster
-devstate=$root/deploy/k8s/dev/.state
+devstate=$("$root/deploy/k8s/dev/state-dir.sh")
 image=multica-sandbox-pod:kube-fake
 label=app.kubernetes.io/managed-by=sandbox-manager
 failed=0

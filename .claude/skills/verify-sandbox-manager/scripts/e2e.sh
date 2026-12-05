@@ -27,7 +27,7 @@ rc=${PIPESTATUS[0]}
 echo "$rc" >"$ev/exit-code"
 rm -f "$ev/state/pool-token" "$ev/state/database-url" "$ev/state/payload-key" "$ev/state/sandbox-manager"
 
-kc=${E2E_KUBECONFIG:-$root/deploy/k8s/dev/.state/dev-user.kubeconfig}
+kc=${E2E_KUBECONFIG:-${E2E_DEV_STATE:-$("$root/deploy/k8s/dev/state-dir.sh")}/dev-user.kubeconfig}
 pods=$(KUBECONFIG=$kc kubectl ${E2E_NAMESPACE:+-n "$E2E_NAMESPACE"} get pods -l app.kubernetes.io/managed-by=sandbox-manager -o name 2>&1)
 listen=$(ss -ltnpH "( sport = :${E2E_POD_PORT:-8796} or sport = :${E2E_ADMIN_PORT:-8797} )" 2>/dev/null)
 { echo "managed pods: ${pods:-none}"; echo "listeners: ${listen:-none}"; } | tee "$ev/leftovers"

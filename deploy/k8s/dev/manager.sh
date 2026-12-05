@@ -15,7 +15,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-state=${STATE:-$here/.state}
+state=${STATE:-$("$here/state-dir.sh")}
 api=http://127.0.0.1:18080
 [ -f "$state/dev-user.kubeconfig" ] || { echo "run deploy/k8s/dev/up.sh first" >&2; exit 1; }
 [ -f "$state/manager-db-url" ] || { echo "run deploy/k8s/dev/up.sh (or manager-db.sh) first: no database for the manager" >&2; exit 1; }

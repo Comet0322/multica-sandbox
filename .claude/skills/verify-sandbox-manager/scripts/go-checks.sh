@@ -12,8 +12,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 cd "$root"
 [ "$(id -u)" != 0 ] || { echo "run as a non-root user" >&2; exit 1; }
-if [ -z "${SANDBOX_TEST_DATABASE_URL:-}" ] && [ -s deploy/k8s/dev/.state/manager-db-url ]; then
-	SANDBOX_TEST_DATABASE_URL=$(cat deploy/k8s/dev/.state/manager-db-url)
+devstate=$(deploy/k8s/dev/state-dir.sh)
+if [ -z "${SANDBOX_TEST_DATABASE_URL:-}" ] && [ -s "$devstate/manager-db-url" ]; then
+	SANDBOX_TEST_DATABASE_URL=$(cat "$devstate/manager-db-url")
 fi
 [ -n "${SANDBOX_TEST_DATABASE_URL:-}" ] || { echo "set SANDBOX_TEST_DATABASE_URL, or run deploy/k8s/dev/up.sh" >&2; exit 1; }
 export SANDBOX_TEST_DATABASE_URL
