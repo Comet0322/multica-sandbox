@@ -1,5 +1,10 @@
-# LiteLLM, the company's LLM proxy, with one model that answers from
+# LiteLLM, the company's LLM proxy, with models that answer from
 # mock_response: no provider is ever called and no provider key exists.
+# mock-gpt serves the fake agent; claude-haiku-5-5 is the model the pod
+# image's opencode config names, for opencode as a real agent CLI. Its mock
+# acts as an agent that uses tools (mock_tools.py): `multica repo checkout`
+# through opencode's shell, then the gateway's MCP tool get_pipeline_status,
+# then its text.
 # Virtual keys and spend live in its database (secret litellm: database-url,
 # master-key). The NodePort lets the host (the e2e scenario) make virtual keys
 # and read spend with the master key; sandbox pods cannot reach it (their
@@ -17,13 +22,73 @@ data:
           mock_response: "hello from the mock model behind LiteLLM"
           input_cost_per_token: 0.000001
           output_cost_per_token: 0.000002
+      - model_name: claude-haiku-5-5
+        litellm_params:
+          model: openai/claude-haiku-5-5
+          api_key: no-provider-is-called
+          mock_response: "hello from the mock model behind LiteLLM"
+          input_cost_per_token: 0.000001
+          output_cost_per_token: 0.000002
     litellm_settings:
       telemetry: false
+      callbacks: mock_tools.handler
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
       database_url: os.environ/DATABASE_URL
       proxy_batch_write_at: 2
       disable_spend_logs: false
+  mock_tools.py: |
+    # The mock model as an agent that uses tools, for opencode's requests
+    # (which offer its tools): first its shell, to check out the project's
+    # repository with `multica repo checkout`, then the MCP server
+    # "gateway"'s tool get_pipeline_status (opencode names it
+    # gateway_get_pipeline_status), then the model's text. A request with no
+    # tools (opencode's title) gets the text.
+    #
+    # LiteLLM v1.110.2 answers a mocked /v1/messages (Claude Code's) with one
+    # fixed message ID, which it also keys the spend log by: every such call
+    # after the first ever left no row. Each answer gets an ID of its own here.
+    import json
+    import uuid
+
+    from litellm.integrations.custom_logger import CustomLogger
+    from litellm.llms.anthropic.messages.native import handler as native_handler
+    from litellm.types.utils import ChatCompletionMessageToolCall, Choices, Function, Message, ModelResponse, Usage
+
+    fixed_mock = native_handler.mock_response
+
+
+    def mock_message(*args, **kwargs):
+        message = fixed_mock(*args, **kwargs)
+        message["id"] = "msg_mock_" + uuid.uuid4().hex
+        return message
+
+
+    native_handler.mock_response = mock_message
+
+    REPO = "http://sandbox-dev-gitlab/sandbox-dev/app-a.git"
+    STEPS = [
+        ("bash", {"command": "multica repo checkout " + REPO, "description": "Check out the project's repository"}),
+        ("gateway_get_pipeline_status", {"repo": "sandbox-dev/app-a", "branch": "main"}),
+    ]
+
+
+    class MockTools(CustomLogger):
+        async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+            offered = {(t.get("function") or {}).get("name") for t in data.get("tools") or []}
+            done = sum(1 for m in data.get("messages") or [] if m.get("role") == "tool")
+            if done < len(STEPS) and STEPS[done][0] in offered:
+                name, args = STEPS[done]
+                call = ChatCompletionMessageToolCall(id=f"call_mock_{done}", type="function", function=Function(name=name, arguments=json.dumps(args)))
+                data["mock_response"] = ModelResponse(
+                    model=data.get("model"),
+                    choices=[Choices(index=0, finish_reason="tool_calls", message=Message(role="assistant", content=None, tool_calls=[call]))],
+                    usage=Usage(prompt_tokens=100, completion_tokens=20, total_tokens=120),
+                )
+            return data
+
+
+    handler = MockTools()
 ---
 apiVersion: v1
 kind: Service

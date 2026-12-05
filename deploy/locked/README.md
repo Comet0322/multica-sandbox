@@ -12,7 +12,7 @@ no network but these, and its agent gets everything through them:
 | DNS | kube-dns | |
 
 Behind the gateway, out of the sandbox's reach: LiteLLM
-(`ghcr.io/berriai/litellm-database:v1.110.2`, one model `mock-gpt` answered by
+(`ghcr.io/berriai/litellm-database:v1.110.2`, the models `mock-gpt` and `claude-haiku-5-5` answered by
 `mock_response`, so no provider is called), one Postgres (databases `gateway`
 for the members' keys and `litellm` for virtual keys and spend), Multica's
 database (read-only role `sandbox_gateway`) and the dev GitLab
@@ -51,11 +51,12 @@ its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
 - its pod template `multica-locked-pod.yaml.in`: the multica runtime's pod
   with `HTTP(S)_PROXY` (squid), `NO_PROXY` (the manager, the gateway),
   `npm_config_registry`, `OPENAI_BASE_URL` (the gateway's `/llm/v1`),
-  `SANDBOX_GATEWAY_URL`, and git config in the environment
+  `SANDBOX_GATEWAY_URL`, `OPENCODE_CONFIG` and `MULTICA_CLAUDE_PATH` (below,
+  "The agent's credential"), and git config in the environment
   (`GIT_CONFIG_COUNT`): `url.<gateway>/git/.insteadOf
   http://sandbox-dev-gitlab/`, so the URL a Multica project lists goes to the
-  gateway, and a credential helper that answers with `MULTICA_TOKEN`, the
-  task token the daemon gives the agent;
+  gateway, and the image's credential helper `multica-task`; its image is
+  `multica-sandbox-pod:kube-fake-agents`;
 - the MCP echo port 8798 in the `multica` runtime's egress (the
   skills-and-mcp scenario).
 
@@ -63,18 +64,38 @@ Apply it to a checkout of sandbox-service v0.3.0 and run its
 `deploy/dev/up.sh` (`KIND=<this repo>/.claude/skills/verify-sandbox-manager/scripts/kind`
 without kind).
 
+## The agent's credential
+
+The task token (`MULTICA_TOKEN`, which the daemon puts in each task's
+environment and Multica deletes when the task ends) is the agent's only
+credential. A CLI reads its key and its MCP servers from fixed places, so the
+image carries what hands it the token, and the runtime's template names it:
+
+| Who | How the token reaches it |
+| --- | --- |
+| opencode | `OPENCODE_CONFIG` names the image's `deploy/home/.config/opencode/opencode-gateway.json`: the provider `llm` at `{env:SANDBOX_GATEWAY_URL}/llm/v1` with the key `{env:MULTICA_TOKEN}`, and the remote MCP server `gateway` (`{env:SANDBOX_GATEWAY_URL}/mcp`) with `Authorization: Bearer {env:MULTICA_TOKEN}`. opencode fills both from its environment when it starts. |
+| Claude Code | `MULTICA_CLAUDE_PATH` names the image's wrapper `deploy/pod/claude-gateway`. In a task it sets `ANTHROPIC_BASE_URL` (the gateway's `/llm`) and `ANTHROPIC_AUTH_TOKEN` (the token), and adds an `--mcp-config` with the gateway's MCP, its header `Bearer ${MULTICA_TOKEN}`: Claude Code expands it (checked with 2.1.330), so the token is in no argument. Multica's own `--mcp-config` still applies beside it. |
+| git, the agent's and the daemon's | the credential helper `multica-task` (`deploy/pod/git-credential-multica-task`) answers with `MULTICA_TOKEN`, else with the token of the newest process in the pod that has it, waiting up to 30 s for one. The daemon has none, yet it clones the task's repositories itself, in the background as the task starts (before the agent runs), for `multica repo checkout` to use: without the token that clone fails, and the checkout does not clone a project's repository again (it syncs only the workspace's). A pod runs one task at a time. |
+| the fake agent | reads `MULTICA_TOKEN` itself |
+
+The e2e scenario proves opencode (its LLM calls, its MCP session and a tool
+call, `multica repo checkout` through its shell) and Claude Code (its LLM
+calls and MCP session) with LiteLLM's mock model, which makes opencode's tool
+calls itself (`litellm.yaml`, `mock_tools.py`). The image there,
+`multica-sandbox-pod:kube-fake-agents` (`pod-image.sh fake-agents`), has the
+fake as `claude` and real Claude Code as `claude-real`, which an agent
+reaches with `SANDBOX_FAKE_EXEC` in its custom environment.
+
 ## What stays open
 
-- Real Claude Code: the pod sets the base URL, not the key. The key is the
-  per-task `MULTICA_TOKEN`, so a real CLI needs it at run time (Claude Code's
-  `apiKeyHelper`, or the daemon passing it); and the gateway's MCP would have
-  to be bound in Multica with the task token as a header, which Multica's MCP
-  config cannot fill per task today
-  (`.scratch/without-multica-cli/research.md`). The fake agent calls `/mcp`
-  with its token directly.
-- `multica repo checkout`, which Multica tells agents to use for a project's
-  repositories, clones through the daemon's repo cache. The daemon holds no
-  task token, so in a locked sandbox its clone through the gateway is
-  refused (inferred from the daemon's code, `registerTaskRepos`; the
-  gateway's audit shows clones with no token answered 401, not checked in
-  the daemon's log). The fake agent runs `git clone` itself.
+- A real model: the agents' behaviour with one (Claude Code calling an MCP
+  tool, either CLI using git through the gateway on its own) is unproven;
+  only the mock's scripted tool calls are.
+- Claude Code on LiteLLM's `/v1/messages`: with the mock, LiteLLM answers a
+  streaming request with one JSON body and logs no spend for it; Claude Code
+  2.1.330 then asks again without streaming (two calls in the gateway's
+  audit, one row in LiteLLM's spend log; inferred from those two, not from
+  Claude Code's own log). A real model's stream is untried here.
+- The helper's fallback trusts that a pod runs one task at a time (one daemon
+  task slot, `MULTICA_DAEMON_MAX_CONCURRENT_TASKS=1`): with two, the daemon's
+  clone could carry the other task's token.

@@ -8,7 +8,7 @@ index b496d2b..a21fc7c 100644
  /deploy/dev/multica-pod.yaml
 +/deploy/dev/multica-locked-pod.yaml
 diff --git a/deploy/dev/config.yaml b/deploy/dev/config.yaml
-index fdbfe3d..b1c9469 100644
+index fdbfe3d..d0259cc 100644
 --- a/deploy/dev/config.yaml
 +++ b/deploy/dev/config.yaml
 @@ -17,15 +17,18 @@ namespaces:
@@ -28,7 +28,7 @@ index fdbfe3d..b1c9469 100644
  # Raise with every change to execd or runtimes (deploy/dev/up.sh rolls it out);
  # the service runs on the newest set stored in Postgres, not on this file.
 -runtimes_version: 1
-+runtimes_version: 2
++runtimes_version: 4
  runtimes:
    generic:
      template: generic-pod.yaml
@@ -37,9 +37,9 @@ index fdbfe3d..b1c9469 100644
        exclude: [.multica, tmp, .claude/skills]
        max_size: 1Gi
 +  # sandbox-manager's locked sandbox (its deploy/locked and e2e scenario
-+  # locked): the fake-agent image with no network but the manager, the
-+  # sandbox gateway and squid (egress-multica-locked.yaml, up.sh). No
-+  # snapshot: its namespace has no egress to the object store.
++  # locked): the fake agent, opencode and Claude Code with no network but
++  # the manager, the sandbox gateway and squid (egress-multica-locked.yaml,
++  # up.sh). No snapshot: its namespace has no egress to the object store.
 +  multica-locked:
 +    template: multica-locked-pod.yaml
 +    execd: workload
@@ -76,10 +76,10 @@ index 7bfe3b2..8375752 100644
      patch: |-
 diff --git a/deploy/dev/multica-locked-pod.yaml.in b/deploy/dev/multica-locked-pod.yaml.in
 new file mode 100644
-index 0000000..d5db522
+index 0000000..8f23dc8
 --- /dev/null
 +++ b/deploy/dev/multica-locked-pod.yaml.in
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,68 @@
 +# sandbox-manager's locked Multica runtime: the multica runtime's pod, whose
 +# only ways out (egress-multica-locked.yaml) are the manager on the host, the
 +# sandbox gateway and squid in sandbox-manager's deploy/locked (namespace
@@ -89,12 +89,21 @@ index 0000000..d5db522
 +#   - npm_config_registry: the public registry, through squid (the image's
 +#     npmrc names a mirror this environment does not have);
 +#   - OPENAI_BASE_URL: the gateway's LLM route, with the task token as the key;
++#   - opencode: OPENCODE_CONFIG names the image's gateway config, whose LLM
++#     provider and MCP server "gateway" (SANDBOX_GATEWAY_URL/mcp) take the
++#     task token from MULTICA_TOKEN, which the daemon puts in the agent's
++#     environment;
++#   - Claude Code: MULTICA_CLAUDE_PATH names the image's wrapper, which in a
++#     task sets ANTHROPIC_BASE_URL (the gateway's /llm) and
++#     ANTHROPIC_AUTH_TOKEN (the task token) and adds the gateway's MCP;
 +#   - git: the repository URLs Multica's projects list (the dev GitLab,
-+#     http://sandbox-dev-gitlab/) go to the gateway's /git/, and a credential
-+#     helper answers with the agent's task token (MULTICA_TOKEN, which the
-+#     daemon puts in the agent's environment). GIT_CONFIG_* is git's own
-+#     environment form of config, so nothing is written to the read-only
-+#     image.
++#     http://sandbox-dev-gitlab/) go to the gateway's /git/, and the image's
++#     credential helper multica-task answers with the task token, for the
++#     agent and for the daemon's clone behind `multica repo checkout`.
++#     GIT_CONFIG_* is git's own environment form of config, so nothing is
++#     written to the read-only image.
++# The image is the fake Claude Code beside real opencode and Claude Code
++# (sandbox-manager's pod-image.sh fake-agents).
 +apiVersion: v1
 +kind: Pod
 +spec:
@@ -105,7 +114,7 @@ index 0000000..d5db522
 +  securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 2000, fsGroup: 2000, seccompProfile: {type: RuntimeDefault}}
 +  containers:
 +    - name: daemon
-+      image: multica-sandbox-pod:kube-fake
++      image: multica-sandbox-pod:kube-fake-agents
 +      imagePullPolicy: Never
 +      command: ["tini", "--", "multica-pod-entrypoint-kube"]
 +      env:
@@ -119,12 +128,14 @@ index 0000000..d5db522
 +        - {name: no_proxy, value: "MANAGER_HOST,gateway.sandbox-locked.svc,localhost,127.0.0.1"}
 +        - {name: npm_config_registry, value: "https://registry.npmjs.org/"}
 +        - {name: OPENAI_BASE_URL, value: "http://gateway.sandbox-locked.svc:8080/llm/v1"}
++        - {name: MULTICA_CLAUDE_PATH, value: "/usr/local/bin/claude-gateway"}
++        - {name: OPENCODE_CONFIG, value: "/etc/multica-sandbox/home-template/.config/opencode/opencode-gateway.json"}
 +        - {name: GIT_TERMINAL_PROMPT, value: "0"}
 +        - {name: GIT_CONFIG_COUNT, value: "2"}
 +        - {name: GIT_CONFIG_KEY_0, value: "url.http://gateway.sandbox-locked.svc:8080/git/.insteadOf"}
 +        - {name: GIT_CONFIG_VALUE_0, value: "http://sandbox-dev-gitlab/"}
 +        - {name: GIT_CONFIG_KEY_1, value: "credential.http://gateway.sandbox-locked.svc:8080.helper"}
-+        - {name: GIT_CONFIG_VALUE_1, value: '!f() { echo username=task; echo "password=$MULTICA_TOKEN"; }; f'}
++        - {name: GIT_CONFIG_VALUE_1, value: "multica-task"}
 +      resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 1Gi}}
 +      # Passes until the daemon starts (no config yet), then checks it.
 +      livenessProbe:
