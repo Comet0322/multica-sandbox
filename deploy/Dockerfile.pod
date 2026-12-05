@@ -150,6 +150,23 @@ COPY deploy/fake/fake-claude /usr/local/bin/claude
 COPY deploy/fake/skill/ /etc/multica-sandbox/home-template/
 USER 1001:2000
 
+# The fake Claude Code beside real agent CLIs, for the locked sandbox's e2e
+# scenario behind the sandbox gateway (deploy/locked): the fake for its
+# checks, opencode and Claude Code as real agents against LiteLLM's mock
+# model. Real Claude Code is claude-real; an agent reaches it through the
+# fake (SANDBOX_FAKE_EXEC), since the daemon starts one claude.
+FROM fake AS fake-agents
+ARG AGENT_NPM_REGISTRY=
+USER root
+RUN rm /usr/local/bin/claude \
+	&& npm install -g ${AGENT_NPM_REGISTRY:+--registry="$AGENT_NPM_REGISTRY"} opencode-ai@1.19.5 @anthropic-ai/claude-code@2.1.330 \
+	&& npm cache clean --force \
+	&& mv /usr/local/bin/claude /usr/local/bin/claude-real \
+	&& command -v opencode claude-real >/dev/null \
+	&& rm -rf /home/pod/tmp/* /home/pod/tmp/.[!.]* /root/.npm
+COPY deploy/fake/fake-claude /usr/local/bin/claude
+USER 1001:2000
+
 FROM base AS agents
 # Space-separated npm packages providing the agent CLIs to expose.
 ARG AGENT_PACKAGES="@anthropic-ai/claude-code opencode-ai@1.19.5"

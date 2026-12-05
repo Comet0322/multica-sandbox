@@ -52,6 +52,10 @@
 # agent/<issue ID> is tried instead. A refusal quotes the gateway's reason
 # when git shows one.
 # A check that cannot run says why. Tokens and keys never reach the comment.
+# SANDBOX_FAKE_EXEC, in the agent's custom environment, names a real Claude Code
+# to run in this one's place, with the same arguments: an image can then carry
+# both under the one name the daemon starts (the locked scenario's real agent).
+[ -z "${SANDBOX_FAKE_EXEC:-}" ] || exec "$SANDBOX_FAKE_EXEC" "$@"
 case "${1:-}" in
 --version | -v)
 	echo "2.1.0 (Claude Code)"
