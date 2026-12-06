@@ -52,8 +52,9 @@ type DaemonAPIConfig struct {
 // the pod with an ID the DaemonAPI resolved from the caller's pod token; none
 // of them writes to the pod.
 type Backend interface {
-	// NotReady explains why the manager is not ready, "" when it is.
-	NotReady() string
+	// Degraded explains why the manager does not work as it should, ""
+	// when it does.
+	Degraded() string
 	// PodByToken returns the ID of the pod holding the pod token.
 	PodByToken(ticket string) (string, bool)
 	// ServedWorkspaces lists the served workspaces for the daemon.
@@ -152,8 +153,11 @@ func (a *DaemonAPI) Handler() http.Handler {
 			writeJSON(w, http.StatusOK, okBody)
 			return
 		case "/readyz":
-			if why := a.cfg.Backend.NotReady(); why != "" {
-				http.Error(w, why, http.StatusServiceUnavailable)
+			// Ready while serving: the pods reach the manager through the
+			// Service only while it is, so problems are reported, not
+			// turned into unreadiness.
+			if why := a.cfg.Backend.Degraded(); why != "" {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "degraded", "reason": why})
 				return
 			}
 			writeJSON(w, http.StatusOK, okBody)

@@ -2,7 +2,6 @@ package manager_test
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -201,14 +200,8 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 	if got := pods[0].pollBatch(); len(got) != 0 {
 		t.Fatalf("the pod was handed %v, which the record does not hold", got)
 	}
-	resp, err := http.Get(h.podAPI.URL + "/readyz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "the dispatch record cannot be written: ") {
-		t.Fatalf("/readyz = %d %q, want 503 naming the dispatch record", resp.StatusCode, body)
+	if code, status, reason := readiness(t, h.podAPI.URL); status != "degraded" || !strings.Contains(reason, "the dispatch record cannot be written: ") {
+		t.Fatalf("/readyz = %d %s %q, want degraded naming the dispatch record", code, status, reason)
 	}
 	if p := h.inventory().Problem; !strings.Contains(p, "connection refused") {
 		t.Fatalf("inventory problem = %q, want the database's error", p)
@@ -226,12 +219,7 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 	if st := w.store.task("t1").State; st != core.TaskHanded {
 		t.Fatalf("t1 is %q in the record, want handed", st)
 	}
-	resp, err = http.Get(h.podAPI.URL + "/readyz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("/readyz = %d once the record is written, want 200", resp.StatusCode)
+	if code, status, _ := readiness(t, h.podAPI.URL); code != http.StatusOK || status != "ok" {
+		t.Fatalf("/readyz = %d %s once the record is written, want 200 ok", code, status)
 	}
 }

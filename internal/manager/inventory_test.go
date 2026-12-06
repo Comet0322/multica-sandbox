@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -58,56 +59,71 @@ func getStatus(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, sb.String()
 }
 
-// Readiness follows the latest successful listing; liveness does not.
-func TestReadyzFollowsTheLatestSuccessfulSync(t *testing.T) {
+// readiness is /readyz's status code, and its status and reason.
+func readiness(t *testing.T, url string) (code int, status, reason string) {
+	t.Helper()
+	code, body := getStatus(t, url+"/readyz")
+	var v struct{ Status, Reason string }
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatalf("/readyz = %d %q: %v", code, body, err)
+	}
+	return code, v.Status, v.Reason
+}
+
+// /readyz says the manager is degraded while no listing succeeded within
+// three sync intervals, and stays 200: a pod must reach the manager anyway.
+func TestReadyzSaysDegradedWithoutARecentSync(t *testing.T) {
 	t.Parallel()
 	up := newSyncMultica(t, wsA)
 	h := newSyncHarness(t, up, func(c *manager.Config) { c.SyncInterval = 10 * time.Second })
 	clock := h.withClock()
-	ready := func() int { s, _ := getStatus(t, h.podAPI.URL+"/readyz"); return s }
-	alive := func() int { s, _ := getStatus(t, h.podAPI.URL+"/healthz"); return s }
-
-	if s := ready(); s != http.StatusServiceUnavailable {
-		t.Fatalf("before the first sync: readyz %d", s)
+	status := func(what string) string {
+		t.Helper()
+		code, s, reason := readiness(t, h.podAPI.URL)
+		if code != http.StatusOK {
+			t.Fatalf("%s: readyz %d", what, code)
+		}
+		if s == "degraded" && reason == "" {
+			t.Fatalf("%s: degraded without a reason", what)
+		}
+		return s
 	}
-	if _, why := getStatus(t, h.podAPI.URL+"/readyz"); why == "" {
-		t.Fatal("the answer must say why")
+
+	if s := status("before the first sync"); s != "degraded" {
+		t.Fatalf("before the first sync: %s", s)
 	}
 	h.pool.Sync(context.Background())
-	if s := ready(); s != http.StatusOK {
-		t.Fatalf("after a sync: readyz %d", s)
+	if s := status("after a sync"); s != "ok" {
+		t.Fatalf("after a sync: %s", s)
 	}
 
 	clock.advance(25 * time.Second)
-	if s := ready(); s != http.StatusOK {
-		t.Fatalf("within three intervals: readyz %d", s)
+	if s := status("within three intervals"); s != "ok" {
+		t.Fatalf("within three intervals: %s", s)
 	}
-	// An empty listing is a failed sync but does not make the manager unready
+	// An empty listing is a failed sync but does not degrade the manager
 	// before the window ends.
 	up.setWorkspaces()
 	h.pool.Sync(context.Background())
-	if s := ready(); s != http.StatusOK {
-		t.Fatalf("one empty listing: readyz %d", s)
+	if s := status("one empty listing"); s != "ok" {
+		t.Fatalf("one empty listing: %s", s)
 	}
 	clock.advance(6 * time.Second)
-	if s := ready(); s != http.StatusServiceUnavailable {
-		t.Fatalf("no success for three intervals: readyz %d", s)
-	}
-	if s := alive(); s != http.StatusOK {
-		t.Fatalf("liveness must not follow readiness: healthz %d", s)
+	if s := status("no success for three intervals"); s != "degraded" {
+		t.Fatalf("no success for three intervals: %s", s)
 	}
 	up.setWorkspaces(wsA)
 	h.pool.Sync(context.Background())
-	if s := ready(); s != http.StatusOK {
-		t.Fatalf("after recovering: readyz %d", s)
+	if s := status("after recovering"); s != "ok" {
+		t.Fatalf("after recovering: %s", s)
 	}
 }
 
 func TestReadyzIsOKAfterTheFirstSync(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1)
-	if s, _ := getStatus(t, h.podAPI.URL+"/readyz"); s != http.StatusOK {
-		t.Fatalf("after the first sync: readyz %d", s)
+	if code, s, _ := readiness(t, h.podAPI.URL); code != http.StatusOK || s != "ok" {
+		t.Fatalf("after the first sync: readyz %d %s", code, s)
 	}
 }
 

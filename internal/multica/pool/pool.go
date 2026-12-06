@@ -259,9 +259,9 @@ type backend struct{ p *Pool }
 
 var _ multica.Backend = backend{}
 
-// NotReady is why the manager is not ready: Multica cannot be reached, the
-// dispatch record cannot be written, or no pod starts.
-func (b backend) NotReady() string {
+// Degraded is why the manager does not work as it should: Multica cannot be
+// reached, the dispatch record cannot be written, or no pod starts.
+func (b backend) Degraded() string {
 	if why := b.p.source.NotReady(); why != "" {
 		return why
 	}
