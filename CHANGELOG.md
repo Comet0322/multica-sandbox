@@ -101,6 +101,11 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 
 ### Changed
 
+- `SANDBOX_POD_START_TIMEOUT` defaults to `1m` (was `3m`). A pod that does
+  not start, an image pull that fails without saying the image is missing
+  among them, is now given up after a minute. With pods created from a
+  template, a node pulling the pod image for the first time may need more:
+  set it there (docs/DEPLOYMENT.md).
 - `/readyz` means the replica can serve: 200 on the leader, on a replica
   taking over, and on a follower that reads the leadership from the
   database (`{"status":"follower","leader":...}`); 503 on a follower that

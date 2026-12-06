@@ -45,7 +45,7 @@ const (
 // Defaults of a KubeService.
 const (
 	DefaultMaxPods      = 10
-	DefaultStartTimeout = 3 * time.Minute
+	DefaultStartTimeout = time.Minute
 	// DefaultStartFailures is how many pods in a row may fail to start for
 	// a passing reason before the service counts its pods as broken.
 	DefaultStartFailures = 3
