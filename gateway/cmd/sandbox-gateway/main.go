@@ -23,6 +23,8 @@ import (
 	"sandbox-gateway/llm"
 	"sandbox-gateway/mcp"
 	"sandbox-gateway/multica"
+	"sandbox-gateway/policy"
+	"sandbox-gateway/sandbox"
 )
 
 func main() {
@@ -107,6 +109,35 @@ func forgeSettings(env func(string) string) (base *url.URL, ticket, repoHost str
 	return base, ticket, repoHost, nil
 }
 
+// taskSource is where the facts of a token's task come from.
+type taskSource interface {
+	TaskFacts(ctx context.Context, ticket string) (policy.TaskFacts, error)
+}
+
+// resolverSettings reads the sandbox service's resolve settings; nil when
+// GATEWAY_SANDBOX_RESOLVE_URL is unset, which leaves tokens unbound to an
+// address.
+func resolverSettings(env func(string) string) (*sandbox.Resolver, error) {
+	if env("GATEWAY_SANDBOX_RESOLVE_URL") == "" {
+		return nil, nil
+	}
+	u, err := upstream(env, "GATEWAY_SANDBOX_RESOLVE_URL")
+	if err != nil {
+		return nil, err
+	}
+	key, err := secretFile(env, "GATEWAY_SANDBOX_RESOLVER_KEY_FILE")
+	if err != nil {
+		return nil, err
+	}
+	r := &sandbox.Resolver{URL: strings.TrimRight(u.String(), "/"), Key: key, Client: env("GATEWAY_SANDBOX_CLIENT"),
+		Namespaces: strings.FieldsFunc(env("GATEWAY_SANDBOX_NAMESPACES"), func(r rune) bool { return r == ',' || r == ' ' }),
+		HTTP:       &http.Client{Timeout: 5 * time.Second}}
+	if r.Client == "" || len(r.Namespaces) == 0 {
+		return nil, fmt.Errorf("GATEWAY_SANDBOX_CLIENT and GATEWAY_SANDBOX_NAMESPACES are required with GATEWAY_SANDBOX_RESOLVE_URL")
+	}
+	return r, nil
+}
+
 func serve(ctx context.Context, env func(string) string, stdout, stderr io.Writer) error {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	audit := slog.New(slog.NewJSONHandler(stdout, nil))
@@ -133,15 +164,25 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 			return err
 		}
 	}
+	resolver, err := resolverSettings(env)
+	if err != nil {
+		return err
+	}
 	multicaURL, err := secretFile(env, "GATEWAY_MULTICA_DATABASE_URL_FILE")
 	if err != nil {
 		return err
 	}
-	tasks, err := multica.Open(ctx, multicaURL)
+	db, err := multica.Open(ctx, multicaURL)
 	if err != nil {
 		return err
 	}
-	defer tasks.Close()
+	defer db.Close()
+	var tasks taskSource = db
+	bind := func(h http.Handler) http.Handler { return h }
+	if resolver != nil {
+		tasks, bind = sandbox.Bound{Tasks: db, Log: log}, resolver.Bind
+		log.Info("task tokens bound to their sandbox", "resolve", resolver.URL, "client", resolver.Client, "namespaces", resolver.Namespaces)
+	}
 	keyTable, err := openKeys(ctx, env)
 	if err != nil {
 		return err
@@ -149,21 +190,21 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	defer keyTable.Close()
 
 	mux := http.NewServeMux()
-	mux.Handle(llm.Prefix+"/", llm.New(llm.Config{
+	mux.Handle(llm.Prefix+"/", bind(llm.New(llm.Config{
 		Tasks:    tasks,
 		Keys:     keyTable,
 		Upstream: llmUpstream,
 		Audit:    audit,
 		Log:      log,
-	}))
+	})))
 	if forgeURL != nil {
 		gitlab := forge.New(forge.Config{Base: forgeURL, Ticket: forgeTicket, Users: users, CIConfigProjects: ciConfig})
-		mux.Handle("/git/", git.New(git.Config{
+		mux.Handle("/git/", bind(git.New(git.Config{
 			Tasks: tasks, Targets: gitlab, Forge: forgeURL, Ticket: forgeTicket, RepoHost: repoHost, Audit: audit, Log: log,
-		}))
-		mux.Handle("/mcp", mcp.New(mcp.Config{
+		})))
+		mux.Handle("/mcp", bind(mcp.New(mcp.Config{
 			Tasks: tasks, Forge: gitlab, RepoHost: repoHost, MulticaURL: multicaApp, Audit: audit, Log: log,
-		}))
+		})))
 		log.Info("serving git and MCP", "gitlab", forgeURL.String(), "repo_host", repoHost, "ci_config_projects", ciConfig, "users", users.String())
 	} else {
 		log.Info("GATEWAY_GITLAB_URL is unset: no git, no MCP")

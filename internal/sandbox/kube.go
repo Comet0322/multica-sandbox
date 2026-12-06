@@ -815,6 +815,9 @@ func (pd *kubePod) info() PodInfo {
 	return PodInfo{ID: pd.id, Label: string(pd.id), State: pd.state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: reason}
 }
 
+// MarkTask does nothing: no one asks this service where a caller runs.
+func (k *KubeService) MarkTask(context.Context, PodID, string) error { return nil }
+
 // Want does nothing: the warm count is fixed, since pods start cold.
 func (k *KubeService) Want(int) {}
 

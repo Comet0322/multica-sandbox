@@ -30,6 +30,7 @@ func TestServeRefusesBadSettings(t *testing.T) {
 		"an LLM upstream not http":         {map[string]string{"GATEWAY_LLM_UPSTREAM": "litellm:4000"}, "GATEWAY_LLM_UPSTREAM must be an http(s) URL"},
 		"a GitLab URL without a token":     {map[string]string{"GATEWAY_LLM_UPSTREAM": llm, "GATEWAY_GITLAB_URL": "http://gitlab.example"}, "GATEWAY_GITLAB_TOKEN_FILE is required"},
 		"a GitLab URL that is not http(s)": {map[string]string{"GATEWAY_LLM_UPSTREAM": llm, "GATEWAY_GITLAB_URL": "ssh://gitlab.example"}, "GATEWAY_GITLAB_URL must be an http(s) URL"},
+		"a resolve URL without its key":    {map[string]string{"GATEWAY_LLM_UPSTREAM": llm, "GATEWAY_SANDBOX_RESOLVE_URL": "http://sandbox-service:8090"}, "GATEWAY_SANDBOX_RESOLVER_KEY_FILE is required"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := run(t.Context(), nil, func(k string) string { return tc.env[k] }, &bytes.Buffer{}, &bytes.Buffer{})

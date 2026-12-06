@@ -23,6 +23,9 @@ import (
 const (
 	remoteInstanceKey = "sandbox-manager/instance"
 	remoteNonceKey    = "sandbox-manager/nonce"
+	// RemoteTaskKey names the task the sandbox runs, for the sandbox
+	// gateway, which resolves a caller's address to its sandbox.
+	RemoteTaskKey = "sandbox-manager/task"
 )
 
 // RemoteConfig configures a RemoteService.
@@ -704,6 +707,12 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 		r.resumeRemote(ctx, id)
 	}
 	return nil
+}
+
+// MarkTask writes the task the sandbox runs into its metadata.
+func (r *RemoteService) MarkTask(ctx context.Context, id PodID, task string) error {
+	_, err := r.call(ctx, http.MethodPatch, "/sandboxes/"+url.PathEscape(string(id))+"/metadata", map[string]string{RemoteTaskKey: task}, nil, nil)
+	return err
 }
 
 // Adopt takes over the sandboxes a previous run held, each in the state it

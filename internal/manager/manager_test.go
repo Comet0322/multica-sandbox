@@ -109,6 +109,8 @@ func (f *fakeSandbox) Adopt(context.Context, []sandbox.Held) error { return nil 
 
 func (f *fakeSandbox) Want(int) {}
 
+func (f *fakeSandbox) MarkTask(context.Context, sandbox.PodID, string) error { return nil }
+
 // Pause pauses the pod at once, as the service's fake does, and records
 // "pause <id>"; a fake that cannot pause answers ErrUnsupported, as the
 // Kubernetes service does.

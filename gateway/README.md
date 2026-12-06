@@ -177,6 +177,10 @@ Never a body, a token or a key. Errors go to stderr.
 | `GATEWAY_GITLAB_USER_MATCH` | `email` | How a member's email maps to a GitLab user: `email` (the user's public email) or `username@<domain>` (above) |
 | `GATEWAY_MULTICA_APP_URL` | unset: no link | Base URL of Multica's web app, for the issue's link in a merge request's description |
 | `GATEWAY_GITLAB_REPO_HOST` | `GATEWAY_GITLAB_URL`'s host | The host name Multica's repository URLs give that GitLab |
+| `GATEWAY_SANDBOX_RESOLVE_URL` | unset: a token is good from anywhere | The sandbox service's lifecycle API. Set, a request is served only from the sandbox running the token's task: the gateway resolves the caller's address (`GET /v1/resolve`) and compares the task the sandbox manager wrote in the sandbox's metadata (`sandbox-manager/task`). Needs the caller's own pod address, so not behind a proxy or a mesh that hides it |
+| `GATEWAY_SANDBOX_RESOLVER_KEY_FILE` | required with the above | File holding a resolver client's key in the sandbox service (`resolver: true`, `resolve_runtimes` the manager's runtimes) |
+| `GATEWAY_SANDBOX_CLIENT` | required with the above | The sandbox manager's client name in the sandbox service: only its sandboxes are trusted |
+| `GATEWAY_SANDBOX_NAMESPACES` | required with the above | The namespaces the manager's sandboxes run in, comma-separated; each is asked in turn |
 | `GATEWAY_GITLAB_CI_CONFIG_PROJECTS` | none | The paths of the projects that hold the agent projects' CI config, comma-separated (dev: `sandbox-dev/ci-config`); no agent may push to them or open a merge request in them (see CI below) |
 
 A read-only role for Multica's database, created by its administrator:

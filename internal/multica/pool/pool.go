@@ -352,7 +352,29 @@ func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.Raw
 	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); ok && sp.State != sandbox.PodHeld {
 		return nil
 	}
-	return b.p.core.Next(ctx, podID, takes)
+	task := b.p.core.Next(ctx, podID, takes)
+	if task != nil {
+		b.p.markTask(ctx, podID, task)
+	}
+	return task
+}
+
+// markTask has the sandbox service note the task the pod runs, before the
+// pod gets it, so the sandbox gateway finds the task from the pod's address
+// at the agent's first call. A failure is logged: the task still runs, and
+// the gateway, when it checks, refuses the agent's calls.
+func (p *Pool) markTask(ctx context.Context, podID string, task json.RawMessage) {
+	var t struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(task, &t) != nil || t.ID == "" {
+		return
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := p.svc.MarkTask(c, sandbox.PodID(podID), t.ID); err != nil {
+		p.log.Warn("note the pod's task in the sandbox service", "pod_id", podID, "task_id", t.ID, "error", err)
+	}
 }
 
 // ReposRoute is the route for the pod to read a workspace's repos and

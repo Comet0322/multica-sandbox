@@ -49,6 +49,10 @@ type Service interface {
 	// ID; it is held again once its new pod runs. A resume the service gives
 	// up on, or whose pod does not start in time, is reported lost.
 	Resume(ctx context.Context, id PodID) error
+	// MarkTask says which task a held pod runs from now on, for whoever
+	// asks the service where a caller runs (its resolve). A service that
+	// tells no one does nothing.
+	MarkTask(ctx context.Context, id PodID, task string) error
 	// PutFiles unpacks the tar stream under dst in the pod.
 	PutFiles(ctx context.Context, id PodID, dst string, tar io.Reader) error
 	// GetFiles returns src in the pod as a tar stream.
