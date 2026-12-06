@@ -25,7 +25,7 @@ import (
 
 // Tasks tells the facts of the task a token names.
 type Tasks interface {
-	TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error)
+	TaskFacts(ctx context.Context, ticket string) (policy.TaskFacts, error)
 }
 
 // Config is what New needs.
@@ -78,8 +78,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the sandbox gateway's MCP takes POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	facts, err := s.cfg.Tasks.TaskFacts(r.Context(), strings.TrimSpace(token))
+	ticket, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	facts, err := s.cfg.Tasks.TaskFacts(r.Context(), strings.TrimSpace(ticket))
 	if err != nil {
 		s.cfg.Log.Error("read the task of a token", "error", err)
 		answer(w, http.StatusServiceUnavailable, nil, nil, &rpcError{invalidRequest, "sandbox gateway: Multica's database cannot be read"})

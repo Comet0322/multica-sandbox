@@ -22,7 +22,7 @@ import (
 // GitLab is a GitLab instance and the gateway's token for it.
 type GitLab struct {
 	base     *url.URL
-	token    string
+	ticket   string
 	match    UserMatch
 	ciConfig map[string]bool
 	client   *http.Client
@@ -31,8 +31,8 @@ type GitLab struct {
 // Config is what New needs.
 type Config struct {
 	// Base is GitLab's base URL; Token the gateway's token for it.
-	Base  *url.URL
-	Token string
+	Base   *url.URL
+	Ticket string
 	// Users is how a member's email maps to a GitLab user.
 	Users UserMatch
 	// CIConfigProjects are the paths of the projects that hold the agents'
@@ -44,7 +44,7 @@ type Config struct {
 
 // New returns the client of the GitLab cfg names.
 func New(cfg Config) *GitLab {
-	g := &GitLab{base: cfg.Base, token: cfg.Token, match: cfg.Users, ciConfig: map[string]bool{}, client: &http.Client{Transport: cfg.Transport}}
+	g := &GitLab{base: cfg.Base, ticket: cfg.Ticket, match: cfg.Users, ciConfig: map[string]bool{}, client: &http.Client{Transport: cfg.Transport}}
 	for _, p := range cfg.CIConfigProjects {
 		g.ciConfig[policy.RepoOf("", p).Path] = true
 	}
@@ -269,7 +269,7 @@ func (g *GitLab) do(ctx context.Context, method, path string, query url.Values, 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("PRIVATE-TOKEN", g.token)
+	req.Header.Set("PRIVATE-TOKEN", g.ticket)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

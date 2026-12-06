@@ -23,8 +23,8 @@ import (
 
 type tasks map[string]policy.TaskFacts
 
-func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, error) {
-	return t[token], nil
+func (t tasks) TaskFacts(_ context.Context, ticket string) (policy.TaskFacts, error) {
+	return t[ticket], nil
 }
 
 // targets is what GitLab tells of a repository, by "<email> <path>"; a
@@ -38,7 +38,7 @@ func (t targets) Target(_ context.Context, email, path string) (policy.Target, e
 	return policy.Target{User: "ana", UserRule: "public email", Access: policy.Developer}, nil
 }
 
-const forgeToken = "glpat-the-gateways-own"
+const forgeTicket = "glpat-the-gateways-own"
 
 // forge is a real smart-HTTP git server (git http-backend) holding the bare
 // repositories group/app-a and group/app-b, which answers only the
@@ -79,7 +79,7 @@ func newForge(t *testing.T) *forge {
 		f.mu.Lock()
 		f.seen = append(f.seen, pass)
 		f.mu.Unlock()
-		if pass != forgeToken {
+		if pass != forgeTicket {
 			w.Header().Set("WWW-Authenticate", `Basic realm="forge"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -117,7 +117,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 
 // gitCmd is git in dir with MULTICA_TOKEN=token and the credential helper
 // the README documents.
-func gitCmd(dir, token string, args ...string) *exec.Cmd {
+func gitCmd(dir, ticket string, args ...string) *exec.Cmd {
 	helper := []string{"-c", "credential.helper=", "-c", `credential.helper=!f() { echo username=task; echo "password=$MULTICA_TOKEN"; }; f`}
 	cmd := exec.Command("git", append(helper, args...)...)
 	cmd.Dir = dir
@@ -125,7 +125,7 @@ func gitCmd(dir, token string, args ...string) *exec.Cmd {
 		"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@example.com",
 		"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@example.com",
-		"MULTICA_TOKEN=" + token,
+		"MULTICA_TOKEN=" + ticket,
 	}
 	return cmd
 }
@@ -143,7 +143,7 @@ func newGateway(t *testing.T, f *forge, facts tasks, tg targets) gateway {
 		Tasks:    facts,
 		Targets:  tg,
 		Forge:    f.url,
-		Token:    forgeToken,
+		Ticket:   forgeTicket,
 		RepoHost: "gitlab.example",
 		Audit:    slog.New(slog.NewJSONHandler(lockedWriter{&mu, audit}, nil)),
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -200,12 +200,12 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	work := t.TempDir()
 	clone := filepath.Join(work, "a")
 
-	run := func(token string, args ...string) (string, bool) {
-		out, err := gitCmd(work, token, args...).CombinedOutput()
+	run := func(ticket string, args ...string) (string, bool) {
+		out, err := gitCmd(work, ticket, args...).CombinedOutput()
 		return string(out), err == nil
 	}
-	inClone := func(token string, args ...string) (string, bool) {
-		return run(token, append([]string{"-C", clone}, args...)...)
+	inClone := func(ticket string, args ...string) (string, bool) {
+		return run(ticket, append([]string{"-C", clone}, args...)...)
 	}
 	expect := func(what, out string, ok, wantOK bool, wants ...string) {
 		t.Helper()
@@ -300,7 +300,7 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 
 	f.mu.Lock()
 	for _, pass := range f.seen {
-		if pass != forgeToken {
+		if pass != forgeTicket {
 			t.Errorf("the forge was sent %q", pass)
 		}
 	}
@@ -325,7 +325,7 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 			break
 		}
 	}
-	if strings.Contains(gw.audit.String(), "mat_live") || strings.Contains(gw.audit.String(), forgeToken) {
+	if strings.Contains(gw.audit.String(), "mat_live") || strings.Contains(gw.audit.String(), forgeTicket) {
 		t.Error("the audit carries a token")
 	}
 }

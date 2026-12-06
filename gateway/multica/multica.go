@@ -83,11 +83,11 @@ var liveStatus = map[string]bool{"dispatched": true, "running": true}
 
 // TaskFacts returns what Multica says of the task token names. A token that
 // names no task gives facts with State policy.TaskUnknown and no error.
-func (d *DB) TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error) {
-	if !strings.HasPrefix(token, "mat_") {
+func (d *DB) TaskFacts(ctx context.Context, ticket string) (policy.TaskFacts, error) {
+	if !strings.HasPrefix(ticket, "mat_") {
 		return policy.TaskFacts{}, nil
 	}
-	sum := sha256.Sum256([]byte(token))
+	sum := sha256.Sum256([]byte(ticket))
 	var (
 		taskID, workspaceID, issueID, projectID pgtype.UUID
 		status                                  string

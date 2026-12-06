@@ -22,11 +22,11 @@ import (
 
 type tasks map[string]policy.TaskFacts
 
-func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, error) {
-	if token == "mat_broken" {
+func (t tasks) TaskFacts(_ context.Context, ticket string) (policy.TaskFacts, error) {
+	if ticket == "mat_broken" {
 		return policy.TaskFacts{}, errors.New("connection refused")
 	}
-	f := t[token]
+	f := t[ticket]
 	if f.Member != nil {
 		m := *f.Member
 		f.Member = &m
@@ -72,10 +72,10 @@ func (u *upstream) calls() int {
 }
 
 const (
-	liveToken  = "mat_live"
-	endedToken = "mat_ended"
-	orphan     = "mat_orphan"
-	keyless    = "mat_keyless"
+	liveTicket  = "mat_live"
+	endedTicket = "mat_ended"
+	orphan      = "mat_orphan"
+	keyless     = "mat_keyless"
 )
 
 // auditLog collects the audit lines. The proxy writes a call's line after
@@ -111,10 +111,10 @@ func gateway(t *testing.T, up *upstream) (*httptest.Server, *auditLog) {
 	audit := &auditLog{}
 	h := llm.New(llm.Config{
 		Tasks: tasks{
-			liveToken:  {State: policy.TaskLive, TaskID: "task-1", WorkspaceID: "ws-1", Member: ana},
-			endedToken: {State: policy.TaskEnded, TaskID: "task-2", WorkspaceID: "ws-1", Member: ana},
-			orphan:     {State: policy.TaskLive, TaskID: "task-3", WorkspaceID: "ws-1"},
-			keyless:    {State: policy.TaskLive, TaskID: "task-4", WorkspaceID: "ws-1", Member: bo},
+			liveTicket:  {State: policy.TaskLive, TaskID: "task-1", WorkspaceID: "ws-1", Member: ana},
+			endedTicket: {State: policy.TaskEnded, TaskID: "task-2", WorkspaceID: "ws-1", Member: ana},
+			orphan:      {State: policy.TaskLive, TaskID: "task-3", WorkspaceID: "ws-1"},
+			keyless:     {State: policy.TaskLive, TaskID: "task-4", WorkspaceID: "ws-1", Member: bo},
 		},
 		Keys:     keys{"ana@example.com": "sk-litellm-ana"},
 		Upstream: base,
@@ -165,7 +165,7 @@ func TestACallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	gw, audit := gateway(t, up)
 	body := `{"model":"claude-test","messages":[{"role":"user","content":"secret prompt"}]}`
 	resp, got := post(t, gw.URL+"/llm/v1/messages?beta=true",
-		map[string]string{"x-api-key": liveToken, "anthropic-version": "2023-06-01"}, body)
+		map[string]string{"x-api-key": liveTicket, "anthropic-version": "2023-06-01"}, body)
 	if resp.StatusCode != 200 || got != `{"id":"msg_1"}` {
 		t.Fatalf("status %d body %s", resp.StatusCode, got)
 	}
@@ -192,9 +192,9 @@ func TestACallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	if _, ok := lines[0]["duration_ms"]; !ok {
 		t.Error("audit has no duration_ms")
 	}
-	for _, secret := range []string{"sk-litellm-ana", liveToken, "secret prompt"} {
-		if strings.Contains(audit.String(), secret) {
-			t.Errorf("the audit line carries %q", secret)
+	for _, sealed := range []string{"sk-litellm-ana", liveTicket, "secret prompt"} {
+		if strings.Contains(audit.String(), sealed) {
+			t.Errorf("the audit line carries %q", sealed)
 		}
 	}
 }
@@ -204,7 +204,7 @@ func TestACallGoesUpstreamWithTheMembersKey(t *testing.T) {
 func TestTheTokenAsBearerIsReplaced(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, _ := gateway(t, up)
-	resp, _ := post(t, gw.URL+"/llm/v1/chat/completions", map[string]string{"Authorization": "Bearer " + liveToken}, `{"model":"gpt-test"}`)
+	resp, _ := post(t, gw.URL+"/llm/v1/chat/completions", map[string]string{"Authorization": "Bearer " + liveTicket}, `{"model":"gpt-test"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -218,20 +218,20 @@ func TestDenials(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, audit := gateway(t, up)
 	for name, tc := range map[string]struct {
-		token  string
+		ticket string
 		status int
 		reason string
 	}{
 		"no token":           {"", 401, policy.ReasonUnknownTask},
 		"random token":       {"mat_0123456789", 401, policy.ReasonUnknownTask},
-		"ended task":         {endedToken, 403, policy.ReasonTaskEnded},
+		"ended task":         {endedTicket, 403, policy.ReasonTaskEnded},
 		"no member":          {orphan, 403, policy.ReasonNoMember},
 		"member with no key": {keyless, 403, "the gateway holds no LLM key for bo@example.com"},
 		"Multica unreadable": {"mat_broken", 503, "Multica's database cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			audit.Reset()
-			resp, body := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": tc.token}, `{"model":"m"}`)
+			resp, body := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": tc.ticket}, `{"model":"m"}`)
 			var e struct {
 				Error struct{ Type, Message string }
 			}
@@ -264,7 +264,7 @@ func TestServerSentEventsStreamUnbuffered(t *testing.T) {
 	defer once.Do(func() { close(release) })
 	gw, audit := gateway(t, up)
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/llm/v1/messages", strings.NewReader(`{"stream":true}`))
-	req.Header.Set("x-api-key", liveToken)
+	req.Header.Set("x-api-key", liveTicket)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +294,7 @@ func TestAnUnreachableUpstreamIsABadGateway(t *testing.T) {
 	up := newUpstream(t, nil)
 	gw, audit := gateway(t, up)
 	up.Close()
-	resp, _ := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": liveToken}, `{}`)
+	resp, _ := post(t, gw.URL+"/llm/v1/messages", map[string]string{"x-api-key": liveTicket}, `{}`)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status %d", resp.StatusCode)
 	}

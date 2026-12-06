@@ -250,7 +250,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		if runtime == "" {
 			runtime = "multica"
 		}
-		s.config.Remote = &sandbox.RemoteConfig{URL: strings.TrimRight(url, "/"), APIKey: key, Runtime: runtime,
+		s.config.Remote = &sandbox.RemoteConfig{URL: strings.TrimRight(url, "/"), ServiceTicket: key, Runtime: runtime,
 			Instance: getenv("SANDBOX_SERVICE_INSTANCE"), MaxPods: whole("SANDBOX_MAX_PODS"), WarmPods: warm,
 			StartTimeout: duration("SANDBOX_POD_START_TIMEOUT")}
 	} else if getenv("SANDBOX_POD_TEMPLATE") == "" {

@@ -49,10 +49,10 @@ var echoTool = map[string]any{
 }
 
 // handler serves the MCP endpoint for clients that present secret.
-func handler(secret string) http.Handler {
+func handler(sealed string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !bearer || subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+		if !bearer || subtle.ConstantTimeCompare([]byte(got), []byte(sealed)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

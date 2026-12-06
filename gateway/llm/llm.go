@@ -29,7 +29,7 @@ const Prefix = "/llm"
 
 // Tasks tells the facts of the task a token names.
 type Tasks interface {
-	TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error)
+	TaskFacts(ctx context.Context, ticket string) (policy.TaskFacts, error)
 }
 
 // Keys gives a member's LLM key, "" when the gateway holds none.

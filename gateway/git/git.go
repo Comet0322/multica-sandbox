@@ -28,7 +28,7 @@ import (
 
 // Tasks tells the facts of the task a token names.
 type Tasks interface {
-	TaskFacts(ctx context.Context, token string) (policy.TaskFacts, error)
+	TaskFacts(ctx context.Context, ticket string) (policy.TaskFacts, error)
 }
 
 // Targets tells what the policy needs of a repository for a member's
@@ -43,8 +43,8 @@ type Config struct {
 	Targets Targets
 	// Forge is the forge's base URL; Token is the gateway's token for it,
 	// sent as the HTTP password.
-	Forge *url.URL
-	Token string
+	Forge  *url.URL
+	Ticket string
 	// RepoHost is the host name Multica's repository URLs give the forge:
 	// a request for <path> is a request for the repository RepoHost/<path>.
 	RepoHost string
@@ -117,13 +117,13 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := policy.Request{Kind: kinds[e.service], Repo: policy.RepoOf(p.cfg.RepoHost, e.path)}
 	c.repo, c.op = req.Repo.Path, e.String()
 
-	_, token, _ := r.BasicAuth()
-	if token == "" {
+	_, ticket, _ := r.BasicAuth()
+	if ticket == "" {
 		c.reason = "no task token"
 		challenge(rec, c.reason)
 		return
 	}
-	facts, err := p.cfg.Tasks.TaskFacts(r.Context(), token)
+	facts, err := p.cfg.Tasks.TaskFacts(r.Context(), ticket)
 	if err != nil {
 		p.cfg.Log.Error("read the task of a token", "error", err)
 		c.reason = "Multica's database cannot be read"
@@ -217,7 +217,7 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, e endpoint, c *c
 			pr.Out.Host = target.Host
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
-			pr.Out.SetBasicAuth("sandbox-gateway", p.cfg.Token)
+			pr.Out.SetBasicAuth("sandbox-gateway", p.cfg.Ticket)
 		},
 		Transport:     p.cfg.Transport,
 		FlushInterval: -1,

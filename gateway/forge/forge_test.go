@@ -12,7 +12,7 @@ import (
 	"sandbox-gateway/policy"
 )
 
-const token = "glpat-the-gateways-own"
+const ticket = "glpat-the-gateways-own"
 
 // gitlab answers the user search and the project members API as GitLab 19.5
 // does for a token without admin rights: a search matches a public email
@@ -31,7 +31,7 @@ func gitlab(t *testing.T) *url.URL {
 		"group/app-a 3": `{"id":3,"access_level":30,"state":"blocked"}`,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("PRIVATE-TOKEN") != token {
+		if r.Header.Get("PRIVATE-TOKEN") != ticket {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -77,8 +77,8 @@ func gitlab(t *testing.T) *url.URL {
 
 func TestTarget(t *testing.T) {
 	base := gitlab(t)
-	byEmail := forge.New(forge.Config{Base: base, Token: token, CIConfigProjects: []string{"Group/CI-Config"}})
-	byName := forge.New(forge.Config{Base: base, Token: token, Users: forge.UserMatch{Domain: "example.com"}})
+	byEmail := forge.New(forge.Config{Base: base, Ticket: ticket, CIConfigProjects: []string{"Group/CI-Config"}})
+	byName := forge.New(forge.Config{Base: base, Ticket: ticket, Users: forge.UserMatch{Domain: "example.com"}})
 	const emailRule, nameRule = "the GitLab user's public email", "GitLab username = the local part of an @example.com email"
 	for name, tc := range map[string]struct {
 		g           *forge.GitLab

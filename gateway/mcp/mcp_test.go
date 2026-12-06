@@ -20,11 +20,11 @@ import (
 
 type tasks map[string]policy.TaskFacts
 
-func (t tasks) TaskFacts(_ context.Context, token string) (policy.TaskFacts, error) {
-	return t[token], nil
+func (t tasks) TaskFacts(_ context.Context, ticket string) (policy.TaskFacts, error) {
+	return t[ticket], nil
 }
 
-const forgeToken = "glpat-the-gateways-own"
+const forgeTicket = "glpat-the-gateways-own"
 
 // gitlab fakes the few endpoints of GitLab's API the tools call, for the
 // project group/app-a, and records the merge requests opened.
@@ -34,7 +34,7 @@ type gitlab struct {
 }
 
 func (g *gitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("PRIVATE-TOKEN") != forgeToken {
+	if r.Header.Get("PRIVATE-TOKEN") != forgeTicket {
 		w.WriteHeader(http.StatusUnauthorized)
 		io.WriteString(w, `{"message":"401 Unauthorized"}`)
 		return
@@ -116,7 +116,7 @@ func newFixture(t *testing.T) fixture {
 	srv := httptest.NewServer(mcp.New(mcp.Config{
 		Tasks:      tasks{"mat_live": live, "mat_ended": ended, "mat_chat": chat, "mat_reporter": reporter, "mat_stranger": stranger},
 		MulticaURL: "http://multica.example/",
-		Forge:      forge.New(forge.Config{Base: base, Token: forgeToken, CIConfigProjects: []string{"group/ci-config"}}),
+		Forge:      forge.New(forge.Config{Base: base, Ticket: forgeTicket, CIConfigProjects: []string{"group/ci-config"}}),
 		RepoHost:   "gitlab.example",
 		Audit:      slog.New(slog.NewJSONHandler(audit, nil)),
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -126,10 +126,10 @@ func newFixture(t *testing.T) fixture {
 }
 
 // post sends one raw message with token as the bearer.
-func (f fixture) post(t *testing.T, token, body string) (int, map[string]any) {
+func (f fixture) post(t *testing.T, ticket, body string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, f.url, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+ticket)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := http.DefaultClient.Do(req)
@@ -148,10 +148,10 @@ func (f fixture) post(t *testing.T, token, body string) (int, map[string]any) {
 }
 
 // callTool calls a tool and returns its text and isError.
-func (f fixture) callTool(t *testing.T, token, name string, args any) (string, bool) {
+func (f fixture) callTool(t *testing.T, ticket, name string, args any) (string, bool) {
 	t.Helper()
 	a, _ := json.Marshal(args)
-	status, m := f.post(t, token, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"`+name+`","arguments":`+string(a)+`}}`)
+	status, m := f.post(t, ticket, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"`+name+`","arguments":`+string(a)+`}}`)
 	if status != http.StatusOK || m["result"] == nil {
 		t.Fatalf("tools/call %s = %d %v", name, status, m)
 	}
@@ -202,9 +202,9 @@ func TestProtocol(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		token, body string
-		status      int
-		code        float64
+		ticket, body string
+		status       int
+		code         float64
 	}{
 		"unknown token":   {"mat_nope", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 401, -32600},
 		"no token":        {"", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 401, -32600},
@@ -215,7 +215,7 @@ func TestProtocol(t *testing.T) {
 		"malformed calls": {"mat_live", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`, 200, -32602},
 	} {
 		t.Run(name, func(t *testing.T) {
-			status, m := f.post(t, tc.token, tc.body)
+			status, m := f.post(t, tc.ticket, tc.body)
 			e, _ := m["error"].(map[string]any)
 			if status != tc.status || e == nil || e["code"] != tc.code {
 				t.Errorf("= %d %v, want %d with code %v", status, m, tc.status, tc.code)
@@ -231,10 +231,10 @@ func TestProtocol(t *testing.T) {
 func TestTools(t *testing.T) {
 	f := newFixture(t)
 	for name, tc := range map[string]struct {
-		token, tool string
-		args        map[string]any
-		isError     bool
-		want        string
+		ticket, tool string
+		args         map[string]any
+		isError      bool
+		want         string
 	}{
 		"MR from main":              {"mat_live", "create_merge_request", map[string]any{"repo": "group/app-a", "source_branch": "main", "title": "x"}, true, `sandbox gateway: a merge request's source branch must be under agent/, not "main"`},
 		"MR on a repo outside":      {"mat_live", "create_merge_request", map[string]any{"repo": "group/app-b", "source_branch": "agent/x", "title": "x"}, true, "sandbox gateway: gitlab.example/group/app-b is not a repository of the task's project"},
@@ -252,7 +252,7 @@ func TestTools(t *testing.T) {
 		"a branch with no pipeline": {"mat_live", "get_pipeline_status", map[string]any{"repo": "group/app-a", "branch": "agent/none"}, false, `"pipeline": null`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			text, isError := f.callTool(t, tc.token, tc.tool, tc.args)
+			text, isError := f.callTool(t, tc.ticket, tc.tool, tc.args)
 			if isError != tc.isError || !strings.Contains(text, tc.want) {
 				t.Errorf("%s = %v %q, want %v with %q", tc.tool, isError, text, tc.isError, tc.want)
 			}
@@ -302,7 +302,7 @@ func TestTools(t *testing.T) {
 	if len(results) != 6 || strings.Join(results[4:], " ") != "ok error" || strings.Count(strings.Join(results[:4], " "), "denied") != 3 {
 		t.Errorf("audit of create_merge_request by t1 = %v", results)
 	}
-	if strings.Contains(f.audit.String(), "mat_") || strings.Contains(f.audit.String(), forgeToken) {
+	if strings.Contains(f.audit.String(), "mat_") || strings.Contains(f.audit.String(), forgeTicket) {
 		t.Error("the audit carries a token")
 	}
 }

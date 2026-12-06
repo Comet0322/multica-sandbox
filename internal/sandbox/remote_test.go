@@ -79,7 +79,7 @@ func (l *lostRecorder) Lost(id PodID, _ string) {
 }
 
 func newRemote(t *testing.T, url string, notify Notifier) *RemoteService {
-	r, err := NewRemote(RemoteConfig{URL: url, APIKey: "key", Runtime: "multica", TicketKey: []byte("0123456789abcdef0123"),
+	r, err := NewRemote(RemoteConfig{URL: url, ServiceTicket: "key", Runtime: "multica", TicketKey: []byte("0123456789abcdef0123"),
 		WarmPods: 1, MaxPods: 3, StartTimeout: time.Minute, Notify: notify})
 	if err != nil {
 		t.Fatal(err)

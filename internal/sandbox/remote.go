@@ -30,7 +30,7 @@ type RemoteConfig struct {
 	// URL is the sandbox service's lifecycle API, http://host:port.
 	URL string
 	// APIKey is the manager's client key there.
-	APIKey string
+	ServiceTicket string
 	// Runtime is the sandbox service's runtime for the manager's pods: the
 	// stock daemon, started when the sandbox binds the pod (start: on_bind),
 	// with the pod token and one task slot (MaxTasksEnv) from the create's env.
@@ -92,7 +92,7 @@ type remotePod struct {
 // NewRemote returns a remote sandbox service with no pods. Run starts it.
 func NewRemote(cfg RemoteConfig) (*RemoteService, error) {
 	switch {
-	case cfg.URL == "" || cfg.APIKey == "" || cfg.Runtime == "":
+	case cfg.URL == "" || cfg.ServiceTicket == "" || cfg.Runtime == "":
 		return nil, errors.New("the sandbox service needs its URL, the manager's API key and a runtime")
 	case len(cfg.TicketKey) < 16:
 		return nil, errors.New("the sandbox service needs a key to derive pod tokens")
@@ -156,7 +156,7 @@ func (r *RemoteService) call(ctx context.Context, method, path string, body any,
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("OPEN-SANDBOX-API-KEY", r.cfg.APIKey)
+	req.Header.Set("OPEN-SANDBOX-API-KEY", r.cfg.ServiceTicket)
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range hdr {
 		req.Header.Set(k, v)

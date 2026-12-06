@@ -90,21 +90,21 @@ func upstream(env func(string) string, name string) (*url.URL, error) {
 }
 
 // forgeSettings reads the GitLab settings; a nil URL means none is set.
-func forgeSettings(env func(string) string) (base *url.URL, token, repoHost string, err error) {
+func forgeSettings(env func(string) string) (base *url.URL, ticket, repoHost string, err error) {
 	if env("GATEWAY_GITLAB_URL") == "" {
 		return nil, "", "", nil
 	}
 	if base, err = upstream(env, "GATEWAY_GITLAB_URL"); err != nil {
 		return nil, "", "", err
 	}
-	if token, err = secretFile(env, "GATEWAY_GITLAB_TOKEN_FILE"); err != nil {
+	if ticket, err = secretFile(env, "GATEWAY_GITLAB_TOKEN_FILE"); err != nil {
 		return nil, "", "", err
 	}
 	repoHost = env("GATEWAY_GITLAB_REPO_HOST")
 	if repoHost == "" {
 		repoHost = base.Hostname()
 	}
-	return base, token, repoHost, nil
+	return base, ticket, repoHost, nil
 }
 
 func serve(ctx context.Context, env func(string) string, stdout, stderr io.Writer) error {
@@ -118,7 +118,7 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	forgeURL, forgeToken, repoHost, err := forgeSettings(env)
+	forgeURL, forgeTicket, repoHost, err := forgeSettings(env)
 	if err != nil {
 		return err
 	}
@@ -157,9 +157,9 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		Log:      log,
 	}))
 	if forgeURL != nil {
-		gitlab := forge.New(forge.Config{Base: forgeURL, Token: forgeToken, Users: users, CIConfigProjects: ciConfig})
+		gitlab := forge.New(forge.Config{Base: forgeURL, Ticket: forgeTicket, Users: users, CIConfigProjects: ciConfig})
 		mux.Handle("/git/", git.New(git.Config{
-			Tasks: tasks, Targets: gitlab, Forge: forgeURL, Token: forgeToken, RepoHost: repoHost, Audit: audit, Log: log,
+			Tasks: tasks, Targets: gitlab, Forge: forgeURL, Ticket: forgeTicket, RepoHost: repoHost, Audit: audit, Log: log,
 		}))
 		mux.Handle("/mcp", mcp.New(mcp.Config{
 			Tasks: tasks, Forge: gitlab, RepoHost: repoHost, MulticaURL: multicaApp, Audit: audit, Log: log,

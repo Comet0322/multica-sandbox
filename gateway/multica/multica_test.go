@@ -46,8 +46,8 @@ const (
 	gone    = "00000000-0000-0000-0000-0000000000a9"
 )
 
-func hash(token string) string {
-	sum := sha256.Sum256([]byte(token))
+func hash(ticket string) string {
+	sum := sha256.Sum256([]byte(ticket))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -60,7 +60,7 @@ func TestTaskFacts(t *testing.T) {
 		id, status, issue, originator string
 		expiresIn                     string
 	}
-	add := func(token string, tk task) {
+	add := func(ticket string, tk task) {
 		t.Helper()
 		_, err := conn.Exec(t.Context(), `INSERT INTO agent_task_queue VALUES ($1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid)`,
 			tk.id, tk.status, tk.issue, tk.originator)
@@ -68,51 +68,51 @@ func TestTaskFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = conn.Exec(t.Context(), `INSERT INTO task_token VALUES ($1, $2, $3, now() + $4::interval)`,
-			hash(token), tk.id, ws, tk.expiresIn)
+			hash(ticket), tk.id, ws, tk.expiresIn)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	member := &policy.Member{Email: "ana@example.com", Name: "Ana Lima"}
 	cases := map[string]struct {
-		token string
-		task  *task
-		want  policy.TaskFacts
+		ticket string
+		task   *task
+		want   policy.TaskFacts
 	}{
-		"not a task token":              {token: "sk-ant-123", want: policy.TaskFacts{}},
-		"a token Multica does not hold": {token: "mat_00", want: policy.TaskFacts{}},
+		"not a task token":              {ticket: "sk-ant-123", want: policy.TaskFacts{}},
+		"a token Multica does not hold": {ticket: "mat_00", want: policy.TaskFacts{}},
 		"running task on an issue in a project": {
-			token: "mat_01", task: &task{"00000000-0000-0000-0000-000000000001", "running", issue, ana, "1 hour"},
+			ticket: "mat_01", task: &task{"00000000-0000-0000-0000-000000000001", "running", issue, ana, "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000001", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"dispatched chat task, no issue": {
-			token: "mat_02", task: &task{"00000000-0000-0000-0000-000000000002", "dispatched", "", ana, "1 hour"},
+			ticket: "mat_02", task: &task{"00000000-0000-0000-0000-000000000002", "dispatched", "", ana, "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000002", WorkspaceID: ws, Member: member},
 		},
 		"issue without a project": {
-			token: "mat_03", task: &task{"00000000-0000-0000-0000-000000000003", "running", noProj, ana, "1 hour"},
+			ticket: "mat_03", task: &task{"00000000-0000-0000-0000-000000000003", "running", noProj, ana, "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000003", WorkspaceID: ws, IssueID: noProj, IssueKey: "ENG-13", WorkspaceSlug: "acme", Member: member},
 		},
 		"completed task whose token was not revoked": {
-			token: "mat_04", task: &task{"00000000-0000-0000-0000-000000000004", "completed", issue, ana, "1 hour"},
+			ticket: "mat_04", task: &task{"00000000-0000-0000-0000-000000000004", "completed", issue, ana, "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000004", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"running task, token expired": {
-			token: "mat_05", task: &task{"00000000-0000-0000-0000-000000000005", "running", issue, ana, "-1 second"},
+			ticket: "mat_05", task: &task{"00000000-0000-0000-0000-000000000005", "running", issue, ana, "-1 second"},
 			want: policy.TaskFacts{State: policy.TaskEnded, TaskID: "00000000-0000-0000-0000-000000000005", WorkspaceID: ws, IssueID: issue, IssueKey: "ENG-12", WorkspaceSlug: "acme", ProjectID: project, Repos: repos, Member: member},
 		},
 		"no originator": {
-			token: "mat_06", task: &task{"00000000-0000-0000-0000-000000000006", "running", "", "", "1 hour"},
+			ticket: "mat_06", task: &task{"00000000-0000-0000-0000-000000000006", "running", "", "", "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000006", WorkspaceID: ws},
 		},
 		"originator no longer a user": {
-			token: "mat_07", task: &task{"00000000-0000-0000-0000-000000000007", "running", "", gone, "1 hour"},
+			ticket: "mat_07", task: &task{"00000000-0000-0000-0000-000000000007", "running", "", gone, "1 hour"},
 			want: policy.TaskFacts{State: policy.TaskLive, TaskID: "00000000-0000-0000-0000-000000000007", WorkspaceID: ws},
 		},
 	}
 	for _, tc := range cases {
 		if tc.task != nil {
-			add(tc.token, *tc.task)
+			add(tc.ticket, *tc.task)
 		}
 	}
 	db, err := multica.Open(t.Context(), url)
@@ -122,7 +122,7 @@ func TestTaskFacts(t *testing.T) {
 	defer db.Close()
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := db.TaskFacts(t.Context(), tc.token)
+			got, err := db.TaskFacts(t.Context(), tc.ticket)
 			if err != nil {
 				t.Fatal(err)
 			}
