@@ -249,7 +249,7 @@ keep_logs
 nl=$(leader)
 # The handover, from the leaders' own logs: the old leader's release to the
 # new leader serving.
-at() { jq -r --arg m "$2" 'fromjson? // empty | select(.msg == $m) | .time' "$state/manager-$1.log" 2>/dev/null | tail -n1; }
+at() { jq -Rr --arg m "$2" 'fromjson? // empty | select(.msg == $m) | .time' "$state/manager-$1.log" 2>/dev/null | tail -n1; }
 released=$(at "$l" "leadership released")
 serving=$(at "$nl" "leading: serving")
 handover="unknown"
