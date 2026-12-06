@@ -20,8 +20,11 @@
 // The lifecycle API is the subset of the sandbox service's that the manager
 // and deploy/k8s/e2e/lib.sh call, with the client key in OPEN-SANDBOX-API-KEY:
 // POST /v1/sandboxes, GET /v1/sandboxes (metadata filter, pages),
-// GET /v1/sandboxes/{id}, DELETE /v1/sandboxes/{id}. GET /stats (no key)
-// counts the sandboxes. Every pod and task event goes to -events as one JSON
+// GET /v1/sandboxes/{id}, DELETE /v1/sandboxes/{id}, POST .../pause (the
+// pod goes after -pause; Paused), POST .../resume (a new pod, the next
+// generation, after -resume; Running), POST .../renew-expiration and
+// PATCH .../metadata. A paused sandbox runs no pod and is not live. GET
+// /stats (no key) counts the sandboxes. Every pod and task event goes to -events as one JSON
 // line: create, ready, delete, claim, start, end, and the reports' answers.
 //
 // SIMPODS_DURATION is one of fixed:S, uniform:MIN:MAX, exp:MEAN or
@@ -60,6 +63,8 @@ func main() {
 		manager  = flag.String("manager", "http://127.0.0.1:8796", "the manager's pod listener, as the pods reach it")
 		start    = flag.Duration("start", 5*time.Second, "how long a simulated pod takes to start")
 		poll     = flag.Duration("poll", 5*time.Second, "how often an idle pod claims without being woken")
+		pauseT   = flag.Duration("pause", time.Second, "how long a pause takes until the pod is gone")
+		resumeT  = flag.Duration("resume", 5*time.Second, "how long a resume takes until the new pod starts (a cold start and the restore; about 5s in kind)")
 		events   = flag.String("events", "", "file the JSON lines of events are appended to (default stdout)")
 		seed     = flag.Uint64("seed", 1, "seed of the task durations and failures")
 		maxRetry = flag.Duration("report-retry", time.Hour, "how long a task report is sent again")
@@ -80,7 +85,7 @@ func main() {
 	}
 	s := newService(config{
 		Key: strings.TrimSpace(string(key)), Manager: strings.TrimRight(*manager, "/"), Start: *start,
-		Poll: *poll, Seed: *seed, ReportRetry: *maxRetry, Events: out,
+		PauseTime: *pauseT, ResumeTime: *resumeT, Poll: *poll, Seed: *seed, ReportRetry: *maxRetry, Events: out,
 	})
 	srv := &http.Server{Addr: *listen, Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -101,13 +106,15 @@ func main() {
 }
 
 type config struct {
-	Key         string
-	Manager     string
-	Start       time.Duration
-	Poll        time.Duration
-	Seed        uint64
-	ReportRetry time.Duration
-	Events      io.Writer
+	Key     string
+	Manager string
+	Start   time.Duration
+	// PauseTime and ResumeTime are how long a pause and a resume take.
+	PauseTime, ResumeTime time.Duration
+	Poll                  time.Duration
+	Seed                  uint64
+	ReportRetry           time.Duration
+	Events                io.Writer
 	// HTTP is the pods' client; nil means one with a minute's timeout, past
 	// the 30 seconds a follower holds a request while no replica leads.
 	HTTP *http.Client
@@ -115,10 +122,11 @@ type config struct {
 
 // sandbox is one simulated pod and the sandbox the manager sees.
 type sandbox struct {
-	ID        string            `json:"id"`
-	Status    sandboxStatus     `json:"status"`
-	Metadata  map[string]string `json:"metadata"`
-	CreatedAt time.Time         `json:"createdAt"`
+	ID         string            `json:"id"`
+	Status     sandboxStatus     `json:"status"`
+	Metadata   map[string]string `json:"metadata"`
+	Extensions map[string]string `json:"extensions"`
+	CreatedAt  time.Time         `json:"createdAt"`
 
 	ticket string
 	cancel context.CancelFunc
@@ -223,6 +231,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 	case strings.HasPrefix(rest, "/") && r.Method == http.MethodDelete:
 		s.delete(w, rest[1:])
+	case strings.HasPrefix(rest, "/") && strings.Count(rest, "/") == 2:
+		id, action, _ := strings.Cut(rest[1:], "/")
+		s.act(w, r, id, action)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -248,7 +259,7 @@ func (s *service) create(w http.ResponseWriter, r *http.Request) {
 	s.seq++
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &sandbox{ID: fmt.Sprintf("sim-%04d", s.seq), Status: sandboxStatus{State: "Pending"}, Metadata: req.Metadata,
-		CreatedAt: time.Now().UTC(), ticket: req.Env["SANDBOX_POD_TOKEN"], cancel: cancel}
+		Extensions: map[string]string{"generation": "1"}, CreatedAt: time.Now().UTC(), ticket: req.Env["SANDBOX_POD_TOKEN"], cancel: cancel}
 	s.boxes[b.ID] = b
 	if idem != "" {
 		s.byKey[idem] = b.ID
@@ -260,8 +271,82 @@ func (s *service) create(w http.ResponseWriter, r *http.Request) {
 	view := *b
 	s.mu.Unlock()
 	s.event("create", "pod", b.ID, "live", live)
-	go s.runPod(ctx, b)
+	go s.runPod(ctx, b, s.cfg.Start)
 	writeJSON(w, http.StatusOK, view)
+}
+
+// act serves a sandbox's pause, resume, renew-expiration and metadata
+// patch.
+func (s *service) act(w http.ResponseWriter, r *http.Request, id, action string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[id]
+	if b == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"message": "no such sandbox"})
+		return
+	}
+	switch {
+	case action == "renew-expiration" && r.Method == http.MethodPost:
+		writeJSON(w, http.StatusOK, map[string]string{"expiresAt": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)})
+	case action == "metadata" && r.Method == http.MethodPatch:
+		var patch map[string]*string
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&patch)
+		for k, v := range patch {
+			if v == nil {
+				delete(b.Metadata, k)
+			} else {
+				b.Metadata[k] = *v
+			}
+		}
+		writeJSON(w, http.StatusOK, *b)
+	case action == "pause" && r.Method == http.MethodPost:
+		switch b.Status.State {
+		case "Pausing", "Paused":
+		case "Running":
+			b.Status = sandboxStatus{State: "Pausing"}
+			go s.finishPause(b)
+		default:
+			writeJSON(w, http.StatusConflict, map[string]string{"message": "a " + b.Status.State + " sandbox cannot pause"})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	case action == "resume" && r.Method == http.MethodPost:
+		switch b.Status.State {
+		case "Resuming", "Running":
+		case "Paused":
+			gen, _ := strconv.Atoi(b.Extensions["generation"])
+			b.Extensions["generation"] = strconv.Itoa(gen + 1)
+			b.Status = sandboxStatus{State: "Resuming"}
+			ctx, cancel := context.WithCancel(context.Background())
+			b.cancel = cancel
+			s.st.Live++
+			s.st.MaxLive = max(s.st.MaxLive, s.st.Live)
+			go s.event("resume", "pod", b.ID, "generation", gen+1)
+			go s.runPod(ctx, b, s.cfg.ResumeTime)
+		default:
+			writeJSON(w, http.StatusConflict, map[string]string{"message": "a " + b.Status.State + " sandbox cannot resume"})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// finishPause lets the pausing sandbox's pod go after the pause time.
+func (s *service) finishPause(b *sandbox) {
+	time.Sleep(s.cfg.PauseTime)
+	s.mu.Lock()
+	if s.boxes[b.ID] != b || b.Status.State != "Pausing" {
+		s.mu.Unlock()
+		return
+	}
+	b.cancel()
+	b.Status = sandboxStatus{State: "Paused"}
+	s.st.Live--
+	live := s.st.Live
+	s.mu.Unlock()
+	s.event("pause", "pod", b.ID, "live", live)
 }
 
 func (s *service) list(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +386,9 @@ func (s *service) delete(w http.ResponseWriter, id string) {
 	if b != nil {
 		delete(s.boxes, id)
 		s.st.Deleted++
-		s.st.Live--
+		if b.Status.State != "Paused" {
+			s.st.Live--
+		}
 	}
 	live := s.st.Live
 	s.mu.Unlock()
@@ -381,11 +468,11 @@ type pod struct {
 	wake     chan struct{}
 }
 
-func (s *service) runPod(ctx context.Context, b *sandbox) {
+func (s *service) runPod(ctx context.Context, b *sandbox, start time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
-	case <-time.After(s.cfg.Start):
+	case <-time.After(start):
 	}
 	s.setState(b.ID, "Running")
 	p := &pod{s: s, id: b.ID, ticket: b.ticket, runtimes: map[string]string{},
