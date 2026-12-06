@@ -29,6 +29,10 @@ func (c *Core) TaskEnded(podID, taskID, reason string) {
 	c.mu.Unlock()
 	if owned {
 		c.settle(context.Background())
+		select {
+		case c.freed <- struct{}{}:
+		default: // a claim round is due already
+		}
 	}
 }
 

@@ -162,11 +162,11 @@ func (c *Core) dropClaimedLocked(taskID, reason string) {
 	c.saveTaskLocked(t)
 }
 
-// DispatchOnce is the dispatch tick, the only place tasks are claimed. It
-// reads the pending lists, forgets held pods the pool no longer lends, wakes
-// pods that hold a placed task, and claims at most one task against a
-// held pod to claim against, acquiring one when the policy asks; the pod the
-// task is placed on is woken to pick it up.
+// DispatchOnce is the dispatch tick, where tasks are claimed, as they are in
+// Run's claim round after a task ended. It reads the pending lists, forgets
+// held pods the pool no longer lends, wakes pods that hold a placed task, and
+// claims at most one task against a held pod to claim against, acquiring one
+// when the policy asks; the pod the task is placed on is woken to pick it up.
 func (c *Core) DispatchOnce(ctx context.Context) {
 	defer c.timeTick.since(time.Now())
 	c.readPending(ctx)
@@ -330,7 +330,7 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 // pod was handed and has not reported started is handed again, so a
 // response the pod never got, or a restart, costs nothing.
 //
-// It never claims upstream: only the dispatch tick does, against a pod the
+// It never claims upstream: only the claim rounds do, against a pod the
 // core holds, so a polling pod with nothing placed on it causes no upstream
 // call and tasks stay queued upstream until a pod can take them.
 //

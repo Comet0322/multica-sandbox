@@ -111,6 +111,9 @@ type Core struct {
 	storeProblem        string
 	// deposed is closed once a write found the record taken over.
 	deposed chan struct{}
+	// freed wakes Run for a claim round when a task ended: its pod may take
+	// the next task now rather than at the next tick.
+	freed chan struct{}
 }
 
 // New builds the core. Connect gives it its sides before it serves anything.
@@ -143,7 +146,7 @@ func New(cfg Config) (*Core, error) {
 	c := &Core{cfg: cfg, log: cfg.Log, clock: cfg.Clock, store: cfg.Store, held: map[string]*pod{},
 		leases: map[string]*lease{}, claimed: map[string]*TaskRow{}, tenants: map[string]*tenant{},
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
-		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{})}
+		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
 	pol, err := policy.New(policy.Config{
 		Now:           c.now,
 		RemovedReason: cfg.RemovedReason,
@@ -183,8 +186,9 @@ func (c *Core) Touch() {
 	c.settle(context.Background())
 }
 
-// Run runs the dispatch tick until ctx ends; with ReconcileInterval set it
-// also runs the lease reconciliation.
+// Run runs the dispatch tick until ctx ends, and a claim round whenever a
+// task ended in between, against the pending lists the last tick read; with
+// ReconcileInterval set it also runs the lease reconciliation.
 func (c *Core) Run(ctx context.Context) {
 	if c.cfg.ReconcileInterval > 0 {
 		go c.reconcileLoop(ctx)
@@ -197,6 +201,8 @@ func (c *Core) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			c.DispatchOnce(ctx)
+		case <-c.freed:
+			c.claimRound(ctx)
 		}
 	}
 }

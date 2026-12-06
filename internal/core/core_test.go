@@ -357,3 +357,31 @@ func TestAuditLogRecordsTheLeaseIdentity(t *testing.T) {
 		t.Fatalf("audit log %s", s)
 	}
 }
+
+// A task's end has the next task claimed at once, not at the next tick: a
+// pod free for a tick is a pod its workspace does not occupy (S3 measured
+// the gap at 0.95 s, its median).
+func TestATaskEndClaimsTheNextTaskWithoutWaitingForTheTick(t *testing.T) {
+	r := newRig(t, core.Config{DispatchInterval: time.Hour}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.source.add("A", "t1", "alice", 0)
+	r.dispatch()
+	if got := r.next("p1"); got != "t1" {
+		t.Fatalf("p1 picked up %q, want t1", got)
+	}
+	r.core.TaskRunning("p1", "t1")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.core.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	r.source.add("A", "t2", "alice", 0)
+	r.core.TaskEnded("p1", "t1", "pod reported complete")
+	eventually(t, "t2 claimed onto p1 before the next tick", func() bool {
+		for _, c := range r.core.View().Claimed {
+			if c.ID == "t2" && c.PodID == "p1" {
+				return true
+			}
+		}
+		return false
+	})
+}

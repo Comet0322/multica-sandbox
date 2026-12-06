@@ -748,7 +748,9 @@ dispatches itself: the daemon opens its usual wake websocket on the manager,
 and every `SANDBOX_POOL_WAKE_INTERVAL` the manager reads the queue, makes sure
 a ready pod exists, claims one task upstream, places it where the policy says,
 and sends the target pod the hint that makes it claim at once. Claims are made
-only on the tick; a pod's poll receives only a task already placed on it.
+on the tick, and as soon as a task ends, against the queue the last tick read,
+so its pod need not wait for the next tick; a pod's poll receives only a task
+already placed on it.
 
 The manager shares the pods between workspaces (departments), counted in whole
 pods: a workspace **occupies** its running pods and the pods its claims in
