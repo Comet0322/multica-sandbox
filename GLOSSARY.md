@@ -124,7 +124,7 @@ The number of pods kept for one workspace: while it occupies fewer, no other wor
 _Avoid_: Reservation (a ready pod exists before each claim instead), minimum, floor
 
 **Weight**:
-A workspace's share of the pods beyond the guarantees: the next claim goes to the workspace with the least occupancy beyond its guarantee per unit of weight.
+A workspace's share of the pods beyond the guarantees: the next claim goes to the workspace that would have the least occupancy beyond its guarantee per unit of weight once it took the pod.
 _Avoid_: Priority (that orders tasks within one workspace)
 
 **Quota**:

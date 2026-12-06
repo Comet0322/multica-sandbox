@@ -17,8 +17,10 @@ import (
 //     tenant has nothing to run. The guarantees are scaled down in
 //     proportion when they add up to more than the budget.
 //   - The weight shares out the pods beyond the guarantees: the next claim
-//     goes to the tenant with the least occupancy beyond its guarantee per
-//     unit of weight. Priority and age order tasks within one tenant only.
+//     goes to the tenant that would stand lowest beyond its guarantee per
+//     unit of weight once it took the pod (the D'Hondt rule, weighted
+//     water-filling in whole pods). Priority and age order tasks within one
+//     tenant only.
 //
 // Running tasks are never preempted, and nothing else needs to go: a full
 // budget waits for a running task to end.
@@ -86,9 +88,11 @@ func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
 	return share{excess: p.occupiedPods(tenant) - guarantees[tenant], weight: weightOf(p.tenants[tenant])}
 }
 
-// compareShares orders a before b when a has less excess per unit of weight.
+// compareShares orders a before b when a would have less excess per unit of
+// weight than b after one more pod. Compared before the pod, a tenant of
+// weight 2 ties with one of weight 1 at half its excess.
 func compareShares(a, b share) int {
-	return cmp.Compare(a.excess*b.weight, b.excess*a.weight)
+	return cmp.Compare((a.excess+1)*b.weight, (b.excess+1)*a.weight)
 }
 
 // mayTakePod reports whether a tenant may take one more pod that nobody
@@ -117,8 +121,8 @@ func (p *Policy) mayTakePod(tenant string) bool {
 }
 
 // fairOrder orders the targets with a queued task: the tenant with the least
-// excess per unit of weight first, then the one whose next task has waited
-// longest.
+// excess per unit of weight after the claim first, then the one whose next
+// task has waited longest.
 func (p *Policy) fairOrder(heads map[Target]Pending) []Target {
 	g := p.guarantees()
 	order := make([]Target, 0, len(heads))

@@ -200,10 +200,13 @@ func TestGuaranteesAndFairShare(t *testing.T) {
 			steps: []step{
 				{do: pending("A", policy.KindPool, queued("a1", 0, 0), queued("a2", 0, 0))},
 				{do: pending("B", policy.KindPool, queued("b1", 0, time.Hour), queued("b2", 0, time.Hour))},
-				{do: requestKinds(pool{live: 3}, poolOnly, nil, "A", "B"), want: []string{"claim B/pool id=1 pod=p1"}},
-				{do: claimed(1, poolTask("b1", "B", "")), want: []string{"place b1 pod=p1"}},
-				{do: requestKinds(pool{live: 3}, poolOnly, nil, "A", "B"), want: []string{"claim A/pool id=2 pod=p2"}},
-				{do: claimed(2, poolTask("a1", "A", "")), want: []string{"place a1 pod=p2"}},
+				// After the claim A would stand at 1/2, B at 1/1: A first, though
+				// B's task is older.
+				{do: requestKinds(pool{live: 3}, poolOnly, nil, "A", "B"), want: []string{"claim A/pool id=1 pod=p1"}},
+				{do: claimed(1, poolTask("a1", "A", "")), want: []string{"place a1 pod=p1"}},
+				// 2/2 against 1/1: a tie, and B's task is older.
+				{do: requestKinds(pool{live: 3}, poolOnly, nil, "A", "B"), want: []string{"claim B/pool id=2 pod=p2"}},
+				{do: claimed(2, poolTask("b1", "B", "")), want: []string{"place b1 pod=p2"}},
 				{do: requestKinds(pool{live: 3}, poolOnly, nil, "A", "B"), want: []string{"claim A/pool id=3 pod=p3"}},
 			},
 		},

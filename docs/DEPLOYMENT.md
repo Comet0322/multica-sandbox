@@ -762,8 +762,10 @@ flight were made against, not its held or idle pods.
    keeps the `queued` tasks.
 2. Among the workspaces with a queued task and room under their quota (which
    counts running tasks and claims in flight, not held or idle pods), it picks
-   the one with the fewest pods occupied beyond its `guarantee`, per unit of
-   `weight`; between equals, the one whose next task has waited longest.
+   the one that would occupy the fewest pods beyond its `guarantee`, per unit
+   of `weight`, once it took the pod (the D'Hondt rule: weight 2 at 2 pods
+   beyond its guarantee goes before weight 1 at 1); between equals, the one
+   whose next task has waited longest.
    Priority orders tasks within one workspace only.
 3. A workspace's **guarantee** is kept for it: while it occupies fewer pods
    than its guarantee, other workspaces may not take the rest, even when it
