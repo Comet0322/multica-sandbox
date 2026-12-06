@@ -14,6 +14,7 @@ The pod no longer runs Multica's daemon and CLI. The manager drives Claude Code 
 ## Decisions so far
 
 - Research (issue 01, [research.md](research.md)): a pod-side runner drives the agent over local ACP and reports through the daemon-protocol subset the manager relays; the Multica MCP lives in the gateway; stream-json is the fallback.
+- Shape, not API (operator, 2026-12-06): toward Multica the manager stays a runtime (the only way in without changing Multica; Multica's own Qoder bridge does the same). Inside, the runner's protocol takes the shape of a managed-agents interface (session, events, interrupt, tool calls), which owning the agent's run needs anyway. No external managed-agents API: Multica is the only consumer, and opening one adds an event log to store, its retention and privacy, the leader carrying every stream across failovers, a second translation, an external auth surface and API versioning. Reopen when a second platform wants to use the service; it would then be a second task source beside `internal/multica/tasksource` (ADR 0008).
 
 ## Fog
 
