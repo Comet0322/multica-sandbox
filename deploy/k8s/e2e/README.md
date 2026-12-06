@@ -9,6 +9,7 @@ pods, the daemon, the backend and the Kubernetes API are real.
 | --- | --- | --- |
 | `smoke.sh` | One pool task and one clean task complete on real pods; no pod detail reaches Multica | under a minute |
 | `scenarios.sh` | Every scenario below | about 5 minutes |
+| `failover.sh` | Two replicas, one leading (see [Failover](#failover)) | about 4 minutes |
 | `locked.sh` | A task in a locked sandbox (see [Locked sandbox](#locked-sandbox)); against the sandbox service only | about 3 minutes |
 | `locked-live.sh` | Opt-in, calls Anthropic: opencode and Claude Code in a locked sandbox on the real Haiku (see [A real model](#a-real-model)) | about 5 minutes |
 
@@ -25,8 +26,29 @@ The scenarios, in the order they run:
 | Skills and MCP | A workspace skill and a workspace MCP server (`deploy/fake/mcp-echo`, run on this host behind a bearer secret) are bound to an agent through Multica's API. Its comment carries `skill e2e-skill (marker <run>)`, read from the skill file the daemon wrote in the task directory, and `mcp mcp-echo: echo <run>`, the answer to `initialize`, `tools/list` and `tools/call echo` that the fake agent made from the pod with the `--mcp-config` file's URL and header. An agent with neither bound sees neither. The secret is not in Multica's output, the manager's logs or the pods' logs. Real Claude Code loading a Multica skill is not checked. |
 | Budget | With 3 pods all in use, a task of department b deletes department a's idle pod, not a's or b's held pods. With b's guarantee raised to 2, a task of a deletes a's own held pod, never one of b's. |
 | Owner | Every pod is owned by the owner Deployment (`sandbox-e2e-owner` in the kind namespace), not blocking its deletion. On kind, deleting that Deployment has Kubernetes delete every pod it owned; it is then put back from `deploy/k8s/dev/owner.yaml`. Skipped when the kubeconfig cannot read the Deployment. |
-| Pod that cannot start | With a template whose image does not exist, the pods break at once: one pod at a time tries, a task stays queued in Multica, the inventory shows `broken` with a permanent `image` failure, and `/readyz` returns 503. On kind, the image is then loaded: pods start again without a restart and the task completes. Set `E2E_KIND_CLUSTER` to name the kind cluster; without one, the recovery is skipped. |
+| Pod that cannot start | With a template whose image does not exist, the pods break at once: one pod at a time tries, a task stays queued in Multica, the inventory shows `broken` with a permanent `image` failure, and `/readyz` stays 200 but says `degraded`, with why. On kind, the image is then loaded: pods start again without a restart and the task completes. Set `E2E_KIND_CLUSTER` to name the kind cluster; without one, the recovery is skipped. |
 | Privacy | No pod name or pod IP seen during the run appears in Multica's runtimes, issues, comments, task runs or task messages, and agents see the hostname `sandbox`. |
+
+## Failover
+
+`failover.sh` runs two replicas of the manager on this host, `a` and `b`,
+each on loopback ports of its own (`E2E_REPLICA_A_PORT` 8801 and
+`E2E_REPLICA_A_ADMIN_PORT` 8803, `E2E_REPLICA_B_PORT` 8802 and
+`E2E_REPLICA_B_ADMIN_PORT` 8804), with one database. `deploy/fake/service-proxy`
+stands in for the manager's Service: it listens on the usual pod and admin
+ports and sends each new connection to the replica whose `/readyz` answered
+200 at its last probe, every second, as a Service without
+`publishNotReadyAddresses` does.
+
+| Step | What passes |
+| --- | --- |
+| Baseline | One replica, killed (`SIGKILL`) with a task running and started again at once under its name, is Ready again; the gap from the kill is printed. |
+| Failover | With a follower running, the leader is killed (`SIGKILL`) with a task running. The follower is Ready under 20 s later (printed next to the baseline); the task completes, its completion relayed by the new leader, with one task run and one agent comment in Multica. |
+| Rolling restart | With tasks queued in Multica and running, the leader is stopped (`SIGTERM`) and started again, then the other; each handover's gap is printed. Every task completes, each run once. |
+| One leader | From both replicas' logs, their leaderships (acquisition to release, step-down or last line) never overlap, every claim falls within its replica's leadership, and the proxy never saw two replicas Ready. The leaderships are in `state/leaderships`. |
+
+What it does not show: the in-cluster Service and kubelet probes (the proxy
+stands in for them), and a replica restarted by Kubernetes.
 
 The fake agent (`deploy/fake/fake-claude`) stands in for a real CLI: it
 comments on its issue with the hostname, the files earlier tasks left on the

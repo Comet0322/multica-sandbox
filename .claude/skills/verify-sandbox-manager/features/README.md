@@ -11,7 +11,7 @@ The maintained list of what users and operators can observe of the manager, and 
 
 - The user path is Multica's API as a member uses it: create an agent on one of the manager's runtimes, assign it an issue or comment on the issue, read the issue's task runs and comments. The scripts in `deploy/k8s/e2e/` do exactly that; prefer them over hand-made calls.
 - The operator path is the admin API (`/v1/inventory`, `/v1/leases`, `/v1/dispatch`), the dispatch page (`/dispatch`) and `/readyz` on the pod listener.
-- `scenarios.sh` runs every scenario in one fixed order; there is no selector. `smoke.sh` runs only the pool and clean tasks and the privacy check.
+- `scenarios.sh` runs every scenario in one fixed order; there is no selector. `smoke.sh` runs only the pool and clean tasks and the privacy check. `failover.sh` runs two replicas.
 
 ## Proof and skip reporting
 
@@ -27,6 +27,7 @@ Each feature file starts with an H1 title and one paragraph on the observable be
 
 - [Run a task on a pod](./run-a-task.md): pool and clean tasks complete on real pods, holds and handoffs, and no pod detail reaches Multica.
 - [Manager restart](./manager-restart.md): the dispatch record in Postgres lets a restarted manager take over running and placed tasks.
+- [Failover](./failover.md): two replicas, one leader; the leader killed or stopped with tasks running and queued.
 - [Pod failures](./pod-failures.md): out of memory, a pod that cannot start, the broken state, and the owner Deployment.
 - [Budget and fair sharing](./budget-and-fair-share.md): which pod the full budget deletes, guarantees, weights and overrides.
 - [Admin API and dispatch page](./admin-api-and-dispatch-page.md): what an operator reads, on a manager started by hand or on simulated pods.

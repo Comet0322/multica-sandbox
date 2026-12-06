@@ -25,6 +25,6 @@ Preconditions:
 
 ## Gotchas
 
-- Leader election and a second replica (step 2 of `.scratch/two-services-with-ha/`) do not exist yet; a failover scenario does not exist either.
+- A single manager restarted under its name (the hostname) takes the leadership back at once; two replicas are the [Failover](./failover.md) feature.
 - Each e2e run gets a database of its own (`sandbox_e2e_<run>`), dropped at teardown; `KEEP=1` keeps it, and the run's workspaces, for inspection.
 - The payload key in `.state/payload-key` must stay the one the database was written with; the manager does not start otherwise (docs/DEPLOYMENT.md, "Known limits").

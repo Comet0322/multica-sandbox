@@ -315,7 +315,9 @@ case "$broken" in *"image cannot be pulled"*"Check the image in the pod template
 jq -e '.failures[0] | .kind == "image" and .phase == "start" and .permanent' <<<"$inv" >/dev/null ||
 	fail "latest failure $(jq -c '.failures[0]' <<<"$inv"), want a permanent image start failure"
 ready=$(curl -sS -o "$state/readyz" -w '%{http_code}' "http://127.0.0.1:$pod_port/readyz")
-[ "$ready" = 503 ] && grep -q 'pods do not start' "$state/readyz" || fail "/readyz = $ready $(cat "$state/readyz"), want 503: pods do not start"
+# Still ready, so the pods reach it, but degraded, and why.
+[ "$ready" = 200 ] && jq -e '.status == "degraded" and (.reason | contains("pods do not start"))' "$state/readyz" >/dev/null ||
+	fail "/readyz = $ready $(cat "$state/readyz"), want 200 degraded: pods do not start"
 most=0
 for _ in $(seq 20); do
 	c=$(managed_pods | grep -c . || true)
@@ -325,7 +327,7 @@ done
 [ "$most" -le 1 ] || fail "$most pods at once while broken, want one at a time"
 st=$(tasks "$n" | jq -rs '.[0].status')
 [ "$st" = queued ] || fail "the task is $st while no pod can start, want queued"
-echo "broken: $broken; at most $most pod at a time for 40s; the task queued; /readyz 503"
+echo "broken: $broken; at most $most pod at a time for 40s; the task queued; /readyz degraded"
 cluster=${E2E_KIND_CLUSTER:-}
 if [ -z "$cluster" ] && command -v kind >/dev/null && kind get clusters 2>/dev/null | grep -qx sandbox-dev; then cluster=sandbox-dev; fi
 if [ -n "$cluster" ]; then
@@ -333,8 +335,8 @@ if [ -n "$cluster" ]; then
 	kind load docker-image --name "$cluster" "$missing_image" >/dev/null
 	wait_for "pods to start again" 330 sh -c "curl -fsS '$ADMIN/v1/inventory' | jq -e '(.broken // \"\") == \"\"' >/dev/null"
 	wait_tasks "$n" 1 completed 180 >/dev/null
-	ready=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$pod_port/readyz")
-	[ "$ready" = 200 ] || fail "/readyz = $ready after pods started again, want 200"
+	ready=$(curl -fsS "http://127.0.0.1:$pod_port/readyz" | jq -r .status)
+	[ "$ready" = ok ] || fail "/readyz says $ready after pods started again, want ok"
 	recovered="; once the image was loaded, pods started again without a restart and the task completed"
 else
 	recovered="; recovery not checked (no kind cluster to load the image into)"

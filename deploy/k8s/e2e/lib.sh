@@ -166,6 +166,15 @@ manager=""
 # start_manager [NAME=VALUE...]: start the manager with the base settings and
 # these, and wait until its admin API answers.
 start_manager() {
+	launch_manager "$state/manager.log" "$@"
+	manager=$!
+	wait_for "the manager's admin API" 30 curl -fsS "$ADMIN/v1/inventory"
+}
+# launch_manager LOG [NAME=VALUE...]: start a manager with the base settings
+# and these in the background, its output appended to LOG; $! is its PID.
+launch_manager() {
+	local log=$1
+	shift
 	[ -x "$state/sandbox-manager" ] || (cd "$root" && go build -o "$state/sandbox-manager" ./cmd/sandbox-manager)
 	(
 		export MULTICA_SERVER_URL=$API \
@@ -193,9 +202,7 @@ start_manager() {
 		fi
 		for kv in "$@"; do export "${kv?}"; done
 		exec "$state/sandbox-manager"
-	) >>"$state/manager.log" 2>&1 &
-	manager=$!
-	wait_for "the manager's admin API" 30 curl -fsS "$ADMIN/v1/inventory"
+	) >>"$log" 2>&1 &
 }
 stop_manager() {
 	[ -n "$manager" ] || return 0

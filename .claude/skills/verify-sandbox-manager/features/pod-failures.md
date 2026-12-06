@@ -1,11 +1,11 @@
 # Pod failures
 
-A pod that cannot be created, does not start, or is lost once ready is classified by phase and kind, and the operator is told what to do. A task that runs out of memory fails with a reason a member can read, and only that task. When pods cannot start at all the pods are broken: one pod at a time tries, tasks wait queued in Multica, `/readyz` turns 503, and pods start again on their own once the cause is gone. Every pod is owned by the owner Deployment, so deleting it deletes the pods.
+A pod that cannot be created, does not start, or is lost once ready is classified by phase and kind, and the operator is told what to do. A task that runs out of memory fails with a reason a member can read, and only that task. When pods cannot start at all the pods are broken: one pod at a time tries, tasks wait queued in Multica, `/readyz` says `degraded` (still 200), and pods start again on their own once the cause is gone. Every pod is owned by the owner Deployment, so deleting it deletes the pods.
 
 ## Sub-features
 
 - `oom` a task over its pod's memory limit fails with `the pod ran out of memory (limit 1Gi)`; the next task completes.
-- `cannot-start` a template whose image does not exist breaks the pods at once; the inventory shows `broken` and a permanent `image` failure; `/readyz` is 503; loading the image recovers without a restart.
+- `cannot-start` a template whose image does not exist breaks the pods at once; the inventory shows `broken` and a permanent `image` failure; `/readyz` says `degraded` with why; loading the image recovers without a restart.
 - `owner` every pod carries an owner reference to `sandbox-e2e-owner`; deleting that Deployment deletes the pods.
 
 ## How to get to it (user POV)
