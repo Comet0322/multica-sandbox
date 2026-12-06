@@ -419,6 +419,20 @@ func (p *simPod) claimBatch() []string {
 	return p.pollBatch()
 }
 
+// claimUntil plays dispatch ticks and the daemon's claim until the pod is
+// handed task id, and returns the batch. A paused pod is resumed first and
+// is handed nothing until the service lists its new generation as running,
+// so one poll is not enough.
+func (p *simPod) claimUntil(id string) []string {
+	p.h.t.Helper()
+	var got []string
+	eventually(p.h.t, "the pod to be handed "+id, func() bool {
+		got = p.claimBatch()
+		return slices.Contains(got, id)
+	})
+	return got
+}
+
 // pollBatch plays the daemon's machine-level claim alone and returns the task
 // IDs it was handed.
 func (p *simPod) pollBatch() []string {

@@ -158,8 +158,21 @@ func cleanTask(id, tenant, key string) policy.Task {
 // claim must be for t's tenant and kind, with ID res, made against claimedOn,
 // and t must go to pod.
 func runs(res policy.ClaimID, claimedOn string, t policy.Task, pod string) []step {
+	return runsOn(res, claimedOn, t, pod, false)
+}
+
+// resumes is runs for a paused pod (held or idle): placing t there resumes
+// it.
+func resumes(res policy.ClaimID, claimedOn string, t policy.Task, pod string) []step {
+	return runsOn(res, claimedOn, t, pod, true)
+}
+
+func runsOn(res policy.ClaimID, claimedOn string, t policy.Task, pod string, paused bool) []step {
 	claim := fmt.Sprintf("claim %s/%s id=%d pod=%s", t.Tenant, t.Kind, res, claimedOn)
 	place := []string{"place " + t.ID + " pod=" + pod}
+	if paused {
+		place = append(place, "resume "+pod)
+	}
 	if pod != claimedOn {
 		place = append(place, fmt.Sprintf("closed claim=%d pod=%s", res, claimedOn))
 	}

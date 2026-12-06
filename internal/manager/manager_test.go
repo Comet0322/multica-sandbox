@@ -27,9 +27,12 @@ type fakeSandbox struct {
 	order   []sandbox.PodID
 	state   map[sandbox.PodID]sandbox.PodState
 	tickets map[string]sandbox.PodID
-	// calls records "create <id>", "create: no capacity" and
-	// "delete <id> (<reason>)" in order.
+	// calls records "create <id>", "create: no capacity",
+	// "delete <id> (<reason>)", "pause <id>" and "resume <id>" in order.
 	calls []string
+	// cannotPause makes Pause and Resume answer ErrUnsupported: a pool that
+	// cannot pause.
+	cannotPause bool
 	// afterCreate, when set, runs once Create has marked the pod held and
 	// before it returns, as a notification arriving in between would.
 	afterCreate func(id sandbox.PodID)
@@ -92,18 +95,44 @@ func (f *fakeSandbox) Delete(_ context.Context, id sandbox.PodID, label sandbox.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "delete "+string(id)+" ("+label.Reason+")")
-	if f.state[id] == sandbox.PodHeld {
+	switch f.state[id] {
+	case sandbox.PodHeld:
 		// A new pod starts in its place, under the same ID here.
 		f.state[id] = sandbox.PodStarting
+	case sandbox.PodPaused, sandbox.PodResuming:
+		f.state[id] = sandbox.PodLost
 	}
 	return nil
 }
 
 func (f *fakeSandbox) Adopt(context.Context, []sandbox.Held) error { return nil }
 
-func (f *fakeSandbox) Pause(context.Context, sandbox.PodID) error { return sandbox.ErrUnsupported }
+// Pause pauses the pod at once, as the service's fake does, and records
+// "pause <id>"; a fake that cannot pause answers ErrUnsupported, as the
+// Kubernetes service does.
+func (f *fakeSandbox) Pause(_ context.Context, id sandbox.PodID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "pause "+string(id))
+	if f.cannotPause {
+		return sandbox.ErrUnsupported
+	}
+	f.state[id] = sandbox.PodPaused
+	return nil
+}
 
-func (f *fakeSandbox) Resume(context.Context, sandbox.PodID) error { return sandbox.ErrUnsupported }
+// Resume records "resume <id>" and leaves the pod resuming: the test says
+// when its new pod runs, by setting it held.
+func (f *fakeSandbox) Resume(_ context.Context, id sandbox.PodID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "resume "+string(id))
+	if f.cannotPause {
+		return sandbox.ErrUnsupported
+	}
+	f.state[id] = sandbox.PodResuming
+	return nil
+}
 
 func (f *fakeSandbox) PutFiles(context.Context, sandbox.PodID, string, io.Reader) error {
 	return sandbox.ErrUnsupported
@@ -301,6 +330,7 @@ func TestEveryHoldEndHandsThePodBackOnce(t *testing.T) {
 		issueTask(h, "t1", "issue-1")
 		leaseFake(t, h, pod, "t1")
 		pod.report("t1", "complete")
+		wantCalls(t, svc, "pause", "pause p1")
 		wantCalls(t, svc, "delete")
 		clk.advance(10*time.Minute + time.Second)
 		h.dispatch()
@@ -317,6 +347,7 @@ func TestEveryHoldEndHandsThePodBackOnce(t *testing.T) {
 		pod.report("t1", "complete")
 		h.dispatch()
 		wantCalls(t, svc, "delete", "delete p1 (task ended: pod reported complete)")
+		wantCalls(t, svc, "pause")
 	})
 	t.Run("workspace removal", func(t *testing.T) {
 		t.Parallel()
@@ -333,6 +364,7 @@ func TestEveryHoldEndHandsThePodBackOnce(t *testing.T) {
 		h.dispatch()
 		wantCalls(t, svc, "delete", "delete p1 (workspace removed)")
 	})
+	// A paused pod costs no pod: another key's task does not delete it.
 	t.Run("budget", func(t *testing.T) {
 		t.Parallel()
 		h, svc := newFakeSandboxHarness(t, hold)
@@ -343,15 +375,15 @@ func TestEveryHoldEndHandsThePodBackOnce(t *testing.T) {
 		pod.report("t1", "complete")
 		personTask(h, "t2", "issue-2", "u-bob") // another key
 		h.dispatch()
-		wantCalls(t, svc, "delete", "delete p1 (the pod budget is full)")
 		h.dispatch()
-		wantCalls(t, svc, "delete", "delete p1 (the pod budget is full)")
+		wantCalls(t, svc, "delete")
+		wantCalls(t, svc, "pause", "pause p1")
 	})
 }
 
-// A pod deleted for the budget comes back ready before anything is claimed
-// for the task that needed it.
-func TestNothingIsClaimedUntilThePodDeletedForTheBudgetIsReady(t *testing.T) {
+// A resumed pod is handed its task only once its new pod runs: until the
+// service lists it held again, its polls get nothing.
+func TestAResumedPodIsHandedItsTaskOnlyOnceItRuns(t *testing.T) {
 	t.Parallel()
 	h, svc := newFakeSandboxHarness(t, func(c *manager.Config) { c.HoldTimeout = time.Hour })
 	pod := h.fakePod(svc, "p1")
@@ -359,20 +391,43 @@ func TestNothingIsClaimedUntilThePodDeletedForTheBudgetIsReady(t *testing.T) {
 	issueTask(h, "t1", "issue-1")
 	leaseFake(t, h, pod, "t1")
 	pod.report("t1", "complete")
-	claims := h.upstream.claimCount()
-	personTask(h, "t2", "issue-2", "u-bob")
-	h.dispatch() // p1, held for issue-1, is handed back
-	h.dispatch()
-	if n := h.upstream.claimCount(); n != claims {
-		t.Fatalf("a claim was made before a pod was ready: %d -> %d", claims, n)
-	}
-	wantCalls(t, svc, "delete", "delete p1 (the pod budget is full)")
+	wantCalls(t, svc, "pause", "pause p1")
 
-	svc.set("p1", sandbox.PodFree) // the pod in its place is ready
+	// The claim is made against a warm pod, which the pool lends and whose
+	// daemon registered; the task then goes to the key's paused pod.
+	h.fakePod(svc, "p2").startRaw()
+	issueTask(h, "t2", "issue-1") // the key's next task
+	h.dispatch()
+	wantCalls(t, svc, "resume", "resume p1")
+	wantCalls(t, svc, "delete")
+	if got := pod.pollBatch(); len(got) != 0 {
+		t.Fatalf("the pod was handed %v while it was resuming", got)
+	}
+
+	svc.set("p1", sandbox.PodHeld) // the resumed pod runs
 	h.dispatch()
 	if got := pod.pollBatch(); !slices.Equal(got, []string{"t2"}) {
-		t.Fatalf("want t2 on the pod once it is ready, got %v", got)
+		t.Fatalf("want t2 on the pod once it runs, got %v", got)
 	}
+	wantCalls(t, svc, "pause", "pause p1")
+	wantCalls(t, svc, "delete")
+}
+
+// A pool that cannot pause (the Kubernetes one) hands a pod back when its
+// key's task ends, once: the key starts fresh.
+func TestAPodThatCannotBePausedIsHandedBackOnce(t *testing.T) {
+	t.Parallel()
+	h, svc := newFakeSandboxHarness(t, func(c *manager.Config) { c.HoldTimeout = time.Hour })
+	svc.cannotPause = true
+	pod := h.fakePod(svc, "p1")
+	pod.startRaw()
+	issueTask(h, "t1", "issue-1")
+	leaseFake(t, h, pod, "t1")
+	pod.report("t1", "complete")
+	h.dispatch()
+	h.dispatch()
+	wantCalls(t, svc, "pause", "pause p1")
+	wantCalls(t, svc, "delete", "delete p1 (it could not be paused: sandbox: not supported by this execution plane)")
 }
 
 func TestALostPodFailsItsStartedTasksAndReplacesTheOthers(t *testing.T) {

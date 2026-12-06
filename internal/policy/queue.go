@@ -161,27 +161,31 @@ type ClaimRequest struct {
 	Exclude []Target
 	// NoCapacity says the pool has no ready pod to give this round.
 	NoCapacity bool
-	// LivePods counts every pod that is not lost: warm, starting, running,
-	// held and idle. With Config.MaxPods it tells whether the budget is
-	// full; without it the guarantees are scaled to it.
+	// LivePods counts every pod that runs: warm, starting and running, not
+	// the paused (held and idle) ones nor the lost ones. With
+	// Config.MaxPods it tells whether the budget is full; without it the
+	// guarantees are scaled to it.
 	LivePods int
 	// Starting counts the pods on their way to ready. While one is, nothing
 	// is deleted to make room: it will do.
 	Starting int
 }
 
-// RequestClaim picks the target to claim for and sets aside a ready pod any
-// task of it can run on: an idle pod of the tenant for the pool kind, else a
-// warm pod. It returns at most one Claim. Nothing is claimed while tasks
-// still wait for a pod. When the first target that may claim has no ready
-// pod, the policy asks for one with Acquire, or, when the pool has none and
-// the budget is full, deletes one with Delete (see victim); the task then
-// stays queued upstream until the pod is ready.
+// RequestClaim picks the target to claim for and sets aside a pod any task
+// of it can run on: an idle pod of the tenant for the pool kind, when the
+// budget has room to resume it, else a warm pod. It returns at most one
+// Claim. Nothing is claimed while tasks still wait for a pod. When the
+// first target that may claim has no such pod, the policy asks for one with
+// Acquire; with none to give, the task stays queued upstream until a pod is
+// ready or a running task ends.
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.livePods = req.LivePods
 	ds := p.placeWaiting()
 	if len(p.waiting) > 0 {
-		return append(ds, p.needPod(req, p.waiting[0].Tenant, true)...)
+		if !req.NoCapacity {
+			ds = append(ds, Acquire{})
+		}
+		return ds
 	}
 	for _, tg := range p.claimOrder(req) {
 		if !p.claimable(tg, req) {
@@ -189,23 +193,15 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		}
 		take := p.mayTakePod(tg.Tenant)
 		var pd *podState
-		if tg.Kind == KindPool {
+		if tg.Kind == KindPool && p.room() {
 			pd = p.idlePod(tg.Tenant, nil)
 		}
 		if pd == nil && take {
 			pd = p.warmPod(tg.Tenant, nil)
 		}
 		if pd == nil {
-			// A probe of a list that shows nothing queued may ask for a
-			// pod, but never deletes one: there may be no task to need it.
-			if p.probing(tg) {
-				if !req.NoCapacity && take {
-					return append(ds, Acquire{})
-				}
-				continue
-			}
-			if need := p.needPod(req, tg.Tenant, take); need != nil {
-				return append(ds, need...)
+			if !req.NoCapacity && take {
+				return append(ds, Acquire{})
 			}
 			continue
 		}
@@ -237,27 +233,6 @@ func (p *Policy) probing(tg Target) bool {
 	return len(l.queued) <= inFlight
 }
 
-// needPod is what gets a tenant a ready pod: Acquire while the pool may have
-// one, else, when the budget is full and no pod is starting, the deletion of
-// the pod the tenant may take the place of. Nil when nothing can be done
-// now. take says the tenant may take a pod nobody occupies.
-func (p *Policy) needPod(req ClaimRequest, tenant string, take bool) []Decision {
-	if !req.NoCapacity {
-		if take {
-			return []Decision{Acquire{}}
-		}
-		return nil
-	}
-	if req.Starting > 0 || (p.cfg.MaxPods > 0 && req.LivePods < p.cfg.MaxPods) {
-		return nil
-	}
-	pd := p.victim(tenant, take)
-	if pd == nil {
-		return nil
-	}
-	return []Decision{p.delete(pd, Delete{Pod: pd.id, Reason: reasonBudget})}
-}
-
 // ClaimReturned records a claim's outcome: the task it returned, nil when it
 // returned none, with failed set when the upstream call failed. The task
 // goes where placeFor says; the pod the claim was made against is free again and keeps
@@ -270,8 +245,8 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 			return nil
 		}
 		ts := &taskState{Task: *t}
-		if pd := p.placeFor(ts, nil); pd != nil {
-			return []Decision{p.put(pd, ts)}
+		if pd, giveWay := p.placeFor(ts, nil); pd != nil {
+			return p.put(pd, giveWay, ts)
 		}
 		p.wait(ts)
 		return nil
@@ -289,16 +264,16 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 		return []Decision{closed}
 	}
 	ts := &taskState{Task: *t}
-	pd := p.placeFor(ts, r.pod)
+	pd, giveWay := p.placeFor(ts, r.pod)
 	if pd == nil {
 		p.wait(ts)
 		return []Decision{closed}
 	}
-	d := p.put(pd, ts)
-	if pd == r.pod {
-		return []Decision{d}
+	ds := p.put(pd, giveWay, ts)
+	if pd == r.pod || giveWay == r.pod {
+		return ds
 	}
-	return []Decision{d, closed}
+	return append(ds, closed)
 }
 
 // Queued lists a tenant's queued tasks not claimed yet, of every kind, in

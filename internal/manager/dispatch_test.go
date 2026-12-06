@@ -82,6 +82,9 @@ func TestDispatchViewShowsEveryPodPhaseAndCreationFailures(t *testing.T) {
 	doomed := h.runTask("t4", pods)
 	h.upstream.enqueueIssue("t2", "issue-2")
 	held := h.runTask("t2", pods)
+	// A pause in flight still takes a pod: the budget stays full, and no warm
+	// pod is made beside the pods that pause.
+	w.svc.Hold(true, false)
 	held.report("t2", "complete")
 	h.upstream.enqueueNoInitiator("t3")
 	idle := h.runTask("t3", pods)
@@ -185,7 +188,8 @@ func TestDispatchPageIsServedFreshUnderItsPolicy(t *testing.T) {
 
 func TestDispatchViewListsEachWorkspacesTasks(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 2)
+	// Room for the warm pods made while first is paused: its resume needs a pod.
+	h := newServiceWorld(t).manager(2, 5)
 	first := h.newPod("pool-0")
 	leaseOne(t, h, first, "t1")
 	if code := first.report("t1", "complete"); code != http.StatusOK {

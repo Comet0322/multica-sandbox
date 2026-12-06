@@ -97,14 +97,15 @@ func TestAuditTracesLeaseReleaseAndDeleteByTaskID(t *testing.T) {
 
 func TestAuditIsJSONLinesWithoutCredentials(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 1)
+	// Room for a warm pod beside the one paused: t2 resumes it.
+	h := newServiceWorld(t).manager(1, 4)
 	h.upstream.enqueue("t1")
 	h.upstream.enqueueNoInitiator("t2")
 	pod := h.newPod("pool-0")
 	pod.start()
 	pod.claimBatch()
 	pod.report("t1", "fail")
-	pod.claimBatch()
+	pod.claimUntil("t2")
 
 	raw := h.audit.String()
 	if len(h.auditRecords()) < 3 {

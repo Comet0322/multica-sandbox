@@ -97,8 +97,10 @@ type remotePod struct {
 	// gen is the sandbox's latest generation listed; serveGen is the first
 	// that may serve once resumed (set by a pause to the one after it).
 	gen, serveGen int
-	// askedAt is when the pause or resume under way was asked for.
-	askedAt time.Time
+	// askedAt is when the pause or resume under way was asked for, and
+	// calledAt when the service was last called for it: a listing within
+	// askAgain of the call may predate it, so it does not call again.
+	askedAt, calledAt time.Time
 }
 
 // NewRemote returns a remote sandbox service with no pods. Run starts it.
@@ -465,7 +467,8 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			why := "the sandbox could not be paused: " + sb.why("the pause failed")
 			r.loseLocked(pd, why, now)
 			return stepLose, why
-		case state == remoteRunning:
+		case state == remoteRunning && now.Sub(pd.calledAt) > askAgain:
+			pd.calledAt = now
 			return stepPause, ""
 		}
 	case PodPaused:
@@ -473,6 +476,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			// Resumed by someone else: wanted paused, so paused again.
 			pd.state, pd.askedAt = PodPausing, now
 			if state == remoteRunning {
+				pd.calledAt = now
 				return stepPause, ""
 			}
 		}
@@ -493,7 +497,8 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailResume, What: why, Advice: adviceRunAgain})
 			r.loseLocked(pd, why, now)
 			return stepLose, why
-		case state == remotePaused:
+		case state == remotePaused && now.Sub(pd.calledAt) > askAgain:
+			pd.calledAt = now
 			return stepResume, ""
 		}
 	}
@@ -573,6 +578,10 @@ func (r *RemoteService) Authenticate(ticket string) (PodID, bool) {
 	return id, true
 }
 
+// askAgain is how long after a call to pause or resume a sandbox the
+// listings call again while the service shows nothing on its way.
+const askAgain = 10 * time.Second
+
 // Create acquires a ready pod no one holds; ErrNoCapacity with none.
 func (r *RemoteService) Create(ctx context.Context) (PodID, error) {
 	defer r.lock()()
@@ -625,7 +634,7 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 		unlock()
 		return fmt.Errorf("pod %s is not held and running", id)
 	}
-	pd.state, pd.askedAt, pd.serveGen = PodPausing, r.cfg.Now(), pd.gen+1
+	pd.state, pd.askedAt, pd.calledAt, pd.serveGen = PodPausing, r.cfg.Now(), r.cfg.Now(), pd.gen+1
 	unlock()
 	if err := r.pauseRemote(ctx, id); err != nil {
 		return err
@@ -650,7 +659,12 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 		return nil
 	}
 	pausing := pd.state == PodPausing
-	pd.state, pd.askedAt = PodResuming, r.cfg.Now()
+	// Resumed while still pausing, it is resumed by the first listing that
+	// shows it paused: no resume was called yet.
+	pd.state, pd.askedAt, pd.calledAt = PodResuming, r.cfg.Now(), time.Time{}
+	if !pausing {
+		pd.calledAt = pd.askedAt
+	}
 	unlock()
 	r.log.Info("pod resuming", "pod", id)
 	if !pausing {

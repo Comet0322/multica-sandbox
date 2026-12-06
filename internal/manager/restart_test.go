@@ -10,6 +10,7 @@ import (
 
 	"sandbox-manager/internal/core"
 	"sandbox-manager/internal/manager"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 // The manager keeps its dispatch record in its store, so a manager that
@@ -48,13 +49,22 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	}
 	h1.stop()
 
-	h2 := w.manager(4, 4, hold)
+	// The held and the idle pod are paused sandboxes in the record, so they
+	// cost no pod: the new manager keeps one warm pod beside them, and the
+	// budget has room for both to resume.
+	h2 := w.manager(1, 5, hold)
 	for _, p := range pods {
 		p.h = h2
 	}
 	if h2.svc.Has(warm.id) {
 		t.Fatalf("the warm pod %s, not in the record, was kept", warm.id)
 	}
+	for _, p := range []*simPod{held, idle} {
+		if sb, _ := h2.svc.Get(p.id); sb.State != sandboxtest.Paused {
+			t.Fatalf("pod %s is %s after the restart, want its sandbox kept paused", p.id, sb.State)
+		}
+	}
+	pods = []*simPod{running, held, idle}
 	// The running pod's daemon registered with the manager that stopped; its
 	// next heartbeat makes it register again.
 	if code := running.heartbeat(); code != http.StatusNotFound {
@@ -93,8 +103,18 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	if got := h2.runTask("t5", pods); got != idle {
 		t.Fatalf("t5 went to %s, want the idle pod %s", got.id, idle.id)
 	}
-	if n := len(h2.svc.Sandboxes()); n > 4 {
-		t.Fatalf("pods after the restart = %d, want at most the budget of 4", n)
+	// The held pod resumed in the next generation, under its own ID.
+	if sb, _ := h2.svc.Get(held.id); sb.State != sandboxtest.Running || sb.Generation != 2 {
+		t.Fatalf("the held pod is %s at generation %d, want running at 2", sb.State, sb.Generation)
+	}
+	runs := 0
+	for _, sb := range h2.svc.Sandboxes() {
+		if sb.State != sandboxtest.Paused {
+			runs++
+		}
+	}
+	if runs > 5 {
+		t.Fatalf("pods that run after the restart = %d, want at most the budget of 5", runs)
 	}
 }
 

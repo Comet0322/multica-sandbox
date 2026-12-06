@@ -39,8 +39,10 @@ const (
 	// tasks before they are ended.
 	DefaultDrainTimeout = core.DefaultDrainTimeout
 	// DefaultHoldTimeout is the hold timeout the command line applies when
-	// none is configured.
-	DefaultHoldTimeout = 10 * time.Minute
+	// none is configured: a held pod is paused, so it costs storage only,
+	// and the sandbox service's default paused_ttl ends it at 12 hours
+	// anyway.
+	DefaultHoldTimeout = 12 * time.Hour
 	// DefaultPodMaxIdle is how long an idle pool runtime pod is kept when none is
 	// configured.
 	DefaultPodMaxIdle = 24 * time.Hour

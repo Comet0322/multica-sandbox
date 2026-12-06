@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"sandbox-manager/internal/manager"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 // originated is a task payload's attribution naming the person who authorized
@@ -53,11 +54,14 @@ func leasePods(h *harness) map[string]string {
 	return out
 }
 
-// A handoff: the next task of an issue runs on the pod held for it, though
-// the claim was made against the other pod, which stays as it was.
+// A handoff: the next task of an issue runs on the sandbox held (paused) for
+// it, resumed, though the claim was made against the other pod, which stays
+// as it was.
 func TestTheNextTaskOfAnIssueRunsOnItsHeldPod(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 2, holding(time.Hour))
+	// Room for the resume beside the two warm pods: with none, the pod the
+	// claim was made against would be deleted to make it.
+	h := newServiceWorld(t).manager(2, 4, holding(time.Hour))
 	h.upstream.enqueueIn("t1", "issue-1", "")
 	a, b := h.newPod("pool-0"), h.newPod("pool-1")
 	a.start()
@@ -70,8 +74,11 @@ func TestTheNextTaskOfAnIssueRunsOnItsHeldPod(t *testing.T) {
 	if got := b.claimBatch(); len(got) != 0 {
 		t.Fatalf("the other pod took a task of the held pod's key: %v", got)
 	}
-	if got := a.claimBatch(); !slices.Equal(got, []string{"t2"}) {
+	if got := a.claimUntil("t2"); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("the held pod should take the next task of its issue: %v", got)
+	}
+	if !h.svc.Has(b.id) {
+		t.Fatalf("the pod the claim was made against was deleted")
 	}
 }
 
@@ -126,8 +133,8 @@ func TestInventoryShowsEachPodsKeyAndHold(t *testing.T) {
 }
 
 // With the budget full and its only pod running, a task stays queued in
-// Multica; once that pod is held, it is deleted for the task, and the pod
-// created in its place takes it.
+// Multica; once that pod is held it is paused, which frees its pod: a new
+// warm pod takes the task, and the held sandbox is not deleted.
 func TestTaskNoPodCanTakeStaysQueuedUpstream(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1, holding(time.Hour))
@@ -147,10 +154,12 @@ func TestTaskNoPodCanTakeStaysQueuedUpstream(t *testing.T) {
 	if status := a.report("t1", "complete"); status != http.StatusOK {
 		t.Fatalf("complete t1: %d", status)
 	}
-	h.dispatch() // the held pod is deleted for the budget
-	b := h.newPod("pool-1")
+	b := h.newPod("pool-1") // made once the held pod is paused
 	b.start()
 	if got := b.claimBatch(); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("the new pod should get the queued task: %v", got)
+	}
+	if sb, _ := h.svc.Get(a.id); sb.State != sandboxtest.Paused {
+		t.Fatalf("the held sandbox is %s, want it kept paused", sb.State)
 	}
 }

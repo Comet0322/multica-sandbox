@@ -148,17 +148,24 @@ func (h *harness) startedPods(n int) []*simPod {
 	return out
 }
 
-// runTask claims a queued task and returns the pod that picked it up.
+// runTask claims a queued task and returns the pod that picked it up. A
+// paused pod the task was placed on is resumed first and is handed nothing
+// until the service lists its new generation as running, so the pods are
+// polled until one picks it up.
 func (h *harness) runTask(id string, pods []*simPod) *simPod {
 	h.t.Helper()
-	h.dispatch()
-	for _, p := range pods {
-		if slices.Contains(p.pollBatch(), id) {
-			return p
+	var got *simPod
+	eventually(h.t, "a pod to pick up "+id, func() bool {
+		h.dispatch()
+		for _, p := range pods {
+			if slices.Contains(p.pollBatch(), id) {
+				got = p
+				return true
+			}
 		}
-	}
-	h.t.Fatalf("no pod picked up %s", id)
-	return nil
+		return false
+	})
+	return got
 }
 
 // enqueueIssue adds a task of the given issue.

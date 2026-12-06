@@ -73,9 +73,10 @@ type Core struct {
 	// ID; heldSeq numbers their acquisitions.
 	held    map[string]*pod
 	heldSeq uint64
-	// handBacks are the pods the policy handed back, not yet passed to the
-	// pool.
+	// handBacks are the pods the policy handed back, and calls are the
+	// pauses and resumes it decided, not yet passed to the pool.
 	handBacks []handBack
+	calls     []poolCall
 	// leases holds the active leases by task ID; history keeps them, closed
 	// ones included, for the lease query.
 	leases  map[string]*lease

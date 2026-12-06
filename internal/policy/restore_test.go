@@ -22,7 +22,7 @@ func TestRestoredPods(t *testing.T) {
 			steps: []step{
 				{do: info("p1"), want: []string{"running A/pool key=issue:1"}},
 				{do: busy("A"), want: []string{"busy"}},
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: info("p1"), want: []string{"held A/pool key=issue:1 until 09:10"}},
 			},
 		},
@@ -31,8 +31,8 @@ func TestRestoredPods(t *testing.T) {
 			setup: setup(tenant("A", plain), warmPod("p2", "A"), restored("p1", policy.PodInfo{
 				Phase: policy.PhaseHeld, Tenant: "A", Kind: policy.KindPool, Key: "issue:1", Since: t0.Add(-5 * time.Minute), Until: t0.Add(5 * time.Minute),
 			})),
-			steps: steps(runs(1, "p2", poolTask("a2", "A", "issue:1"), "p1"), []step{
-				{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+			steps: steps(resumes(1, "p2", poolTask("a2", "A", "issue:1"), "p1"), []step{
+				{do: ended("a2"), want: []string{"end-lease a2 (done)", "pause p1 after a2"}},
 				{after: 4 * time.Minute, do: tick()},
 				{do: info("p1"), want: []string{"held A/pool key=issue:1 until 09:10"}},
 			}),
@@ -54,7 +54,7 @@ func TestRestoredPods(t *testing.T) {
 			}), restored("p3", policy.PodInfo{
 				Phase: policy.PhaseIdle, Tenant: "A", Kind: policy.KindPool, Since: t0.Add(-1 * time.Hour),
 			})),
-			steps: steps(runs(1, "p3", poolTask("a1", "A", "issue:9"), "p3"), []step{
+			steps: steps(resumes(1, "p3", poolTask("a1", "A", "issue:9"), "p3"), []step{
 				{after: time.Hour, do: tick(), want: []string{"delete p1 (idle for its maximum idle lifetime)"}},
 			}),
 		},

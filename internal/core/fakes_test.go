@@ -171,21 +171,23 @@ func newFakePool() *fakePool {
 	return &fakePool{preferd: map[string]bool{}}
 }
 
-// Adopt holds the pods it is given that the pool has and are not lost, and
-// deletes every other pod, as a pool that restarted with the core does.
+// Adopt holds the pods it is given that the pool has and are not lost,
+// paused when they are to be, and deletes every other pod, as a pool that
+// restarted with the core does.
 func (p *fakePool) Adopt(_ context.Context, held []core.HeldPod) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.adopted = held
-	keep := map[string]bool{}
+	keep := map[string]core.HeldPod{}
 	for _, h := range held {
-		keep[h.ID] = true
+		keep[h.ID] = h
 	}
 	var out []*fakePod
 	for _, pd := range p.pods {
-		if keep[pd.id] && pd.state != core.PodLost {
-			if pd.state != core.PodPaused {
-				pd.state = core.PodHeld
+		if h, ok := keep[pd.id]; ok && pd.state != core.PodLost {
+			pd.state = core.PodHeld
+			if h.Paused {
+				pd.state = core.PodPaused
 			}
 			out = append(out, pd)
 		}

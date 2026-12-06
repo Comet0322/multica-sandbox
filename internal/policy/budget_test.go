@@ -19,17 +19,17 @@ var (
 // pods are alive.
 func full(live int) pool { return pool{live: live, noCapacity: true} }
 
-// endedIdle ends a pool task with no key: its pod is idle at once.
+// heldAndIdle leaves A with p1 idle (no key), p2 held pool and p3 held
+// clean, all three paused.
 func heldAndIdle() []step {
-	// A: p1 idle (no key), p2 held pool, p3 held clean.
 	return steps(
 		runs(1, "p1", poolTask("a1", "A", ""), "p1"),
 		runs(2, "p2", poolTask("a2", "A", "issue:2"), "p2"),
 		runs(3, "p3", cleanTask("a3", "A", "issue:3"), "p3"),
 		[]step{
-			{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-			{after: time.Minute, do: ended("a2"), want: []string{"end-lease a2 (done)"}},
-			{after: time.Minute, do: ended("a3"), want: []string{"end-lease a3 (done)"}},
+			{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+			{after: time.Minute, do: ended("a2"), want: []string{"end-lease a2 (done)", "pause p2 after a2"}},
+			{after: time.Minute, do: ended("a3"), want: []string{"end-lease a3 (done)", "pause p3 after a3"}},
 		})
 }
 
@@ -45,7 +45,7 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 			cfg:   budget(1),
 			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: requestKinds(pool{live: 2, starting: 1, noCapacity: true}, cleanOnly, nil, "A")},
 			}),
 		},
@@ -54,7 +54,7 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 			cfg:   budget(3),
 			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: requestKinds(full(1), cleanOnly, nil, "A")},
 			}),
 		},
@@ -71,7 +71,7 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 			name:  "a pool claim is made against an idle pod of its tenant before a warm pod",
 			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", ""), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: requestKinds(pool{live: 2}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p1"}},
 			}),
 		},
@@ -79,7 +79,7 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 			name:  "a clean claim is made against a warm pod only",
 			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", ""), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: requestKinds(pool{live: 2}, cleanOnly, nil, "A"), want: []string{"claim A/clean id=2 pod=p2"}},
 			}),
 		},
@@ -93,26 +93,24 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 	})
 }
 
-func TestBudgetDeletionOrder(t *testing.T) {
-	cfg := budget(3)
+func TestPausedPodsTakeNoRoom(t *testing.T) {
 	run(t, []scenario{
 		{
-			name:  "an idle pool runtime pod goes first",
-			cfg:   cfg,
-			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A"), warmPod("p3", "A")),
+			name:  "held and idle pods are paused, and nothing is deleted when the budget is full",
+			cfg:   budget(3),
+			setup: setup(tenant("A", plain), tenant("B", plain), warmPod("p1", "A"), warmPod("p2", "A"), warmPod("p3", "A")),
 			steps: steps(heldAndIdle(), []step{
-				{do: requestKinds(full(3), cleanOnly, nil, "A"), want: []string{"delete p1 (the pod budget is full)"}},
+				{do: info("p1"), want: []string{"idle A/pool since 09:00"}},
+				{do: info("p2"), want: []string{"held A/pool key=issue:2 until 09:11"}},
+				{do: requestKinds(full(3), cleanOnly, nil, "B")},
 			}),
 		},
 		{
-			name:  "then a held pool runtime pod",
-			cfg:   cfg,
+			name:  "paused pods leave the budget's room to new pods",
+			cfg:   budget(3),
 			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A"), warmPod("p3", "A")),
 			steps: steps(heldAndIdle(), []step{
-				{do: requestKinds(full(3), cleanOnly, nil, "A"), want: []string{"delete p1 (the pod budget is full)"}},
-				{do: requestKinds(full(3), cleanOnly, nil, "A"), want: []string{"delete p2 (the pod budget is full)"}},
-				{do: requestKinds(full(3), cleanOnly, nil, "A"), want: []string{"delete p3 (the pod budget is full)"}},
-				{do: requestKinds(full(3), cleanOnly, nil, "A")},
+				{do: requestKinds(pool{live: 0}, cleanOnly, nil, "A"), want: []string{"acquire"}},
 			}),
 		},
 		{
@@ -124,87 +122,50 @@ func TestBudgetDeletionOrder(t *testing.T) {
 			}),
 		},
 		{
-			name:  "across tenants, the pod of the tenant furthest over its share goes first",
-			cfg:   budget(3),
-			setup: setup(tenant("A", plain), tenant("B", plain), tenant("C", plain), warmPod("p1", "A", "B", "C"), warmPod("p2", "A", "B", "C"), warmPod("p3", "A", "B", "C")),
-			steps: steps(
-				runs(1, "p1", poolTask("a1", "A", ""), "p1"),
-				runs(2, "p2", poolTask("a2", "A", ""), "p2"),
-				runs(3, "p3", poolTask("b1", "B", ""), "p3"),
-				[]step{
-					{do: ended("b1"), want: []string{"end-lease b1 (done)"}},
-					{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
-					// A occupies 2, B 1: A's idle pod goes for C, though B's idled first.
-					{do: requestKinds(full(3), poolOnly, nil, "C"), want: []string{"delete p2 (the pod budget is full)"}},
-				}),
-		},
-		{
-			name:  "the order of kinds comes before the shares",
-			cfg:   budget(3),
-			setup: setup(tenant("A", plain), tenant("B", plain), tenant("C", plain), warmPod("p1", "A", "B", "C"), warmPod("p2", "A", "B", "C"), warmPod("p3", "A", "B", "C")),
-			steps: steps(
-				runs(1, "p1", poolTask("a1", "A", ""), "p1"),
-				runs(2, "p2", poolTask("a2", "A", "issue:2"), "p2"),
-				runs(3, "p3", poolTask("b1", "B", ""), "p3"),
-				[]step{
-					{do: ended("b1"), want: []string{"end-lease b1 (done)"}},
-					{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
-					// A's pod is held, B's idle: the idle one goes.
-					{do: requestKinds(full(3), poolOnly, nil, "C"), want: []string{"delete p3 (the pod budget is full)"}},
-				}),
-		},
-		{
-			name:  "a pod within its tenant's guarantee is never deleted for another tenant",
+			name:  "with the budget full, the warm pod a claim was made against gives way to its key's held pod",
 			cfg:   budget(2),
-			setup: setup(tenant("A", policy.TenantSettings{Guarantee: 1}), tenant("B", plain), warmPod("p1", "A", "B"), warmPod("p2", "A", "B")),
-			steps: steps(
-				runs(1, "p1", poolTask("a1", "A", ""), "p1"),
-				runs(2, "p2", poolTask("b1", "B", ""), "p2"),
-				[]step{
-					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-					{do: requestKinds(full(2), poolOnly, nil, "B")},
-				}),
+			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				// p2 and another pod run: no room to resume p1 beside them.
+				{do: requestKinds(pool{live: 2}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
+				{do: claimed(2, poolTask("a2", "A", "issue:1")), want: []string{
+					"delete p2 (a paused pod resumes in its place)", "place a2 pod=p1", "resume p1"}},
+				{do: info("p1"), want: []string{"running A/pool key=issue:1"}},
+				{do: info("p2"), want: []string{"unknown"}},
+			}),
 		},
 		{
-			name:  "a tenant over its guarantee gives up the pods beyond it",
+			name:  "with room in the budget, the warm pod stays warm beside the resumed one",
 			cfg:   budget(3),
-			setup: setup(tenant("A", policy.TenantSettings{Guarantee: 1}), tenant("B", plain), warmPod("p1", "A", "B"), warmPod("p2", "A", "B"), warmPod("p3", "A", "B")),
-			steps: steps(
-				runs(1, "p1", poolTask("a1", "A", ""), "p1"),
-				runs(2, "p2", poolTask("a2", "A", ""), "p2"),
-				runs(3, "p3", poolTask("b1", "B", ""), "p3"),
-				[]step{
-					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-					{do: requestKinds(full(3), poolOnly, nil, "B"), want: []string{"delete p1 (the pod budget is full)"}},
-				}),
-		},
-		{
-			name:  "a tenant may give up its own pods within its guarantee",
-			cfg:   budget(1),
-			setup: setup(tenant("A", policy.TenantSettings{Guarantee: 1}), warmPod("p1", "A")),
+			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-				{do: requestKinds(full(1), cleanOnly, nil, "A"), want: []string{"delete p1 (the pod budget is full)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				{do: requestKinds(pool{live: 1}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
+				{do: claimed(2, poolTask("a2", "A", "issue:1")), want: []string{"place a2 pod=p1", "resume p1", "closed claim=2 pod=p2"}},
+				{do: info("p2"), want: []string{"warm"}},
 			}),
 		},
 		{
-			name:  "a probe of a list with nothing queued never deletes a pod",
-			cfg:   budget(1),
-			setup: setup(tenant("A", plain), warmPod("p1", "A")),
-			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-				{do: pending("A", policy.KindClean)},
-				{do: requestKinds(full(1), cleanOnly, nil, "A")},
-				{do: pending("A", policy.KindClean, queued("a2", 0, 0))},
-				{do: requestKinds(full(1), cleanOnly, nil, "A"), want: []string{"delete p1 (the pod budget is full)"}},
+			name:  "a pool claim is not made against an idle pod while the budget has no room to resume it",
+			cfg:   budget(2),
+			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+			steps: steps(runs(1, "p1", poolTask("a1", "A", ""), "p1"), []step{
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				{do: requestKinds(pool{live: 2}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
 			}),
 		},
 		{
-			name:  "without a budget of its own the policy deletes when the pool has nothing and nothing starts",
+			name:  "a task waiting for its key's held pod waits for room, then resumes it",
+			cfg:   budget(1),
 			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-				{do: requestKinds(full(1), cleanOnly, nil, "A"), want: []string{"delete p1 (the pod budget is full)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				// The pool decides whether it has a pod to give.
+				{do: requestKinds(pool{live: 1}, poolOnly, nil, "A"), want: []string{"acquire"}},
+				{do: restoredTask(poolTask("a2", "A", "issue:1"))},
+				{do: requestKinds(pool{live: 1, noCapacity: true}, poolOnly, nil, "A")},
+				{do: requestKinds(pool{live: 0}, poolOnly, nil, "A"), want: []string{"place a2 pod=p1", "resume p1", "acquire"}},
 			}),
 		},
 	})
@@ -245,11 +206,11 @@ func TestGuaranteesAndFairShare(t *testing.T) {
 			},
 		},
 		{
-			name:  "a quota counts running tasks, not held or idle pods",
+			name:  "a quota counts running tasks, not held or idle pods, which are paused",
 			setup: setup(tenant("A", policy.TenantSettings{Quota: 1}), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
 				{do: requestKinds(pool{live: 2}, cleanOnly, nil, "A")},
-				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{do: requestKinds(pool{live: 2}, cleanOnly, nil, "A"), want: []string{"claim A/clean id=2 pod=p2"}},
 			}),
 		},
@@ -266,8 +227,8 @@ func TestTenantsAndLosses(t *testing.T) {
 				runs(2, "p2", poolTask("a2", "A", "issue:2"), "p2"),
 				runs(3, "p3", poolTask("a3", "A", ""), "p3"),
 				[]step{
-					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
-					{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+					{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+					{do: ended("a2"), want: []string{"end-lease a2 (done)", "pause p2 after a2"}},
 					{do: removed("A"), want: []string{"delete p1 (tenant removed)", "delete p2 (tenant removed)"}},
 					{do: ended("a3"), want: []string{"end-lease a3 (done)", "delete p3 after a3 (tenant removed)"}},
 				}),

@@ -14,7 +14,8 @@ import (
 //     handed to that pod again. One whose payload the store could not read
 //     ends unreported, for Multica to hand out again, and its pod goes.
 //   - A task on no pod waits for one.
-//   - A hold resumes with its remaining time, and an idle pod ages on.
+//   - A hold resumes with its remaining time, and an idle pod ages on; the
+//     pool keeps both paused, and every other pod running.
 //   - A pod the pool no longer has is found lost at the next dispatch tick,
 //     which fails its started task and places its other task elsewhere.
 //   - The failure reports the source had not taken are sent again.
@@ -65,7 +66,7 @@ func (c *Core) Restore(ctx context.Context) error {
 			c.savePodLocked(p)
 			continue
 		}
-		adopt = append(adopt, HeldPod{ID: p.ID, Tenant: p.Tenant})
+		adopt = append(adopt, HeldPod{ID: p.ID, Tenant: p.Tenant, Paused: p.Phase.Paused()})
 		kept = append(kept, p)
 	}
 	c.mu.Unlock()

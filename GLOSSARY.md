@@ -13,8 +13,8 @@ The pods the manager runs tasks on. The manager creates them in one namespace, u
 _Avoid_: Sandbox pool, cluster, pool size
 
 **Pod**:
-One execution environment that runs the stock Multica daemon and agent CLIs. It runs one task at a time and is deleted, never reset.
-_Avoid_: Sandbox, container, pool pod, worker, slot
+One execution environment that runs the stock Multica daemon and agent CLIs. It runs one task at a time and is deleted, never reset. With the sandbox service it is a sandbox there: its ID outlives its Kubernetes pods, since a pause lets the Kubernetes pod go and a resume starts the next one (the next generation) with the same files.
+_Avoid_: Sandbox (outside the sandbox service's API), container, pool pod, worker, slot
 
 **Pod token**:
 The credential that identifies one pod to the manager for as long as the pod exists. The sandbox service sets it in the pod's environment (`SANDBOX_POD_TOKEN`, values starting `mpt_`) when it creates the pod. Go identifiers spell it `ticket` (`PodTicketEnv`), since scanners take any string named "token" for a hard-coded credential.
@@ -68,7 +68,7 @@ Taking a ready pod that serves no one from the sandbox service (a successful Cre
 _Avoid_: Create (outside the interface), allocate, check out
 
 **Hand back**:
-Returning an acquired pod to the sandbox service (Delete). The pod is deleted.
+Returning an acquired pod to the sandbox service (Delete). The pod is deleted, paused or not.
 _Avoid_: Delete (outside the interface), release, free, reset
 
 **Lease**:
@@ -88,19 +88,27 @@ The issue a task belongs to, else its chat session. A pod is held for one key. T
 _Avoid_: Affinity key, sharing key, binding key
 
 **Hold**:
-The time after a task ends during which its pod waits for the next task of the same key, up to the department's hold timeout. It is kept as long as possible but never guaranteed: it ends early when the budget is full. Work that a later pod must see is pushed by the agent.
+The time after a task ends during which its pod waits, paused, for the next task of the same key, up to the department's hold timeout (12 hours by default) and the sandbox service's `paused_ttl`. The key's next task resumes it. It is never guaranteed: a resume that fails, or a pause, gives the key a fresh pod. Work that a later pod must see is pushed by the agent.
 _Avoid_: Grace, keep-alive, warm pod, binding
+
+**Pause**:
+What the sandbox service does to a held or idle pod: it archives the pod's declared files to object storage and deletes its Kubernetes pod. A paused pod costs storage only.
+_Avoid_: Suspend, hibernate, stop
+
+**Resume**:
+Starting a paused pod again, the next generation under the same ID, its files restored, for a task placed on it. Its daemon registers anew and picks the task up.
+_Avoid_: Wake (the service's word for a resume on access), restore (the service's word for unpacking the files)
 
 **Warm pod**:
 A new, ready pod that has served no one and belongs to no department or runtime kind until its first task.
 _Avoid_: Free pod, spare, standby
 
 **Idle pod**:
-A pool runtime pod whose hold ended. Another key of the same department may use it, until its maximum idle lifetime.
+A pool runtime pod whose hold ended, or whose task had no key, kept paused. Another key of the same department may resume it, until its maximum idle lifetime.
 _Avoid_: Free pod, free (for an idle pod)
 
 **Budget**:
-The most pods the manager may have at once (`SANDBOX_MAX_PODS`), counting warm, starting, running, held and idle pods.
+The most pods that run at once (`SANDBOX_MAX_PODS`): warm, starting and running pods. Held and idle pods are paused and do not count, so nothing is deleted to make room; a resume needs room, or the warm pod its claim was made against gives way.
 _Avoid_: Capacity, slots, pool size, quota
 
 **Tenant**:
@@ -108,7 +116,7 @@ What the policy scopes quota, guarantees and keys to. For Multica it is a worksp
 _Avoid_: Workspace (inside the policy), customer
 
 **Occupancy**:
-The pods a workspace takes up, counted in whole pods by fair sharing: its running, held and idle pods.
+The pods a workspace takes up, counted in whole pods by fair sharing: its running pods and the pods its claims in flight were made against. Its held and idle pods are paused and take up nothing.
 _Avoid_: Usage, load
 
 **Guarantee**:
@@ -120,7 +128,7 @@ A workspace's share of the pods beyond the guarantees: the next claim goes to th
 _Avoid_: Priority (that orders tasks within one workspace)
 
 **Quota**:
-The most pods one workspace's running tasks may occupy at once; pods in hold do not count against it.
+The most pods one workspace's running tasks may occupy at once; held and idle pods, paused, do not count against it.
 _Avoid_: Limit, max leases
 
 **Pod failure**:
@@ -136,5 +144,5 @@ The pods' state once a permanent failure happened or `SANDBOX_POD_START_FAILURES
 _Avoid_: Degraded, down, halted
 
 **Eviction**:
-Ending a hold early because the budget is full: the pod is deleted, or an idle pod is given to another key.
+No longer done: held and idle pods are paused and take no room, so a full budget waits for a running task to end instead of ending a hold.
 _Avoid_: Preemption, reclaim

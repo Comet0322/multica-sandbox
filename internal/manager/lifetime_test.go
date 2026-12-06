@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"sandbox-manager/internal/manager"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 func TestAPoolPodIsIdleWhenItsHoldRunsOut(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 1, holding(150*time.Millisecond))
+	// Room beside the warm pod made while the pod is paused: a resume needs
+	// a pod.
+	h := newServiceWorld(t).manager(1, 4, holding(150*time.Millisecond))
 	h.upstream.enqueueIn("t1", "issue-1", "")
 	a := h.newPod("pool-0")
 	a.start()
@@ -31,8 +34,12 @@ func TestAPoolPodIsIdleWhenItsHoldRunsOut(t *testing.T) {
 	}
 	// Another key of the workspace takes it.
 	h.upstream.enqueueIn("t2", "issue-2", "")
-	if got := a.claimBatch(); !slices.Equal(got, []string{"t2"}) {
+	// The idle pod is paused still: it takes the task once resumed.
+	if got := a.claimUntil("t2"); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("another key's task should take the idle pod: %v", got)
+	}
+	if sb, _ := h.svc.Get(a.id); sb.Generation != 2 {
+		t.Fatalf("the idle pod is at generation %d, want it resumed (2)", sb.Generation)
 	}
 }
 
@@ -60,7 +67,9 @@ func TestACleanPodIsDeletedWhenItsHoldRunsOut(t *testing.T) {
 	}
 }
 
-func TestAHeldPodIsDeletedForTheBudgetWhenNoPodIsFree(t *testing.T) {
+// A held pod is a paused sandbox: it costs no pod, so another key's task is
+// not made to wait, and the held pod is not deleted to make room for it.
+func TestAPausedHoldIsNotDeletedForTheBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1, holding(time.Hour))
 	h.upstream.enqueueIn("t1", "issue-1", "")
@@ -70,16 +79,18 @@ func TestAHeldPodIsDeletedForTheBudgetWhenNoPodIsFree(t *testing.T) {
 	a.claimBatch()
 	a.report("t1", "complete")
 
-	// The only pod is held for issue-1 with nothing running; issue-2 must
-	// not wait for the hold to run out.
-	h.dispatch()
-	if !deletedFor(h, a.id, "the pod budget is full") {
-		t.Fatalf("the deletion is not in the audit log: %+v", h.auditRecords())
-	}
+	// The only pod is held for issue-1 with nothing running, and paused: the
+	// budget of one pod has room for a new warm pod, which takes issue-2.
 	b := h.newPod("pool-1")
 	b.start()
 	if got := b.claimBatch(); !slices.Equal(got, []string{"t2"}) {
-		t.Fatalf("the task should run on the pod created in its place: %v", got)
+		t.Fatalf("the task should run on a new warm pod: %v", got)
+	}
+	if sb, _ := h.svc.Get(a.id); sb.State != sandboxtest.Paused {
+		t.Fatalf("the held sandbox is %s, want it kept paused", sb.State)
+	}
+	if deletedFor(h, a.id, "") {
+		t.Fatalf("the held pod was deleted: %+v", h.auditRecords())
 	}
 }
 

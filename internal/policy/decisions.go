@@ -45,6 +45,20 @@ type Delete struct {
 	Task   string
 }
 
+// Pause tells the caller to pause Pod: Task ended, and the pod waits,
+// paused, for the next task of its key (held) or of its tenant (idle). A
+// paused pod runs no pod: it takes no room in the budget.
+type Pause struct {
+	Pod  string
+	Task string
+}
+
+// Resume tells the caller to resume Pod: a task was placed on it while it
+// was paused. The task starts once the resumed pod picks it up.
+type Resume struct {
+	Pod string
+}
+
 // Acquire tells the caller to acquire a ready pod and report it with
 // PodAcquired: a claim, or a task waiting for a pod, needs one.
 type Acquire struct{}
@@ -68,6 +82,8 @@ func (Place) decision()       {}
 func (Delete) decision()      {}
 func (Fail) decision()        {}
 func (EndLease) decision()    {}
+func (Pause) decision()       {}
+func (Resume) decision()      {}
 func (Acquire) decision()     {}
 
 func (Acquire) String() string { return "acquire" }
@@ -88,6 +104,10 @@ func (d Delete) String() string {
 	}
 	return fmt.Sprintf("delete %s (%s)", d.Pod, d.Reason)
 }
+
+func (d Pause) String() string { return fmt.Sprintf("pause %s after %s", d.Pod, d.Task) }
+
+func (d Resume) String() string { return fmt.Sprintf("resume %s", d.Pod) }
 
 func (d Fail) String() string { return fmt.Sprintf("fail %s (%s)", d.Task, d.Reason) }
 

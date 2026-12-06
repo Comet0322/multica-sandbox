@@ -156,7 +156,8 @@ func TestPodReportsAreForwardedAndForeignTasksRefused(t *testing.T) {
 
 func TestLeaseIsRecordedAndReleasedOnCompleteOrFail(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 2)
+	// Room beside the warm pods made while the two are paused: a resume needs a pod.
+	h := newServiceWorld(t).manager(2, 5)
 	h.upstream.enqueue("t1")
 	h.upstream.enqueue("t2")
 	a := h.newPod("pool-0")
@@ -194,7 +195,8 @@ func TestLeaseIsRecordedAndReleasedOnCompleteOrFail(t *testing.T) {
 	// An idle pod takes new work of its workspace, the one idle the shortest
 	// time first, and the old task is no longer its own.
 	h.upstream.enqueue("t3")
-	if got := a.claimBatch(); !slices.Equal(got, []string{"t3"}) {
+	// An idle pod is paused: it takes t3 once resumed.
+	if got := a.claimUntil("t3"); !slices.Equal(got, []string{"t3"}) {
 		t.Fatalf("want t3 after release, got %v", got)
 	}
 	if status := a.report("t1", "progress"); status != http.StatusForbidden {

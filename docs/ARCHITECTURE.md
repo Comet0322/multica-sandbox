@@ -27,7 +27,7 @@ Terms follow [GLOSSARY.md](../GLOSSARY.md). How to run it is in the
 | Task source | `internal/multica/tasksource` | The one daemon Multica sees. Follows the bot account's workspaces, registers a pool and a clean runtime set in each (each under its own daemon ID), heartbeats them, reads their pending lists, claims tasks and reports failures. | Pods, Kubernetes |
 | Core | `internal/core` | Carries out the policy's decisions: acquire, claim, place, hold, delete, fail. Keeps the dispatch record (the pods it holds, every task it claimed from claim to end) in its store, and reconciles it with Multica. | Multica, Kubernetes (it sees tenants, opaque tasks and pod IDs) |
 | Store | `internal/store` | Keeps the dispatch record in Postgres, so a restarted manager takes over from it. Encrypts each task's payload, and keeps it only until the task runs. Holds the one leadership of the replicas, and writes the record only in the term it was elected in. | Multica, Kubernetes |
-| Policy | `internal/policy` | Pure decisions: which department claims next, where a claimed task goes, whether a pod may be created, which pod goes when the budget is full, when holds and idle pods end. | Anything outside itself |
+| Policy | `internal/policy` | Pure decisions: which department claims next, where a claimed task goes, whether a pod may be created, when a pod is paused and resumed, when holds and idle pods end. | Anything outside itself |
 | Pool side | `internal/multica/pool` | Plays the Multica server toward each pod's daemon: authenticates it by its pod token, answers its registration, hands its claim the task the core placed on its pod, and relays its reports and its agents' calls upstream. | The policy |
 | Sandbox service | `internal/sandbox` | Creates pods from the operator's pod template, watches them, keeps the warm pods, deletes pods that do not start in time, and reports lost pods with their reason. At start it adopts the pods the dispatch record holds and deletes the others. | Multica, workspaces, tasks |
 | Manager | `internal/manager`, `cmd/sandbox-manager` | Wires the parts together, reads the settings, serves the admin API and the dispatch page. Runs one replica: a follower, which forwards what it is asked to the leader, until it leads; the only one that works and serves while it does. | |
@@ -42,11 +42,10 @@ package; see [AGENTS.md](../AGENTS.md)).
    reads the pending list of each runtime in each workspace. The policy picks
    the department to claim for by fair share, then its oldest task of the
    highest priority.
-2. **A pod is ready first.** Nothing is claimed without a ready pod: an idle
-   pod of the department (pool runtime), else a warm pod. If there is none,
-   the core asks the sandbox service for one, which creates it from the
-   template; when the budget is full the policy names a pod to delete first.
-   Until a pod is ready the task stays queued in Multica.
+2. **A pod is ready first.** Nothing is claimed without a pod for it: an
+   idle pod of the department (pool runtime) when the budget has room to
+   resume it, else a warm pod. If there is none, the core asks the sandbox
+   service for one. Until a pod is ready the task stays queued in Multica.
 3. **The task is claimed** upstream for that department's runtime of that
    kind. Its **key** is its issue, else its chat session.
 4. **The task is placed.** The policy places it by its kind:
@@ -146,27 +145,24 @@ The next claim goes to the department with a queued task and room under its
 quota that occupies the fewest pods beyond its guarantee per unit of weight;
 between equals, the one whose next task has waited longest. Priority orders
 tasks within one department only. Running tasks are never stopped to
-rebalance: a department over its share gives pods back as its holds and idle
-pods end or are deleted for the budget.
+rebalance: a department over its share gives pods back as its tasks end.
 
 ## Warm pods and the budget
 
-`SANDBOX_MAX_PODS` is the **budget**: every pod counts, warm, starting,
-running, held or idle. `SANDBOX_WARM_PODS` new pods that have served no one
-are kept ready within it, so a claim seldom waits for a pod to start. A warm
-pod belongs to no department or kind until its first task. At least one warm
-pod is kept: the manager learns a workspace's runtimes from a pod's daemon
+`SANDBOX_MAX_PODS` is the **budget**: the pods that run count, warm,
+starting and running. Held and idle pods are **paused** in the sandbox
+service (their files in its object storage, their Kubernetes pod gone), so
+they take no room. `SANDBOX_WARM_PODS` new pods that have served no one are
+kept ready within it, so a claim seldom waits for a pod to start. A warm pod
+belongs to no department or kind until its first task. At least one warm pod
+is kept: the manager learns a workspace's runtimes from a pod's daemon
 registering them.
 
-When a pod is needed and the budget is full, the policy deletes, in order:
-
-1. an idle pool runtime pod;
-2. a held pool runtime pod;
-3. a held clean pod;
-
-taking it from the department furthest over its share, and never a pod within
-another department's guarantee. A hold is therefore kept as long as possible,
-never guaranteed.
+A task placed on a held or idle pod resumes it, which needs a pod: room in
+the budget, or the warm pod the task was claimed against, which is deleted to
+make room. Nothing else is deleted for the budget: a full budget waits for a
+running task to end. A hold lasts until its timeout or the service's
+`paused_ttl`; a resume that fails gives the task a fresh pod.
 
 A pod that has not started (its daemon has not called in) within
 `SANDBOX_POD_START_TIMEOUT`, or whose image cannot be pulled, is deleted, and
@@ -202,7 +198,7 @@ Multica, which the daemon passes to the agent unchanged.
 | One task per pod | Each task gets its own memory limit; one task running out of memory ends only itself. Kubernetes packs pods onto nodes by their requests. | A pod's fixed overhead (the daemon and `tini`) per running task, and a pod start when no ready pod is at hand. |
 | The manager creates pods through the Kubernetes API | Pods are sized and placed by Kubernetes; the pod count follows demand within the budget. | The manager needs rights on pods in its namespace, and the namespace's admission policies apply to every pod. |
 | Pods are deleted, never cleaned for reuse | Nothing of a pod outlives it; no reset logic to trust. | Work an agent did not push is lost with the pod. |
-| Holds by key | A handoff within a squad finds the previous agent's unpushed work while the pod is held. | Held pods count against the budget, and a hold may be dropped when the budget is full. |
+| Holds by key, paused | A handoff within a squad finds the previous agent's unpushed work for as long as the pod is held, at the cost of storage only. | The key's next task waits for a resume (a new pod and its files restored); a resume that fails loses the unpushed work. |
 | Pool runtime pods shared within a department | Fewer pod starts; an issue's later tasks may reuse a warm cache. | Another issue of the department may see files left on the pod; the clean runtime exists for work that must not. |
 | Warm pods | Claims rarely wait for a pod to start. | Pods that use their requests while serving no one. |
 | The dispatch record in Postgres | A restart, or a crash, fails no task: running tasks run on, a task not started yet is handed again, and failure reports are sent until Multica takes them. Pods need no `patch` verb. | The manager needs a database and a payload key. While the database cannot be written, nothing is claimed and no pod is handed a new task. |

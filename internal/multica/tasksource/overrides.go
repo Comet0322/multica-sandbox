@@ -18,8 +18,8 @@ import (
 // WorkspaceOverride replaces pool defaults for one workspace. A field left out
 // keeps the pool default.
 type WorkspaceOverride struct {
-	// HoldTimeout is how long a pod is held for its task's key once the task
-	// ended (SANDBOX_HOLD_TIMEOUT); 0 holds nothing.
+	// HoldTimeout is how long a pod is held, paused, for its task's key once
+	// the task ended (SANDBOX_HOLD_TIMEOUT); 0 holds nothing.
 	HoldTimeout *time.Duration `yaml:"hold_timeout"`
 	// Quota overrides SANDBOX_POOL_QUOTA; 0 means no cap.
 	Quota *int `yaml:"quota"`

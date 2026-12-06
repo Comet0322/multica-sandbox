@@ -31,6 +31,12 @@ func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire b
 			c.placeLocked(d)
 		case policy.Delete:
 			c.handBackLocked(d)
+		case policy.Pause:
+			c.log.Info("pod paused for its key", "pod_id", d.Pod, "task_id", d.Task)
+			c.calls = append(c.calls, poolCall{pod: d.Pod, resume: false})
+		case policy.Resume:
+			c.log.Info("paused pod resumed for its task", "pod_id", d.Pod)
+			c.calls = append(c.calls, poolCall{pod: d.Pod, resume: true})
 		case policy.Fail:
 			t := c.taskLocked(d.Task)
 			if t == nil {

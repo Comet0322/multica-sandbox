@@ -6,8 +6,9 @@ import (
 )
 
 // Fair sharing between tenants. A pod never serves another tenant, so
-// tenants share the pods in whole pods: a tenant occupies its running, held
-// and idle pods, and the warm pods its claims in flight were made against.
+// tenants share the pods in whole pods: a tenant occupies its running pods
+// and the pods its claims in flight were made against. Its held and idle
+// pods are paused: they run no pod and occupy nothing.
 //
 // Each tenant has a guarantee and a weight (TenantSettings):
 //
@@ -19,23 +20,22 @@ import (
 //     goes to the tenant with the least occupancy beyond its guarantee per
 //     unit of weight. Priority and age order tasks within one tenant only.
 //
-// Running tasks are never preempted. When the budget is full, the held and
-// idle pods of the tenant furthest over its share go first (see victim), and
-// never a pod within a tenant's guarantee for another tenant.
+// Running tasks are never preempted, and nothing else needs to go: a full
+// budget waits for a running task to end.
 
 // weightOf is a tenant's weight; zero counts as one.
 func weightOf(s TenantSettings) int { return max(s.Weight, 1) }
 
 // occupiedBy reports whether a pod counts toward a tenant's occupancy.
 func occupiedBy(pd *podState, tenant string) bool {
-	if pd.tenant != "" {
+	if pd.phase == PhaseRunning {
 		return pd.tenant == tenant
 	}
 	return pd.claim != nil && pd.claim.target.Tenant == tenant
 }
 
 // occupied reports whether a pod counts toward some tenant's occupancy.
-func occupied(pd *podState) bool { return pd.tenant != "" || pd.claim != nil }
+func occupied(pd *podState) bool { return pd.phase == PhaseRunning || pd.claim != nil }
 
 // occupiedPods counts the pods a tenant occupies.
 func (p *Policy) occupiedPods(tenant string) int {
@@ -139,70 +139,14 @@ func (p *Policy) fairOrder(heads map[Target]Pending) []Target {
 	return order
 }
 
-// mayDelete reports whether a held or idle pod of tenant victim may be
-// deleted for a task of tenant taker: a tenant may give up its own, and
-// another's while that tenant occupies more pods than its guarantee.
-func (p *Policy) mayDelete(victim, taker string, g map[string]int) bool {
-	return victim == taker || p.occupiedPods(victim) > g[victim]
-}
-
-// victim is the pod to delete when the budget is full and a task of taker
-// needs a pod; nil when none may go. Idle pool runtime pods go first, then held pool
-// pods, then held clean pods; within each, the pod of the tenant furthest
-// over its share, then the one held or idle longest. A pod a claim in flight
-// was made against is left alone. take says the taker may take a pod
-// nobody occupies; when it may not, only its own pods may go.
-func (p *Policy) victim(taker string, take bool) *podState {
-	g := p.guarantees()
-	rank := func(pd *podState) int {
-		switch {
-		case pd.phase == PhaseIdle:
-			return 1
-		case pd.phase == PhaseHeld && pd.kind == KindPool:
-			return 2
-		case pd.phase == PhaseHeld:
-			return 3
-		}
-		return 0
-	}
-	var best *podState
-	for _, pd := range p.sortedPods() {
-		if rank(pd) == 0 || pd.claim != nil || !p.mayDelete(pd.tenant, taker, g) || (!take && pd.tenant != taker) {
-			continue
-		}
-		if best == nil {
-			best = pd
-			continue
-		}
-		if c := cmp.Compare(rank(pd), rank(best)); c != 0 {
-			if c < 0 {
-				best = pd
-			}
-			continue
-		}
-		if pd.tenant != best.tenant {
-			if c := compareShares(p.shareOf(pd.tenant, g), p.shareOf(best.tenant, g)); c != 0 {
-				if c > 0 {
-					best = pd
-				}
-				continue
-			}
-		}
-		if pd.since.Before(best.since) {
-			best = pd
-		}
-	}
-	return best
-}
-
 // ShareInfo is a tenant's fair share, for the inventory.
 type ShareInfo struct {
 	Tenant string
 	// Guarantee and Weight are as configured; GuaranteeInEffect is the
 	// guarantee scaled to the budget.
 	Guarantee, GuaranteeInEffect, Weight int
-	// Occupied are the pods the tenant occupies; Holding and Idle those of
-	// them held and idle.
+	// Occupied are the pods the tenant occupies; Holding and Idle its held
+	// and idle pods, paused, which occupy nothing.
 	Occupied, Holding, Idle int
 	// Target is the number of pods the tenant would occupy if every tenant
 	// with work were given its share (see Shares).

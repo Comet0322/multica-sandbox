@@ -23,7 +23,7 @@ shows the manager's runtimes online.
 
   ```yaml
   <workspace-slug>:
-    hold_timeout: 10m   # how long a pod waits for the issue's next task
+    hold_timeout: 12h   # how long a pod waits, paused, for the issue's next task
     guarantee: 1        # pods kept for the department even when idle
     weight: 1           # its share of the pods beyond the guarantees
     quota: 4            # the most pods its running tasks may take; 0 is no cap
@@ -87,12 +87,13 @@ behind is deleted when its hold and idle time end, or for the budget.
 Tell the department's squads, before the move:
 
 - **A handoff on the same pod works as before** while the pod is held for the
-  issue: the next agent finds the previous one's branch in the pod's repo
-  cache, unpushed or not.
-- **A handoff across pods needs a push.** When the hold has ended, or the pod
-  was deleted for the budget, the next task lands on another pod and sees only
-  what the previous agent pushed through the git MCP. An agent that hands work
-  on should push it before it ends.
+  issue: the pod is paused between the two tasks and resumed for the next
+  one, which finds the previous one's files (the runtime's `snapshot`:
+  workspaces, `.claude`, caches), unpushed or not.
+- **A handoff across pods needs a push.** When the hold has ended, or the
+  pod's pause or resume failed, the next task lands on another pod and sees
+  only what the previous agent pushed through the git MCP. An agent that
+  hands work on should push it before it ends.
 - **Pool runtime pods are shared within the department.** After its hold, a pool runtime pod
   may serve another issue of the same department, even another person's, and
   that task sees the files left there. Work that must not be seen that way

@@ -76,34 +76,6 @@ func TestAHandoffLandsOnTheHeldPod(t *testing.T) {
 	}
 }
 
-func TestAHeldPodIsDeletedForTheBudgetBeforeAnythingIsClaimed(t *testing.T) {
-	r := newRig(t, core.Config{HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
-	r.pool.add("p1", "A")
-	r.source.addTask("A", policy.KindPool, "t1", "issue:1", "alice", 0)
-	r.dispatch()
-	r.next("p1")
-	r.core.TaskEnded("p1", "t1", "pod reported complete")
-
-	r.source.addTask("A", policy.KindPool, "t2", "issue:2", "alice", 0)
-	r.dispatch()
-	if _, backs := r.pool.snapshot(); !slices.Equal(backs, []string{"p1 the pod budget is full"}) {
-		t.Fatalf("hand-backs %v", backs)
-	}
-	if claims, _, _ := r.source.snapshot(); len(claims) != 1 {
-		t.Fatalf("claims %v: nothing is claimed for t2 before a pod is ready", claims)
-	}
-	r.dispatch()
-	if claims, _, _ := r.source.snapshot(); len(claims) != 1 {
-		t.Fatalf("claims %v while the new pod starts", claims)
-	}
-
-	r.pool.ready("p1")
-	r.dispatch()
-	if got := r.next("p1"); got != "t2" {
-		t.Fatalf("p1 picked up %q, want t2", got)
-	}
-}
-
 func TestAClaimThatReturnsNothingLeavesThePodWarm(t *testing.T) {
 	r := newRig(t, core.Config{}, tenant("A", policy.TenantSettings{}))
 	r.pool.add("p1", "A")

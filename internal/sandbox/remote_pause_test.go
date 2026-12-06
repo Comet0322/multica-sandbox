@@ -117,6 +117,17 @@ func TestRemoteReportsAFailedResumeOrPauseLost(t *testing.T) {
 			if f.Has(string(id)) {
 				t.Fatal("the sandbox was kept")
 			}
+			// A listing taken before the call landed does not call again,
+			// so a resume the service gave up on is not retried.
+			asked := 0
+			for _, c := range f.Calls() {
+				if c == "POST /"+name+" "+string(id) {
+					asked++
+				}
+			}
+			if asked != 1 {
+				t.Fatalf("%s asked %d times: %v", name, asked, f.Calls())
+			}
 		})
 	}
 }

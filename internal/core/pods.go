@@ -39,6 +39,12 @@ type handBack struct {
 	why HandBack
 }
 
+// poolCall is a pause, or a resume, the policy decided for a held pod.
+type poolCall struct {
+	pod    string
+	resume bool
+}
+
 // PodLost tells the core a pod it holds went silent.
 func (c *Core) PodLost(id, why string) {
 	c.podGone(id, why, podLost(id, why))
@@ -144,20 +150,54 @@ func (c *Core) handBackLocked(d policy.Delete) {
 }
 
 // settle carries out what decisions taken under c.mu left for the network:
-// it hands the pods back to the pool and sends the failure reports whose
-// rows are written. Callers invoke it without holding c.mu.
+// it hands the pods back to the pool, has it pause and resume pods, and
+// sends the failure reports whose rows are written. Callers invoke it
+// without holding c.mu.
 func (c *Core) settle(ctx context.Context) {
-	c.mu.Lock()
-	backs := c.handBacks
-	c.handBacks = nil
-	reports := c.releaseLocked(true)
-	c.mu.Unlock()
-	for _, b := range backs {
-		if err := c.pool.HandBack(context.WithoutCancel(ctx), b.id, b.why); err != nil {
-			c.log.Error("hand a pod back to the pool", "pod_id", b.id, "error", err)
+	for {
+		c.mu.Lock()
+		backs, calls := c.handBacks, c.calls
+		c.handBacks, c.calls = nil, nil
+		reports := c.releaseLocked(true)
+		c.mu.Unlock()
+		if len(backs)+len(calls)+len(reports) == 0 {
+			return
 		}
+		for _, b := range backs {
+			if err := c.pool.HandBack(context.WithoutCancel(ctx), b.id, b.why); err != nil {
+				c.log.Error("hand a pod back to the pool", "pod_id", b.id, "error", err)
+			}
+		}
+		for _, call := range calls {
+			c.callPool(context.WithoutCancel(ctx), call)
+		}
+		c.sendReports(ctx, reports)
 	}
-	c.sendReports(ctx, reports)
+}
+
+// callPool has the pool pause or resume a pod. A pod that will not pause (the
+// pool cannot, or the service refused) is handed back and forgotten: its key
+// starts fresh next time, and a task placed on it meanwhile waits for another
+// pod. A resume that fails is reported by the pool as the pod lost.
+func (c *Core) callPool(ctx context.Context, call poolCall) {
+	if call.resume {
+		if err := c.pool.Resume(ctx, call.pod); err != nil {
+			c.log.Warn("resume a paused pod; it is found lost", "pod_id", call.pod, "error", err)
+		}
+		return
+	}
+	err := c.pool.Pause(ctx, call.pod)
+	if err == nil {
+		return
+	}
+	why := "it could not be paused: " + err.Error()
+	c.log.Info("pod not paused; handed back", "pod_id", call.pod, "error", err)
+	c.mu.Lock()
+	if c.held[call.pod] != nil {
+		c.handBacks = append(c.handBacks, handBack{id: call.pod, why: HandBack{Reason: why}})
+		c.podGoneLocked(call.pod, why, podLost(call.pod, why))
+	}
+	c.mu.Unlock()
 }
 
 // healHeldLocked forgets the held pods the pool no longer lists as held,
