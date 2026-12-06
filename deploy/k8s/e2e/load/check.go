@@ -311,10 +311,18 @@ func checkExactlyOnce(h *History, v *Verdict) Criterion {
 			problems = append(problems, fmt.Sprintf(format, args...))
 		}
 	}
-	completed, simFailed, bad := 0, 0, 0
+	completed, simFailed, bad, cutOff := 0, 0, 0, 0
 	for _, t := range h.Tasks {
 		tasksOf[t.Issue]++
 		w, _ := h.workspace(t.WS)
+		// A run whose drain ran out stops with tasks still queued or
+		// running; the drained rule fails for them. They are cut off, not
+		// lost, as long as no pod started one twice.
+		if !h.Run.Drained && (t.Status == "queued" || t.Status == "dispatched" || t.Status == "running") &&
+			(!t.InRecord || t.RecState != "ended") && t.Execs <= 1 {
+			cutOff++
+			continue
+		}
 		switch {
 		case t.Status == "completed":
 			completed++
@@ -366,8 +374,12 @@ func checkExactlyOnce(h *History, v *Verdict) Criterion {
 	v.Counts["issues"], v.Counts["follow_ups"], v.Counts["tasks"] = issues, follows, len(h.Tasks)
 	v.Counts["completed"], v.Counts["failed_simulated"] = completed, simFailed
 	v.Counts["coalesced"] = issues + follows - len(h.Tasks)
+	v.Counts["cut_off"] = cutOff
 	m := fmt.Sprintf("%d issues and %d follow-ups made %d tasks (%d follow-ups folded into a queued task); %d completed, %d failed as simulated, %d problems",
 		issues, follows, len(h.Tasks), issues+follows-len(h.Tasks), completed, simFailed, bad)
+	if cutOff > 0 {
+		m += fmt.Sprintf("; %d still queued or running when the drain ran out (not judged)", cutOff)
+	}
 	if len(problems) > 0 {
 		m += ": " + strings.Join(problems, "; ")
 	}
@@ -389,8 +401,8 @@ func checkNotStopped(h *History) Criterion {
 	reasons := map[string]int{}
 	bad := 0
 	for _, t := range h.Tasks {
-		if !t.InRecord {
-			continue
+		if !t.InRecord || !h.Run.Drained && t.RecState != "ended" {
+			continue // cut off by the drain, still running
 		}
 		reasons[t.EndReason]++
 		r := t.EndReason

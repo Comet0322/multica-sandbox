@@ -240,13 +240,14 @@ func (c Chart) SVG() template.HTML {
 		fmt.Fprintf(&b, `<line class="ref" x1="%d" x2="%.1f" y1="%.1f" y2="%.1f"/><text class="reflabel" x="%.1f" y="%.1f" text-anchor="end">%s</text>`,
 			padL, padL+pw, y, y, padL+pw-4, y-4, html.EscapeString(h.Label))
 	}
-	for _, m := range c.Marks {
+	for i, m := range c.Marks {
 		if m.X < xmin || m.X > xmax {
 			continue
 		}
+		// Labels step down in turn: events often come seconds apart.
 		x := sx(m.X)
 		fmt.Fprintf(&b, `<line class="mark" x1="%.1f" x2="%.1f" y1="%d" y2="%.1f"/><text class="marklabel" x="%.1f" y="%d">%s</text>`,
-			x, x, padT, padT+ph, x+3, padT+22, html.EscapeString(m.Label))
+			x, x, padT, padT+ph, x+3, padT+24+14*(i%3), html.EscapeString(m.Label))
 	}
 	fmt.Fprintf(&b, `<line class="cross" x1="0" x2="0" y1="%d" y2="%.1f" visibility="hidden"/>`, padT, padT+ph)
 	b.WriteString(`</svg><div class="legend">`)
