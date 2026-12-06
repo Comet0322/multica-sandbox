@@ -100,3 +100,74 @@ Found on the way and fixed: a task placed before a restart could be handed to a 
 Evidence (`/tmp/verify-sandbox-manager/ha-leader/`): `20261206T035130Z-scenarios` (kind), `20261206T035609Z-scenarios` (sandbox service), `20261206T035931Z-failover` (kind), `20261206T040159Z-failover` (sandbox service), all exit 0 with nothing left behind.
 
 Not proven here: the in-cluster Service and kubelet probes (the harness's `service-proxy` stands in), a rollout of the two-replica Deployment, and a leader stepping down on its own clock against a real database outage (unit-tested with a fake elector only).
+
+## Follow-up: both replicas Ready, the follower forwards
+
+Status: done on `follower-forwards` (from `3c099fc`, `company-deploy-stack`).
+
+The problem: `/readyz` meant "this replica leads", so the follower was never Ready. `kubectl rollout status` never finished, the Deployment ended in `ProgressDeadlineExceeded`, and Argo CD showed it degraded while it worked. Decided by the operator: the follower forwards every request it gets to the leader, as a standby of Vault or Consul does, rather than the leader labelling its pod for the Service. With the sandbox service the manager uses no Kubernetes API at all, and forwarding keeps it so.
+
+### The data shape
+
+The leader row gains where the leader is reached, by listener (migration `00003_leader_addresses.sql`):
+
+```
+leader(..., addresses jsonb NOT NULL DEFAULT '{}')   -- {"pods": "10.244.0.7:8790", "admin": "127.0.0.1:8791"}
+```
+
+| Operation | Statement |
+| --- | --- |
+| Acquire | as before, and `addresses = $3`: written with every acquisition, in the same statement |
+| Leader | `SELECT holder, addresses FROM leader WHERE name='manager' AND expires_at > now() AND holder <> $me`: the other replica that leads, or none |
+
+A listener's address is where it listens, with `SANDBOX_MANAGER_REPLICA_HOST` (the pod's IP from `status.podIP`; the hostname by default) in place of an unspecified IP. A follower reads `Leader` after each failed `Acquire`, every second, and keeps the answer in memory; no request reads the database.
+
+### What forwards
+
+Both listeners, through `httputil.ReverseProxy` (`internal/manager/forward.go`), which carries a websocket upgrade, so the pods' wake sockets forward too:
+
+- the pod listener: the pods' daemon API, the wake socket, the agents' relays (`mat_` tokens), at the leader's pod IP and port 8790;
+- the admin listener: at the leader's admin address. It listens on loopback in a pod of its own, the same address as the follower's: a follower never forwards to an address of its own, and answers 503 naming the leader. Reach the leader's admin API with `kubectl port-forward pod/<leader>`.
+
+`/healthz` and `/readyz` are never forwarded: they are each replica's own.
+
+### No leader, takeover, loops
+
+| Situation | A request to a follower |
+| --- | --- |
+| a leader is named and answers | forwarded, the answer relayed |
+| nobody leads (no live leadership) | waits; served by this replica once it has taken over, or forwarded once another leads |
+| the named leader cannot be reached (killed, its lease not expired yet) | waits, retried every 250 ms; then as above |
+| this replica takes over | waits for the takeover, then served here (as PR1 made requests wait during a takeover: a refused registration holds a daemon back 60 s) |
+| the leader answers that it does not lead (it steps down) | sent again to the next leader, or served here |
+| nothing of the above within twice the TTL (30 s), its own takeover not counted | 503 |
+
+The request body is kept in memory up to 1 MiB so it can be sent again or served here; a larger one is forwarded once, as it streams, and a failure is 502.
+
+Loops: a forwarded request carries `Sandbox-Manager-Forwarded`; a replica that does not lead answers it with 503 and `Sandbox-Manager-Not-Leader` and never forwards it again (one hop at most). A follower never forwards to the replica the row names when that is itself (`Leader` excludes it: a replica restarted under its own name acquires at once anyway), nor to an address of its own.
+
+### Readiness
+
+`/readyz` means "this replica can serve":
+
+| Replica | `/readyz` |
+| --- | --- |
+| leading | 200 `ok`, or 200 `degraded` with why (unchanged: a degraded leader stays Ready and observable) |
+| taking over | 200 `taking over` (requests wait for it) |
+| following, reads the leadership | 200 `{"status":"follower","leader":<name>,"forwarded":<n>}` |
+| following, cannot read the database | 503 |
+| stepping down | 503 |
+
+`/healthz` stays liveness. The leader's own problems show in its `/readyz`, the inventory and the dispatch page, which the follower forwards (where it can reach the admin listener).
+
+### Deployment
+
+`maxSurge: 1, maxUnavailable: 0`: each new replica is Ready (a follower) before an old one stops; the old leader releases as it stops and a new one takes over within a second. `kubectl rollout status` finishes. The replicas reach each other on port 8790. No PodDisruptionBudget yet, though one with `minAvailable: 1` now works.
+
+### Verification
+
+- Store, against Postgres: the leader's addresses read by the other replica, none after a release or the TTL, never itself.
+- `Replica` with a fake elector and fake leaders: a follower is Ready and forwards a pod's call and a websocket to the leader; a forwarded request is never forwarded again; never to its own address; a call that waits while the leader cannot be reached is served by the follower once it takes over, body intact; a forward to a replica stepping down goes to the next leader; a follower that cannot read the database is not Ready; with nobody leading a call is refused after twice the TTL.
+- e2e `failover`, both modes, the proxy now routing to any Ready replica in turn: both Ready, the follower's forwarded count and its admin API answering the leader's inventory, then the leader killed and the rolling restart as before.
+- e2e `company`: both replicas Ready and both endpoints, `kubectl rollout status` finishing, the leader deleted during a task, a rollout restart with tasks queued.
+- `e2e.sh scenarios` in both modes.

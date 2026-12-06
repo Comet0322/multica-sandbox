@@ -21,7 +21,7 @@ deploy/company/
 
 | Deployment | Replicas | What it needs | Rights in Kubernetes |
 | --- | --- | --- | --- |
-| `sandbox-manager` | 2, one leading (the leader alone is Ready and behind the Service; `docs/DEPLOYMENT.md`, "Two replicas, one leader"); RollingUpdate at 100%/100%; no PodDisruptionBudget | Multica's backend, the sandbox service's API, its Postgres database | none: no service account token |
+| `sandbox-manager` | 2, one leading; both Ready and behind the Service, the follower forwarding to the leader (`docs/DEPLOYMENT.md`, "Two replicas, one leader"); RollingUpdate 1/0; no PodDisruptionBudget yet | Multica's backend, the sandbox service's API, its Postgres database; each other on the pod port 8790 | none: no service account token |
 | `multica-sandbox-gateway` | 2, stateless, either serves; RollingUpdate 1/0; PodDisruptionBudget `minAvailable: 1` | Multica's database (read-only), the key table (read-only), LiteLLM, GitLab | none: no service account token |
 
 The locked pods reach the manager at `http://sandbox-manager.<namespace>.svc:8080`
@@ -98,22 +98,25 @@ has no seal key, no key database to migrate and no `key` subcommand.
    The client key it issues to the manager is `sandbox-service-key`.
 3. **The secrets** above, in this namespace.
 4. **Apply:** `kubectl apply -k <your overlay>`, then
-   `kubectl rollout status deploy/multica-sandbox-gateway`, and for the
-   manager `kubectl get pods -l app.kubernetes.io/name=sandbox-manager`: both
-   Running, one Ready (the leader), the other Running but not Ready. Not
-   `kubectl rollout status deploy/sandbox-manager`: it waits for every
-   replica to be available, which the follower never is, so it never
-   finishes, and the Deployment reads 1/2 ready and, after
-   `progressDeadlineSeconds` (600 s), `ProgressDeadlineExceeded`. A tool
-   that judges health by those (Argo CD) shows the manager degraded while
-   it works.
+   `kubectl rollout status deploy/multica-sandbox-gateway` and
+   `kubectl rollout status deploy/sandbox-manager`: both finish, both
+   Deployments read 2/2 ready, and Argo CD shows them Healthy. The
+   manager's follower is Ready too: it forwards what it gets to the leader.
+   The two manager pods reach each other on port 8790; if a NetworkPolicy
+   guards this namespace, allow it.
 5. **Check:** `kubectl get endpointslices -l kubernetes.io/service-name=sandbox-manager`
-   lists the leader alone; an issue assigned to an agent on one of the
+   lists both manager pods; an issue assigned to an agent on one of the
    manager's runtimes (named `<agent CLI> (Managed Sandbox)`) runs on a
-   locked pod.
+   locked pod. Which pod leads: its `/readyz` says `ok` (or `degraded`, with
+   why), the follower's says `follower` and names the leader
+   (`kubectl get --raw /api/v1/namespaces/<namespace>/pods/<pod>:8790/proxy/readyz`,
+   or the log line `leading: serving`). The admin API is each pod's
+   loopback: `kubectl port-forward pod/<the leader> 8791`; the follower's
+   answers 503 naming the leader.
 
-A rollout of either is `kubectl apply -k` again; the manager's hands the
-leadership over in about a second (`docs/DEPLOYMENT.md`).
+A rollout of either is `kubectl apply -k` again; the manager's replaces one
+replica at a time and hands the leadership over in about a second
+(`docs/DEPLOYMENT.md`).
 
 ## Rights
 

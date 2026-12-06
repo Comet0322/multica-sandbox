@@ -30,7 +30,7 @@ Terms follow [GLOSSARY.md](../GLOSSARY.md). How to run it is in the
 | Policy | `internal/policy` | Pure decisions: which department claims next, where a claimed task goes, whether a pod may be created, which pod goes when the budget is full, when holds and idle pods end. | Anything outside itself |
 | Pool side | `internal/multica/pool` | Plays the Multica server toward each pod's daemon: authenticates it by its pod token, answers its registration, hands its claim the task the core placed on its pod, and relays its reports and its agents' calls upstream. | The policy |
 | Sandbox service | `internal/sandbox` | Creates pods from the operator's pod template, watches them, keeps the warm pods, deletes pods that do not start in time, and reports lost pods with their reason. At start it adopts the pods the dispatch record holds and deletes the others. | Multica, workspaces, tasks |
-| Manager | `internal/manager`, `cmd/sandbox-manager` | Wires the parts together, reads the settings, serves the admin API and the dispatch page. Runs one replica: a follower until it leads, the only one that works and serves while it does. | |
+| Manager | `internal/manager`, `cmd/sandbox-manager` | Wires the parts together, reads the settings, serves the admin API and the dispatch page. Runs one replica: a follower, which forwards what it is asked to the leader, until it leads; the only one that works and serves while it does. | |
 | Pod | `deploy/Dockerfile.pod` | `tini` and the stock daemon, which runs one agent CLI per task as a non-root user. | The manager's internals |
 
 The import rules that keep these apart are tested (`imports_test.go` in each
@@ -97,18 +97,24 @@ first read sees every write of the term before. The core knows none of this:
 its store's write answers `ErrDeposed`, and the manager stops.
 
 ```
-follower ──acquired──► taking over ──record, pods, workspaces, leases──► leading (Ready)
-    ▲                       │                                               │
-  start                     └────────────► stepping down ◄──────────────────┘
-                                  SIGTERM: flush, release │ deposed │ not renewed for 10 s
+follower ──acquired──► taking over ──record, pods, workspaces, leases──► leading
+(forwards)                  │                                               │
+    ▲                       └────────────► stepping down ◄──────────────────┘
+  start                           SIGTERM: flush, release │ deposed │ not renewed for 10 s
                                                           ▼
                                                         exit
 ```
 
-Only the leader is Ready, so the Service sends the pods' daemons and the
-agents' relays to it alone; the follower makes no call to Multica or
-Kubernetes. Readiness is the leadership alone: a leader that cannot reach
-Multica stays Ready, so its pods still reach it, and says it is degraded.
+Both replicas are Ready and behind the Service. The leader records in its row
+where it is reached, by listener; the follower reads it every second and
+forwards every request it gets there (`internal/manager/forward.go`), the
+pods' wake sockets included, and makes no call to Multica or Kubernetes. A
+request is forwarded once at most and never to the follower's own address;
+while nobody leads or the leader cannot be reached it waits, and the
+follower that takes over meanwhile serves it. Readiness means the replica
+can serve: a leader that cannot reach Multica stays Ready, so its pods still
+reach it, and says it is degraded; a follower is Ready while it reads the
+leadership from the database.
 
 ## Pool and clean runtimes
 
@@ -200,6 +206,6 @@ Multica, which the daemon passes to the agent unchanged.
 | Pool runtime pods shared within a department | Fewer pod starts; an issue's later tasks may reuse a warm cache. | Another issue of the department may see files left on the pod; the clean runtime exists for work that must not. |
 | Warm pods | Claims rarely wait for a pod to start. | Pods that use their requests while serving no one. |
 | The dispatch record in Postgres | A restart, or a crash, fails no task: running tasks run on, a task not started yet is handed again, and failure reports are sent until Multica takes them. Pods need no `patch` verb. | The manager needs a database and a payload key. While the database cannot be written, nothing is claimed and no pod is handed a new task. |
-| Two replicas, one leader in Postgres | Losing the leader's node costs a gap bounded by the 15-second lease instead of minutes until the pod is rescheduled; a stop hands over within a second, and a leader restarted in its pod takes back over at once. No Kubernetes Lease, so no right beyond pods. | The follower never serves, so a rollout replaces both replicas at once. A leader whose process is killed outright while its pod goes too leaves a gap of up to the lease, where Kubernetes would have started one replica's new pod in a second or two. Pods' progress messages during a gap are lost. |
+| Two replicas, one leader in Postgres | Losing the leader's node costs a gap bounded by the 15-second lease instead of minutes until the pod is rescheduled; a stop hands over within a second, and a leader restarted in its pod takes back over at once. No Kubernetes Lease, so no right beyond pods. | A follower serves by forwarding to the leader, one more hop for the requests the Service sends it. A leader whose process is killed outright while its pod goes too leaves a gap of up to the lease, where Kubernetes would have started one replica's new pod in a second or two. Pods' progress messages during a gap are lost. |
 | Stock Multica and stock daemon | No fork to maintain; the manager follows Multica's daemon protocol. | The manager depends on that protocol (pinned to v0.11.0 by fixtures) and on Multica's API for workspaces and tasks. |
 | One bot account for every workspace | One credential, one daemon identity, workspaces found by membership. | The PAT is a single point of failure, and a workspace that invites the bot is served by it. |

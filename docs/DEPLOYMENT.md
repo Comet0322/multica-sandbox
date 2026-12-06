@@ -176,8 +176,9 @@ dispatch page and in the log.
 
 `deploy/k8s/manager.yaml` is an example Deployment and Service:
 
-- two replicas, one leading (see [Two replicas](#two-replicas-one-leader)),
-  strategy `RollingUpdate` with `maxSurge` and `maxUnavailable` at 100%;
+- two replicas, one leading and the other forwarding to it (see
+  [Two replicas](#two-replicas-one-leader)), strategy `RollingUpdate` with
+  `maxSurge: 1` and `maxUnavailable: 0`;
 - the service account from `rbac.yaml`, or a kubeconfig mounted from a Secret
   (commented out in the file);
 - the PAT, the database's URL and the payload key from the Secret
@@ -185,11 +186,15 @@ dispatch page and in the log.
   `SANDBOX_PAYLOAD_KEY_FILE`), and the pod template and overrides from the
   ConfigMap `sandbox-manager`;
 - liveness on `/healthz` and readiness on `/readyz` of the pod listener,
-  probed every second: only the leader is Ready, so the Service sends the
-  pods to it alone;
-- the admin API on loopback; reach it with
-  `kubectl port-forward deploy/sandbox-manager 8791`, which picks the Ready
-  replica, and open `http://127.0.0.1:8791/dispatch`. A follower answers 503.
+  probed every second: both replicas are Ready and behind the Service, and
+  the follower forwards what it gets to the leader, at the address the
+  leader recorded with its leadership: its pod IP
+  (`SANDBOX_MANAGER_REPLICA_HOST` from `status.podIP`), port 8790;
+- the admin API on loopback; reach the leader's with
+  `kubectl port-forward pod/<the leader> 8791` and open
+  `http://127.0.0.1:8791/dispatch`. The follower cannot forward to the
+  leader's loopback, so its admin API answers 503 naming the leader, which
+  `kubectl port-forward deploy/sandbox-manager 8791` may pick.
 
 ```bash
 openssl rand -base64 32 >payload-key   # keep it with the database's backups
@@ -239,6 +244,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_MANAGER_CLEAN_DEVICE_NAME` | the clean name | Shown under it. |
 | `SANDBOX_MANAGER_DAEMON_ID` | derived | Daemon ID of the pool runtimes in every workspace; the clean runtimes use it followed by `-clean`. Unset, it is derived from `MULTICA_SERVER_URL` and the bot account, the same on every restart. Changing it registers new runtimes. Both replicas must have the same one, as they do with the same settings: Multica answers another daemon's tasks "not found", which makes the pods kill their agents. |
 | `SANDBOX_MANAGER_REPLICA` | the hostname | Names the replica in the leadership; in Kubernetes the hostname is the pod's name. Two live replicas must never share a name: a replica that starts under the name of the leader takes the leadership over at once, so one restarted in its pod takes over at once instead of waiting for its own lease to expire. Set it when running several managers on one host. |
+| `SANDBOX_MANAGER_REPLICA_HOST` | the hostname | Where the other replica reaches this one, so that it forwards to it while this one leads: the host of every listener that listens on all interfaces (a listener on one address, such as loopback, is reached there). The leader records its listeners' addresses with the leadership. In Kubernetes set it to the pod's IP from `status.podIP`, as the manifests do: the pod's hostname does not resolve from the other pod. |
 | `SANDBOX_POOL_RUNTIME_VISIBILITY` | `public` | Visibility set on the runtimes registered in each workspace. A runtime starts private to its owner, so `public` is what lets every member bind agents to it; `private` leaves sharing to the owner. |
 | `SANDBOX_PROVIDERS` | all | Comma list of agent CLIs exposed as runtimes. Set it to the image's CLIs: a pod could otherwise add runtimes of any type. |
 | `SANDBOX_MODELS` | none | Models the agent settings picker offers, per agent CLI: `claude=claude-sonnet-4-6,claude-opus-4-7;codex=gpt-5.2`, the first of each list the default. For a listed CLI the manager answers the picker with that list at once, and never asks a pod. A CLI not listed is answered from a pod's report, which the manager reuses for ten minutes. Multica keeps the last answer up to a day and asks again when it is a minute old, so the first picker opened after a change can still show the old list. List only models every member can use: the picker is per runtime, not per member, and a model a member's key cannot use fails only when the task runs. Set it whenever the model credential is chosen per task (for example an LLM gateway sidecar that looks up the member's key by the task ID): a pod asked for models has no task, so its report is the CLI's own catalog or its built-in fallback, never what the members can use. |
@@ -277,8 +283,8 @@ errors. Prefer the `_FILE` form with a mounted secret.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_MANAGER_LISTEN` | `:8790` | Pod API listener. Also serves `/healthz` (liveness: always 200) and `/readyz`: 503 on a follower or while the leader takes over; on the leader 200, with `{"status":"ok"}`, or `{"status":"degraded","reason":...}` when no workspace listing succeeded within three sync intervals, the dispatch record cannot be written or pods do not start. A follower answers every other request with 503. |
-| `SANDBOX_POOL_ADMIN_LISTEN` | `127.0.0.1:8791` | Admin listener (see [Admin API](#admin-api-and-dispatch-page)). Not for pods. |
+| `SANDBOX_MANAGER_LISTEN` | `:8790` | Pod API listener. Also serves `/healthz` (liveness: always 200) and `/readyz`, 200 while the replica can serve: on the leader `{"status":"ok"}`, or `{"status":"degraded","reason":...}` when no workspace listing succeeded within three sync intervals, the dispatch record cannot be written or pods do not start; while it takes over `{"status":"taking over"}`; on a follower `{"status":"follower","leader":<its name>,"forwarded":<requests>}`. 503 on a follower that cannot read the leadership from the database, and while a replica steps down. A follower forwards every other request to the leader. |
+| `SANDBOX_POOL_ADMIN_LISTEN` | `127.0.0.1:8791` | Admin listener (see [Admin API](#admin-api-and-dispatch-page)). Not for pods. A follower forwards it to the leader's when it can reach it; on loopback in a pod of its own it cannot, and answers 503 naming the leader. |
 | `SANDBOX_POOL_WAKE_INTERVAL` | `1s` | Dispatch tick. `0` does not turn dispatch off: the tick then runs every second and only the wake socket hints are disabled. |
 | `SANDBOX_POOL_RECONCILE_INTERVAL` | `30s` | Lease reconciliation period; `0` turns it off, and with it the retry of failure reports, which a restart then sends. See [Lease end and reconciliation](#lease-end-and-reconciliation). |
 | `SANDBOX_AUDIT_FILE` | off | JSON Lines audit log, appended (0600). `-` writes to stdout. |
@@ -439,10 +445,11 @@ not manage them:
   `argocd.argoproj.io/` annotations out of the pod template, which the
   manager copies onto every pod.
 - The pods show in the Application's resource tree under the Deployment.
-- The Deployment shows one of its two replicas available: the follower is
-  never Ready. When no pod starts ([broken](#when-no-pod-starts)) or
-  Multica cannot be reached, the leader stays Ready and says why in
-  `/readyz`, the inventory and the dispatch page; Argo CD does not show it.
+- The Deployment shows both replicas available and Healthy: the follower is
+  Ready, forwarding to the leader. When no pod starts
+  ([broken](#when-no-pod-starts)) or Multica cannot be reached, the leader
+  stays Ready and says why in its `/readyz`, the inventory and the dispatch
+  page; Argo CD does not show it.
 - The template is read at start: changing the ConfigMap takes a manager
   restart, for instance by changing an annotation on the Deployment's pod
   template in the same commit.
@@ -546,16 +553,43 @@ version does not read them. To move:
 
 The manager runs as two replicas of one Deployment. They elect one leader in
 the manager's database, in the table `leader`: no Kubernetes Lease, so no
-right beyond pods. Only the leader talks to Multica (to which the replicas
-are one daemon), creates and deletes pods, serves the pods and the admin API,
-and is Ready; the Service sends the pods to it alone. The follower holds a
-database connection, tries to take the leadership every second, and answers
-every request but `/healthz` with 503.
+right beyond pods (none at all with the sandbox service). Only the leader
+talks to Multica (to which the replicas are one daemon), creates and deletes
+pods, and serves the pods and the admin API. Both replicas are Ready and
+behind the Service. The follower holds a database connection, tries to take
+the leadership every second, reads meanwhile who leads and where, and
+forwards every request but `/healthz` and `/readyz` to the leader, the pods'
+wake sockets included, as a standby of Vault or Consul does.
 
+- **Where the leader is.** Taking the leadership, a replica records in the
+  `leader` row the addresses of its two listeners as the other replica
+  reaches them: the pod listener at `SANDBOX_MANAGER_REPLICA_HOST` (the pod's
+  IP) and its port; the admin listener where it listens, loopback by
+  default, which the other pod cannot reach. The replicas must reach each
+  other on the pod port (8790): allow it if a NetworkPolicy guards the
+  manager's namespace.
+- **Forwarding never loops.** A request is forwarded once at most; a
+  replica that does not lead answers one already forwarded with 503, marked
+  so that the follower that sent it tries again. A follower never forwards
+  to an address of its own: its admin API answers 503 naming the leader
+  when the leader's is on loopback.
+- **While no replica can serve.** A request to a follower while nobody
+  leads, while the leader cannot be reached (it died and its leadership has
+  not expired yet) or while the follower takes over waits, rather than being
+  refused (a refused registration holds a pod's daemon back a minute): up to
+  30 seconds, twice the lease, for a leader, and for as long as its own
+  takeover. A follower that takes over meanwhile serves it itself. A request
+  body up to 1 MiB is kept for that; a larger one is forwarded once.
+- **Ready** means the replica can serve: leading (with `ok` or `degraded`,
+  see `/readyz`), taking over, or following while it reads the leadership
+  from the database. Not Ready: a follower that cannot read the database,
+  and a replica stepping down. A degraded leader stays Ready and says why in
+  its own `/readyz`, the inventory and the dispatch page.
 - **Taking over.** A follower takes the leadership once it is free, or 15
   seconds after the leader last renewed it, on the database's clock. It then
-  takes over the dispatch record (see above), lists the workspaces,
-  reconciles the leases, and only then is Ready.
+  takes over the dispatch record (see above), lists the workspaces and
+  reconciles the leases, and only then serves; the requests that came
+  meanwhile wait for it.
 - **Renewing.** The leader renews every 2 seconds. One that could not renew
   for 10 seconds, on its own clock, stops everything and exits, 5 seconds
   before another replica may take over.
@@ -573,22 +607,21 @@ What the gap costs: a running task runs on and reports through the new
 leader (its daemon keeps its completion report and sends it again); the
 progress messages a pod sends during the gap are lost; a task queued in
 Multica waits. Measured on the local kind namespace (`e2e.sh failover`):
-about 15 seconds from killing the leader outright to the follower Ready,
-bounded by the 15-second lease; about a second for a stop.
+about 15 seconds from killing the leader outright to the follower leading,
+bounded by the 15-second lease; under a second for a stop.
 
-A rollout starts the new replicas beside the old ones and stops the old
-ones at once (`maxSurge` and `maxUnavailable` at 100%): a rollout that waited
-for a new replica to be Ready before stopping the leader would wait forever,
-since a follower never is. The old leader releases as it stops, and the first
-new replica to run takes over. For the same reason `kubectl rollout status`
-never finishes on the manager's Deployment, which reads one of two replicas
-available and, past `progressDeadlineSeconds`, `ProgressDeadlineExceeded`:
-check its pods instead (both Running, one Ready). Measured in kind with the
-real Service (scenario `company`): the leader's pod deleted, even with
+A rollout replaces one replica at a time (`maxSurge: 1`,
+`maxUnavailable: 0`): each new replica is Ready as a follower before an old
+one stops; the old leader releases as it stops, and a new replica takes over
+within a second. `kubectl rollout status` finishes, and the Deployment reads
+both replicas available, so Argo CD shows it Healthy. Measured in kind with
+the real Service (scenario `company`): a rollout restart with tasks queued
+finished, every task completed once, and the new leader served about a
+second after the old one released; the leader's pod deleted, even with
 `--grace-period=0 --force`, still gets SIGTERM from the kubelet and hands
-over in one to two seconds. Do not add a PodDisruptionBudget: with the
-follower never Ready, one with `minAvailable: 1` would block draining the
-leader's node.
+over in one to two seconds. With both replicas Ready, a PodDisruptionBudget
+with `minAvailable: 1` would now keep a drain from stopping both at once;
+the manifests have none yet.
 
 ## Pod API authorization
 
@@ -751,8 +784,9 @@ The admin listener serves, read-only:
   creation failures with their reason, each workspace's pods against its
   target, and the latest pod failures with what to do.
 
-`/readyz` on the pod listener is 503 on a follower, and 200 on the leader.
-The leader's answer says `degraded`, with the reason, when no listing
+`/readyz` on the pod listener is 200 on the leader and on a follower that
+reads the leadership (`follower`, naming the leader), 503 on one that
+cannot. The leader's answer says `degraded`, with the reason, when no listing
 succeeded for three sync intervals (a revoked or expired PAT, or Multica
 unreachable), while the
 [dispatch record](#the-dispatch-record-and-a-manager-restart) cannot be
@@ -790,7 +824,8 @@ neither the manager's runtimes nor the tasks running on them.
   task is failed in Multica, which retries the task when it is eligible.
 - **While no replica leads, nothing is dispatched or served.** After the
   leader is killed outright that lasts until its lease runs out (up to 15
-  seconds) and the follower has taken over. Pods' reports wait: the daemon
+  seconds) and the follower has taken over; the follower holds the requests
+  it gets meanwhile and serves them once it has. Pods' reports wait: the daemon
   keeps its complete and fail reports and sends them again for hours, and
   retries its start report for a few seconds. Progress and transcript
   messages a daemon sends meanwhile are lost.

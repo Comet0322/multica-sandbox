@@ -44,15 +44,21 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   encrypted with `SANDBOX_PAYLOAD_KEY_FILE`): a restarted manager knows every
   task it dispatched and its pods; tasks are no longer recovered upstream.
 - Two manager replicas, one leader elected in the manager's database (no
-  Kubernetes Lease): only the leader talks to Multica, runs the pods and is
-  Ready, so the Service sends the pods to it; the follower takes over once
-  the leader's 15-second lease runs out, or within a second when the leader
+  Kubernetes Lease): only the leader talks to Multica and runs the pods.
+  Both replicas are Ready and behind the Service: the follower forwards every
+  request it gets to the leader (the pods' calls and wake sockets, the
+  admin API), at the addresses the leader recorded with its leadership, and
+  holds them while nobody leads; so `kubectl rollout status` finishes and
+  Argo CD shows the Deployment Healthy. The follower takes over once the
+  leader's 15-second lease runs out, or within a second when the leader
   stops. Every write of the dispatch record is fenced by the leader's term.
-  `SANDBOX_MANAGER_REPLICA` names a replica (the hostname by default).
-  `deploy/k8s/manager.yaml` runs two replicas with `RollingUpdate`. Measured
-  in kind: 15 s from killing the leader outright to the follower Ready,
-  about a second for a stop (docs/DEPLOYMENT.md, "Two replicas, one
-  leader"; scenario `failover`).
+  `SANDBOX_MANAGER_REPLICA` names a replica (the hostname by default),
+  `SANDBOX_MANAGER_REPLICA_HOST` says where the other replica reaches it (the
+  pod's IP in the manifests). `deploy/k8s/manager.yaml` runs two replicas
+  with `RollingUpdate` 1/0. Measured in kind: 15 s from killing the leader
+  outright to the follower leading, under a second for a stop
+  (docs/DEPLOYMENT.md, "Two replicas, one leader"; scenarios `failover` and
+  `company`).
 - `deploy/company/`: what the company applies, a kustomize base and an
   example overlay: the manager (two replicas, pods from the sandbox service,
   `SANDBOX_MODELS` with Claude's three models) and the sandbox gateway (two
@@ -95,8 +101,10 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 
 ### Changed
 
-- `/readyz` is the leadership: 503 on a follower or while the leader takes
-  over, 200 on the leader. The leader's problems (no recent workspace
+- `/readyz` means the replica can serve: 200 on the leader, on a replica
+  taking over, and on a follower that reads the leadership from the
+  database (`{"status":"follower","leader":...}`); 503 on a follower that
+  cannot and while a replica steps down. The leader's problems (no recent workspace
   listing, the dispatch record not written, pods that do not start) no longer
   make it unready, so its pods still reach it; `/readyz` reports them as
   `{"status":"degraded","reason":...}`. The Service no longer publishes
@@ -137,6 +145,8 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   tasks tables), applied at start under an advisory lock. The manager needs
   its own Postgres database and a role that owns it.
 - **00002** (`leader`: the one leadership of the replicas, one row).
+- **00003** (`leader_addresses`: where the leader is reached, by listener,
+  written with each acquisition).
 
 ### Compatibility
 
@@ -151,9 +161,11 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 ### Deploying
 
 - From v0.0.1: see "Upgrading" under v0.0.1 below.
-- `deploy/k8s/manager.yaml`: two replicas, `RollingUpdate` with `maxSurge`
-  and `maxUnavailable` at 100%, readiness every second, and the Service
-  without `publishNotReadyAddresses`. A readiness alert on the manager no
+- `deploy/k8s/manager.yaml`: two replicas, `RollingUpdate` with
+  `maxSurge: 1` and `maxUnavailable: 0`, readiness every second, the Service
+  without `publishNotReadyAddresses`, and `SANDBOX_MANAGER_REPLICA_HOST`
+  from `status.podIP`; the replicas reach each other on the pod port 8790.
+  The admin API is each pod's loopback: port-forward to the leader's pod. A readiness alert on the manager no
   longer fires for its problems: watch `/readyz`'s `status`, the inventory
   or the dispatch page.
 - A locked runtime is opt-in: its template names the image's gateway

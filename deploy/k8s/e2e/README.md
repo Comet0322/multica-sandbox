@@ -37,16 +37,18 @@ each on loopback ports of its own (`E2E_REPLICA_A_PORT` 8801 and
 `E2E_REPLICA_A_ADMIN_PORT` 8803, `E2E_REPLICA_B_PORT` 8802 and
 `E2E_REPLICA_B_ADMIN_PORT` 8804), with one database. `deploy/fake/service-proxy`
 stands in for the manager's Service: it listens on the usual pod and admin
-ports and sends each new connection to the replica whose `/readyz` answered
-200 at its last probe, every second, as a Service without
-`publishNotReadyAddresses` does.
+ports and sends each new connection to the replicas whose `/readyz` answered
+200 at its last probe, every second, in turn, as a Service without
+`publishNotReadyAddresses` does. Both are Ready: the follower forwards to
+the leader. Which one leads is in their `/readyz` (`ok` or `degraded` on the
+leader, `follower` on the other).
 
 | Step | What passes |
 | --- | --- |
-| Baseline | One replica, killed (`SIGKILL`) with a task running and started again at once under its name, is Ready again; the gap from the kill is printed. |
-| Failover | With a follower running, the leader is killed (`SIGKILL`) with a task running. The follower is Ready under 20 s later (printed next to the baseline); the task completes, its completion relayed by the new leader, with one task run and one agent comment in Multica. |
+| Baseline | One replica, killed (`SIGKILL`) with a task running and started again at once under its name, leads again; the gap from the kill is printed. |
+| Failover | Both replicas are Ready; the follower names the leader in its `/readyz`, has served pods' calls by forwarding them (its `/readyz` counts them), and its admin API answers the leader's inventory. The leader is killed (`SIGKILL`) with a task running. The follower leads under 20 s later (printed next to the baseline); the task completes, its completion relayed by the new leader, with one task run and one agent comment in Multica. |
 | Rolling restart | With tasks queued in Multica and running, the leader is stopped (`SIGTERM`) and started again, then the other; each handover's gap is printed. Every task completes, each run once. |
-| One leader | From both replicas' logs, their leaderships (acquisition to release, step-down or last line) never overlap, every claim falls within its replica's leadership, and the proxy never saw two replicas Ready. The leaderships are in `state/leaderships`. |
+| One leader | From both replicas' logs, their leaderships (acquisition to release, step-down or last line) never overlap, every claim falls within its replica's leadership, and the proxy sent connections to both replicas. The leaderships are in `state/leaderships`. |
 
 What it does not show: the in-cluster Service and kubelet probes (the proxy
 stands in for them), and a replica restarted by Kubernetes. The scenario
@@ -68,10 +70,10 @@ port, so no other run starts.
 
 | PASS | Proven by |
 | --- | --- |
-| company deploy | two replicas from the base; exactly one Ready, the only endpoint of the Service's EndpointSlice; no pod carries `app.kubernetes.io/managed-by=sandbox-manager` or a service account token |
+| company deploy | two replicas from the base, both Ready and both endpoints of the Service's EndpointSlice; one leads and the other's `/readyz` (through the API server) names it; `kubectl rollout status` finishes; no pod carries `app.kubernetes.io/managed-by=sandbox-manager` or a service account token |
 | company task | a task through Multica completes on a sandbox of the service, one run and one agent comment |
-| company failover | the leader's pod deleted with `--grace-period=0 --force` while a task runs: the gap from the delete to the EndpointSlice listing the new leader Ready, and the task completes, its completion relayed by the new leader |
-| company rollout | `kubectl rollout restart` with tasks waiting in Multica: the gap to a new leader, and every task completes, each run once |
+| company failover | the leader's pod deleted with `--grace-period=0 --force` while a task runs: the gap from the delete to the follower leading, and the task completes, its completion relayed by the new leader |
+| company rollout | `kubectl rollout restart` with tasks waiting in Multica: `kubectl rollout status` finishes and the Deployment reads both replicas available; the gap to a new leader, and the handover from the old leader's release; every task completes, each run once |
 
 The fake agent (`deploy/fake/fake-claude`) stands in for a real CLI: it
 comments on its issue with the hostname, the files earlier tasks left on the

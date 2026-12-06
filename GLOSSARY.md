@@ -25,7 +25,7 @@ The program that acts as a daemon toward the Multica server and as the server to
 _Avoid_: Broker, controller, pool manager
 
 **Leader**:
-The one replica of the manager that works and serves, elected in the manager's database for a term; the other replica, the follower, waits to take over. Every write of the dispatch record is fenced by the leader's term.
+The one replica of the manager that works and serves, elected in the manager's database for a term; the other replica, the follower, forwards what it is asked to the leader and waits to take over. Every write of the dispatch record is fenced by the leader's term.
 _Avoid_: Master, primary, active manager
 
 **Core**:

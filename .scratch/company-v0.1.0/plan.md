@@ -54,6 +54,7 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
 - [ ] Change: one leader elected in Postgres (`UPDATE … WHERE expires_at < now() OR holder = $me RETURNING generation`, TTL 15 s, renew 2 s, the leader stops on its own clock at 10 s without a renewal); every dispatch write checks the generation, so a deposed leader's writes fail and it exits; only the leader is Ready, so the Service sends pods and relays to it; taking over loads the record and reconciles before Ready; SIGTERM hands over at once. Orphan recovery upstream stays removed.
 - [ ] Result: kill the leader with `kubectl delete pod --grace-period=0` during a task: the task finishes and reaches Multica; a rolling restart of both replicas with tasks queued fails none.
 - [ ] Verify: unit (election and fencing with a real Postgres in the store tests; the core with fakes); live: scenario `failover` in both modes, the gap from kill to the new leader Ready measured and printed, target under 20 s; scenarios green. Perf: the failover gap, baseline = one replica's restart time today (measured first).
+- [x] Follow-up `follower-forwards` (operator, 2026-12-06): only the leader Ready left `kubectl rollout status` unfinished and Argo CD showing the manager degraded. Both replicas are now Ready; the follower forwards every request to the leader at the address recorded with the leadership (`.scratch/two-services-with-ha/step-2.md`, "Follow-up").
 
 ### PR2 package-mirror: the locked sandbox reaches packages through a mirror
 
