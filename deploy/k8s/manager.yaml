@@ -13,10 +13,12 @@
 #     --from-file=overrides.yaml=<your overrides file, may be empty>
 #   kubectl apply -f deploy/k8s/manager.yaml -n <namespace>
 #
-# Run exactly one manager per namespace (replicas 1, strategy Recreate): two
-# would act on the same pods and the same dispatch record. Never give the
-# manager's own pod the label app.kubernetes.io/managed-by=sandbox-manager;
-# the manager treats every pod carrying it as one of its own pods.
+# Two replicas, one Deployment per namespace and per database: the replicas
+# elect one leader in the database, and only the leader is Ready, works and
+# serves; the other waits to take over (docs/DEPLOYMENT.md, "Two replicas").
+# Never give the manager's own pod the label
+# app.kubernetes.io/managed-by=sandbox-manager; the manager treats every pod
+# carrying it as one of its own pods.
 apiVersion: v1
 kind: Service
 metadata:
@@ -26,9 +28,9 @@ metadata:
 spec:
   selector:
     app.kubernetes.io/name: sandbox-manager
-  # Pods report their running tasks here even while the manager is not
-  # ready (Multica unreachable, a revoked PAT).
-  publishNotReadyAddresses: true
+  # Only Ready replicas, which is the leader alone: the pods' daemons and the
+  # agents' relays reach it, never the follower. The leader stays Ready while
+  # Multica is unreachable or pods do not start, so the pods still reach it.
   ports:
     # The pod listener, which the pod template's SANDBOX_MANAGER_URL names.
     - name: pods
@@ -42,9 +44,15 @@ metadata:
   labels:
     app.kubernetes.io/name: sandbox-manager
 spec:
-  replicas: 1
+  replicas: 2
+  # The follower is never Ready, so a rollout that waited for a new replica
+  # to be Ready before stopping the leader would wait forever: the new
+  # replicas start beside the old ones, which stop at once; the old leader
+  # releases the leadership as it stops, and a new replica takes over as soon
+  # as it runs.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 100%, maxUnavailable: 100%}
   selector:
     matchLabels:
       app.kubernetes.io/name: sandbox-manager
@@ -96,9 +104,12 @@ spec:
           livenessProbe:
             httpGet: {path: /healthz, port: pods}
             periodSeconds: 15
+          # Ready only while leading: the Service follows the leader within
+          # a second of its taking over.
           readinessProbe:
             httpGet: {path: /readyz, port: pods}
-            periodSeconds: 10
+            periodSeconds: 1
+            failureThreshold: 1
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
