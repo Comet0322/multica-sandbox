@@ -11,7 +11,7 @@ The sandbox service (v0.3.0) pauses a sandbox: it archives the runtime's declare
 
 The dispatch record does not change: a pod row in phase held or idle is a paused sandbox, warm or running a running one. A new leader adopts each with that wanted state, and the pool side brings every sandbox to its wanted state on each listing, asking the service again when nothing is on its way (both calls are idempotent there). A pause or resume the service gives up on, a resumed pod whose daemon does not call in time, and a paused sandbox the service ends (`paused_ttl`, expiry) are reported as the pod lost: a task placed there had not started, so it takes a fresh pod and runs once. The incarnation being paused is never handed a task; a resumed sandbox serves once the service lists its next generation running.
 
-Pod-template mode (`SANDBOX_POD_TEMPLATE`, kind only) cannot pause: its pause fails, so the core hands the pod back, and in that mode nothing is held.
+Pod-template mode (`SANDBOX_POD_TEMPLATE`, kind only) cannot pause: the manager tells the policy so, and in that mode nothing is held; a task's pod ends as one with no key does.
 
 ## Considered options
 

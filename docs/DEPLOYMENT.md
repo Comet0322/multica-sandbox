@@ -352,13 +352,14 @@ took it meanwhile) is refused, and the task is placed again with the budget
 full.
 
 Idle pods keep **running**, in the budget, so a pool task with no key takes
-one with no pod start. When a claim that may take a pod has a queued task,
-the budget is full and the pods starting do not cover the queued work, an
-idle pod is deleted (`idle, its room taken for queued work`): one of a
+one with no pod start. When a claim that may take a pod has a queued task (or
+a task waits for a pod), the budget is full and the pods starting do not
+cover the queued work, an idle pod is deleted (`idle, its room taken for queued work`): one of a
 workspace with nothing queued first, then the one idle longest. A running pod
 is never deleted for the budget: a budget full of running tasks waits for one
 to end. With pod templates (`SANDBOX_POD_TEMPLATE`) nothing can pause, so
-nothing is held: a pod whose task had a key is deleted when its task ends.
+nothing is held: a pod whose task had a key ends as one with no key does (a
+pool pod goes idle, a clean one is deleted).
 
 A **hold** is never guaranteed: the service ends a paused sandbox at its
 `paused_ttl` or its expiry, and a pause or a resume the service gives up on

@@ -98,8 +98,10 @@ idle sandboxes, resumed none, and ran its pods at 77%).
 ## Pod-template mode
 
 It stays, for kind only, and does not pause: `Pause` answers
-`ErrUnsupported`, which the core treats as a failed pause, so in that mode
-every pod is deleted when its task ends and no key is held. What it still
+`ErrUnsupported`, and the manager tells the policy the pool cannot pause
+(`NoPause`), so in that mode no key is held and a task's pod ends as one with
+no key does (amended 2026-12-07, from the review: a failed pause lost the
+pod at every keyed task end). What it still
 proves in kind is a task on a pod and the pod failures it classifies itself
 (out of memory, eviction, image), which the service classifies on its own
 side. Removing it would rewrite every end-to-end scenario at once, blind

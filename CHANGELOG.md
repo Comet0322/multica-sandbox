@@ -35,11 +35,14 @@ The manager on the sandbox service v0.3.0 for what it is built for
   object storage, its pod deleted) and resumed, the next generation under
   the same ID, for the key's next task. When the hold ends, the sandbox is
   deleted. A pause or resume the service gives up on, or a paused sandbox it
-  ends, gives the key a fresh pod; a task placed there runs once.
+  ends, gives the key a fresh pod; a task placed there runs once. A resume
+  has `SANDBOX_POD_START_TIMEOUT` from its call to the service, which waits
+  for a pause still under way.
 - **An idle pod runs.** A pool task with no key, or in a workspace with no
   hold, leaves its pod idle and running for the workspace's next pool task,
   which takes it before a warm pod. It is deleted when a claim with a queued
-  task finds the budget full, or after `SANDBOX_POD_MAX_IDLE`. Pausing it
+  task, or a task waiting for a pod, finds the budget full, or after
+  `SANDBOX_POD_MAX_IDLE`. Pausing it
   served no one: the load run `contention` paused 205 such pods and resumed
   none.
 - **The budget counts pods that run** (warm, starting, running, idle):
@@ -73,8 +76,12 @@ The manager on the sandbox service v0.3.0 for what it is built for
 - **Pods bound for the work in sight.** The manager binds as many of the
   service's warm pods as queued tasks could take, in one listing, and lets
   the spares go after a minute; `SANDBOX_WARM_PODS` defaults to `1`.
-- **Pod-template mode holds nothing**: it cannot pause, so every pod is
-  deleted when its task ends. It stays for kind only.
+- **Pod-template mode holds nothing**: it cannot pause, so a task's pod ends
+  as one with no key does (a pool pod goes idle, a clean one is deleted),
+  whatever the hold timeouts. It stays for kind only.
+- **`/v1/dispatch` drops `running_pods`**: a workspace occupies only the
+  pods running its tasks or claims, so `occupied_pods` is that number; held
+  and idle pods are `holding_pods` and `idle_pods`.
 
 ### Added
 
