@@ -5,9 +5,11 @@ the manager.
 
 ## Unreleased
 
-Not released yet: it becomes `gateway/v0.1.0` with the manager's first
-version taken into the company (`gateway/v0.1.0`, cut on 2026-12-06 with a
-manager v0.2.0 that was never deployed, was withdrawn).
+## v0.1.0 - 2026-12-06
+
+Released with sandbox-manager v0.1.0, the first version taken into the
+company. (A `gateway/v0.1.0` cut earlier the same day with a manager v0.2.0
+that was never deployed was withdrawn; this is not it.)
 
 - Fixed: a push's options (`git push -o`) reached GitLab unchecked, so
   `-o merge_request.create -o merge_request.target=<branch>

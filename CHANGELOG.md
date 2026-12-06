@@ -25,11 +25,15 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
-Everything since v0.0.1, the version the company runs (with its own patch
-for Multica v0.11.0). It becomes **v0.1.0**, the first version taken into
-the company, once it also has high availability and the company's
-deployment. Until then nothing here is tagged: two tags cut on the way
-(v0.1.0 and v0.2.0, never deployed) were withdrawn on 2026-12-06.
+## [v0.1.0] - 2026-12-06
+
+The first version taken into the company, replacing v0.0.1 (which the
+company ran with its own patch for Multica v0.11.0; deploy/RUNBOOK.md,
+"Replacing v0.0.1 with v0.1.0"). Two manager replicas with a leader, pods
+from the sandbox service, the sandbox gateway for locked sandboxes, and the
+company's manifests in `deploy/company/`. Two tags cut on the way (v0.1.0
+and v0.2.0, never deployed) were withdrawn on 2026-12-06; this v0.1.0 is
+not those.
 
 ### Added
 
@@ -194,9 +198,10 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 - sandbox service **v0.3.0**: smoke, scenarios and skills-and-mcp pass
   against it; the `locked` scenarios need its runtime `multica-locked`,
   carried as `deploy/locked/sandbox-service.patch` against v0.3.0.
-- Last full check: scenarios in both modes and `locked` exit 0 at
-  `73090de` (`/tmp/verify-sandbox-manager/20261205T224228Z-scenarios`,
-  `20261205T224714Z-scenarios`, `20261205T225038Z-locked`).
+- The release check (docs/RELEASE.md): see the tag's message.
+- Security scan of the release (working tree, as the company's scanner):
+  `.scratch/two-services-with-ha/security-scan-2026-12-06.md`.
+- sandbox gateway `gateway/v0.1.0`.
 
 ### Deploying
 
@@ -248,5 +253,6 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...HEAD
+[v0.1.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.0.1
