@@ -75,8 +75,16 @@ The URLs go in the locked runtime's pod template, the same two lines in kind
 | `npm_config_registry` | `http://package-mirror.sandbox-locked.svc:4873/` | `https://<nexus>/repository/<npm proxy or group>/` |
 | `PIP_INDEX_URL` | `http://package-mirror.sandbox-locked.svc:4873/pypi/simple` (not served) | `https://<nexus>/repository/<pypi proxy or group>/simple` |
 | `PIP_TRUSTED_HOST` | the mirror's host (it is plain HTTP) | drop it when Nexus is HTTPS with a certificate the image trusts |
+| `npm_config_update_notifier` | `false` | `false` |
 
 The template carries no `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`.
+
+`npm_config_update_notifier=false` matters: on every run npm fetches the
+packument of `npm` itself (26 MB of JSON) to look for a newer npm, through the
+registry it is configured with. A few of those at once ran Verdaccio out of
+its default Node heap (it restarted mid-run); the template switches the check
+off, and the pod gives Verdaccio a 512 MiB heap for the clients that ask
+anyway. Nexus gets the same request when the template leaves the check on.
 
 ## Up and down
 

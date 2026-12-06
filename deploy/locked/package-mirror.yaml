@@ -63,10 +63,16 @@ spec:
           image: verdaccio/verdaccio:6.11.2
           imagePullPolicy: IfNotPresent
           ports: [{containerPort: 4873}]
+          # Node's default heap (256 MiB here) is too small for what npm asks
+          # of a mirror: every npm run fetches the packument of `npm` itself
+          # (26 MB of JSON) to look for a newer npm, and a few at once ran
+          # Verdaccio out of memory. The pod template turns that check off
+          # (npm_config_update_notifier); the heap is for the clients that do not.
+          env: [{name: NODE_OPTIONS, value: "--max-old-space-size=512"}]
           readinessProbe:
             httpGet: {path: /-/ping, port: 4873}
             periodSeconds: 5
-          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 768Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           volumeMounts:
             - {name: config, mountPath: /verdaccio/conf}

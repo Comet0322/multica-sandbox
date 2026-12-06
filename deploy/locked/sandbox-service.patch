@@ -8,7 +8,7 @@ index b496d2b..a21fc7c 100644
  /deploy/dev/multica-pod.yaml
 +/deploy/dev/multica-locked-pod.yaml
 diff --git a/deploy/dev/config.yaml b/deploy/dev/config.yaml
-index fdbfe3d..460ab51 100644
+index fdbfe3d..1af237d 100644
 --- a/deploy/dev/config.yaml
 +++ b/deploy/dev/config.yaml
 @@ -17,15 +17,18 @@ namespaces:
@@ -28,7 +28,7 @@ index fdbfe3d..460ab51 100644
  # Raise with every change to execd or runtimes (deploy/dev/up.sh rolls it out);
  # the service runs on the newest set stored in Postgres, not on this file.
 -runtimes_version: 1
-+runtimes_version: 5
++runtimes_version: 6
  runtimes:
    generic:
      template: generic-pod.yaml
@@ -76,10 +76,10 @@ index 7bfe3b2..8375752 100644
      patch: |-
 diff --git a/deploy/dev/multica-locked-pod.yaml.in b/deploy/dev/multica-locked-pod.yaml.in
 new file mode 100644
-index 0000000..0a27c82
+index 0000000..c8b265c
 --- /dev/null
 +++ b/deploy/dev/multica-locked-pod.yaml.in
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,68 @@
 +# sandbox-manager's locked Multica runtime: the multica runtime's pod, whose
 +# only ways out (egress-multica-locked.yaml) are the manager on the host, the
 +# sandbox gateway and the package mirror in sandbox-manager's deploy/locked
@@ -124,6 +124,9 @@ index 0000000..0a27c82
 +        - {name: npm_config_registry, value: "http://package-mirror.sandbox-locked.svc:4873/"}
 +        - {name: PIP_INDEX_URL, value: "http://package-mirror.sandbox-locked.svc:4873/pypi/simple"}
 +        - {name: PIP_TRUSTED_HOST, value: "package-mirror.sandbox-locked.svc"}
++        # npm's own check for a newer npm fetches the packument of `npm` (26 MB)
++        # from the registry on every run: the mirror has no use for it.
++        - {name: npm_config_update_notifier, value: "false"}
 +        - {name: OPENAI_BASE_URL, value: "http://gateway.sandbox-locked.svc:8080/llm/v1"}
 +        - {name: MULTICA_CLAUDE_PATH, value: "/usr/local/bin/claude-gateway"}
 +        - {name: OPENCODE_CONFIG, value: "/etc/multica-sandbox/home-template/.config/opencode/opencode-gateway.json"}
