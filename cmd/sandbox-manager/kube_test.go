@@ -75,6 +75,21 @@ func TestLoadSettingsCreatesPodsThroughKubernetesWithATemplate(t *testing.T) {
 
 // The manager learns a workspace's runtimes from a pod's daemon registering
 // them, so with no warm pod and no pod at all nothing would ever be claimed.
+// With the sandbox service one warm pod is kept: the service's own warm
+// pods are bound as tasks queue.
+func TestLoadSettingsKeepsOneWarmPodWithTheSandboxService(t *testing.T) {
+	env := baseEnv()
+	env["SANDBOX_SERVICE_URL"] = "http://sandbox-service:8090/"
+	env["SANDBOX_SERVICE_KEY"] = "client-key"
+	s, err := loadSettings(envLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := s.config.Remote; rc == nil || rc.WarmPods != 1 || rc.URL != "http://sandbox-service:8090" || rc.Runtime != "multica" {
+		t.Fatalf("remote settings %+v, want one warm pod of runtime multica", rc)
+	}
+}
+
 func TestLoadSettingsRefusesNoWarmPod(t *testing.T) {
 	dir := t.TempDir()
 	env := baseEnv()

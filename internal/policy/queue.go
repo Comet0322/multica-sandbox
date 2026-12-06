@@ -276,6 +276,42 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 	return append(ds, closed)
 }
 
+// Wanted is how many more ready pods the work in sight could take now: the
+// tasks waiting for a pod, and each served tenant's queued tasks that no
+// claim in flight accounts for, within its quota's room, less the warm pods
+// no claim was made against. A queued task of a key with a held pod resumes
+// that pod instead, which the pending list does not tell, so this may ask
+// for more than is used.
+func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
+	inFlight := map[Target]int{}
+	for _, r := range p.inFlight {
+		inFlight[r.target]++
+	}
+	n := len(p.waiting)
+	for _, t := range tenants {
+		s, served := p.tenants[t]
+		if !served || p.cfg.Now().Before(p.backoff[t]) {
+			continue
+		}
+		queued := 0
+		for _, k := range kinds {
+			if l := p.pending[Target{t, k}]; l != nil {
+				queued += max(len(l.queued)-inFlight[Target{t, k}], 0)
+			}
+		}
+		if s.Quota > 0 {
+			queued = min(queued, max(s.Quota-p.running(t), 0))
+		}
+		n += queued
+	}
+	for _, pd := range p.pods {
+		if pd.phase == PhaseWarm && pd.claim == nil {
+			n--
+		}
+	}
+	return max(n, 0)
+}
+
 // Queued lists a tenant's queued tasks not claimed yet, of every kind, in
 // the order the server would hand them out: priority, then age.
 func (p *Policy) Queued(tenant string) []Pending {

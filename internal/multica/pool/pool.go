@@ -33,6 +33,8 @@ type Service interface {
 	Inventory() sandbox.Inventory
 	// Pod reports one pod; false when the service does not know it.
 	Pod(id sandbox.PodID) (sandbox.PodInfo, bool)
+	// Want says how many ready pods the work in sight could take.
+	Want(n int)
 	// Adopt takes over the pods a previous run held, each in the state it
 	// wanted, and deletes the others.
 	Adopt(ctx context.Context, held []sandbox.Held) error
@@ -232,6 +234,9 @@ func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	p.mu.Unlock()
 	return p.svc.Adopt(ctx, ids)
 }
+
+// Want passes on how many ready pods the work in sight could take.
+func (p *Pool) Want(n int) { p.svc.Want(n) }
 
 // Wake tells a pod over its wake socket that a task is placed on it.
 func (p *Pool) Wake(pod string) { p.api.WakePod(pod) }

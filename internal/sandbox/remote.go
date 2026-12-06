@@ -71,7 +71,10 @@ type RemoteService struct {
 	tickets   map[string]PodID
 	seq       uint64
 	wantUntil time.Time
-	problem   string
+	// wanted is how many ready pods the caller's work in sight wants
+	// (Want), beyond which free pods are spares.
+	wanted  int
+	problem string
 	// listProblem is the problem a failed listing set, which the next
 	// listing that succeeds clears.
 	listProblem   string
@@ -365,20 +368,39 @@ func (r *RemoteService) tick(ctx context.Context) {
 			todos = append(todos, todo{pd.id, st, why})
 		}
 	}
-	// Top up: the warm count, plus one while a Create found none. Paused
+	// Top up: the warm count, or as many as the work in sight wants (Want),
+	// plus one while a Create found none. A create binds one of the
+	// service's warm pods, so a burst gets its pods in one listing. Paused
 	// pods run no pod, so they take no room.
-	want := r.cfg.WarmPods
+	want := max(r.cfg.WarmPods, r.wanted)
 	if now.Before(r.wantUntil) {
 		want++
 	}
 	ready, live := 0, 0
+	var free []*remotePod
 	for _, pd := range r.pods {
 		if pd.state == PodStarting || pd.state == PodFree {
 			ready++
 		}
+		if pd.state == PodFree {
+			free = append(free, pd)
+		}
 		if pd.state != PodLost && pd.state != PodPaused {
 			live++
 		}
+	}
+	// Let the spares a burst left go, newest first, once free a while.
+	sort.Slice(free, func(i, j int) bool { return free[i].readyAt.After(free[j].readyAt) })
+	for _, pd := range free {
+		if ready <= want || now.Sub(pd.readyAt) < spareGrace {
+			break
+		}
+		delete(r.pods, pd.id)
+		delete(r.tickets, pd.ticket)
+		ready--
+		live--
+		todos = append(todos, todo{pd.id, stepDrop, ""})
+		r.log.Info("spare pod deleted", "pod", pd.id)
 	}
 	toCreate := 0
 	for ready+r.creating+toCreate < want && live+r.creating+toCreate < r.cfg.MaxPods {
@@ -581,6 +603,17 @@ func (r *RemoteService) Authenticate(ticket string) (PodID, bool) {
 // askAgain is how long after a call to pause or resume a sandbox the
 // listings call again while the service shows nothing on its way.
 const askAgain = 10 * time.Second
+
+// spareGrace is how long a free pod beyond what is wanted is kept, so a
+// claim in flight finds it.
+const spareGrace = time.Minute
+
+// Want says how many ready pods the work in sight could take now; the
+// listings keep at least that many, or the warm count, within the budget.
+func (r *RemoteService) Want(n int) {
+	defer r.lock()()
+	r.wanted = max(n, 0)
+}
 
 // Create acquires a ready pod no one holds; ErrNoCapacity with none.
 func (r *RemoteService) Create(ctx context.Context) (PodID, error) {

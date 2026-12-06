@@ -228,6 +228,9 @@ type Pool interface {
 	Tenants(pod string) []string
 	// Wake tells a pod a task is placed on it, when the pod can be told.
 	Wake(pod string)
+	// Want says how many more ready pods the work in sight could take now,
+	// so the Pool has them ready when a claim asks.
+	Want(n int)
 	// Preferred reports whether a pod is preferred for new work: it can be
 	// woken at once.
 	Preferred(pod string) bool

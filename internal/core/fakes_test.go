@@ -159,6 +159,8 @@ type fakePool struct {
 	// makes every pause fail.
 	calls  []string
 	refuse bool
+	// wanted is what the core last said it wants.
+	wanted int
 }
 
 type fakePod struct {
@@ -329,6 +331,12 @@ func (p *fakePool) Tenants(id string) []string {
 		return slices.Sorted(slices.Values(pd.tenants))
 	}
 	return nil
+}
+
+func (p *fakePool) Want(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.wanted = n
 }
 
 func (p *fakePool) Wake(id string) {

@@ -169,9 +169,11 @@ func (c *Core) dropClaimedLocked(taskID, reason string) {
 // task is placed on is woken to pick it up.
 func (c *Core) DispatchOnce(ctx context.Context) {
 	c.readPending(ctx)
+	claimable := c.source.Claimable()
 	c.mu.Lock()
 	c.healHeldLocked()
 	c.tickLocked()
+	c.pool.Want(c.policy.Wanted(c.servedLocked(claimable), c.cfg.Kinds))
 	var holding []string
 	for _, pd := range c.held {
 		if len(pd.queue) > 0 {
@@ -184,6 +186,17 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 		c.pool.Wake(id)
 	}
 	c.claimRound(ctx)
+}
+
+// servedLocked lists the tenants of ids the core serves. Callers hold c.mu.
+func (c *Core) servedLocked(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if t := c.tenants[id]; t != nil && !t.removed {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // readPending reads every claimable tenant's pending list and hands it to the
@@ -227,12 +240,7 @@ func (c *Core) claimRound(ctx context.Context) {
 		claimable := c.source.Claimable()
 		live, starting := c.livePods()
 		c.mu.Lock()
-		order := make([]string, 0, len(claimable))
-		for _, id := range claimable {
-			if t := c.tenants[id]; t != nil && !t.removed {
-				order = append(order, id)
-			}
-		}
+		order := c.servedLocked(claimable)
 		claim, acquire := c.applyLocked(c.policy.RequestClaim(policy.ClaimRequest{
 			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: noCapacity,
 			LivePods: live, Starting: starting,

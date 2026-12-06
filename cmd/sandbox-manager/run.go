@@ -111,8 +111,8 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		}
 		return duration("SANDBOX_POOL_RECONCILE_INTERVAL")
 	}
-	// A pod is held for its task's key for 10 minutes by default; "0" holds
-	// nothing.
+	// A pod is held, paused, for its task's key for 12 hours by default; "0"
+	// holds nothing.
 	holdTimeout := func() time.Duration {
 		if getenv("SANDBOX_HOLD_TIMEOUT") == "" {
 			return manager.DefaultHoldTimeout
@@ -227,11 +227,15 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		s.config.ReadOverrides = func() ([]byte, error) { return readConfigFile(path) }
 	}
 
-	// Pods are created through the Kubernetes API; two warm pods
-	// unless set. At least one: a workspace's runtimes are learnt from a
-	// pod's daemon registering them, so with no pod at all nothing would
-	// ever be claimed.
+	// One warm pod unless set with the sandbox service, which binds its own
+	// warm pods to as many more as the work in sight wants; two with pod
+	// templates, which start cold. At least one: a workspace's runtimes are
+	// learnt from a pod's daemon registering them, so with no pod at all
+	// nothing would ever be claimed.
 	warm := 2
+	if getenv("SANDBOX_SERVICE_URL") != "" {
+		warm = 1
+	}
 	if getenv("SANDBOX_WARM_PODS") != "" {
 		warm = whole("SANDBOX_WARM_PODS")
 		if warm == 0 {

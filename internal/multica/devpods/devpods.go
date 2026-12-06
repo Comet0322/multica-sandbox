@@ -239,6 +239,9 @@ func (p *Pool) Wake(id string) {
 	}
 }
 
+// Want: the simulated pods are a fixed number.
+func (p *Pool) Want(int) {}
+
 // Preferred: every simulated pod picks its task up at once.
 func (p *Pool) Preferred(string) bool { return true }
 

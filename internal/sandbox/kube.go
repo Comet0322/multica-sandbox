@@ -815,6 +815,9 @@ func (pd *kubePod) info() PodInfo {
 	return PodInfo{ID: pd.id, Label: string(pd.id), State: pd.state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: reason}
 }
 
+// Want does nothing: the warm count is fixed, since pods start cold.
+func (k *KubeService) Want(int) {}
+
 // Pause is not supported: a pod's files go with it.
 func (k *KubeService) Pause(context.Context, PodID) error { return ErrUnsupported }
 
