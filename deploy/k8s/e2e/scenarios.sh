@@ -4,7 +4,7 @@
 # runs on this host; settings and how to point it at another namespace are in
 # README.md.
 #
-#   handoff-across-pods  after the hold and the idle pod are gone, agent B
+#   handoff-across-pods  after the hold ended and its pod is gone, agent B
 #                        lands on another pod and does not find agent A's
 #                        unpushed branch
 #   clean                a clean task gets a new pod, the pod serves its own
@@ -92,7 +92,7 @@ y=$(new_issue "handoff across pods" "$agent_a")
 t1=$(wait_tasks "$y" 1 completed 180)
 pa=$(lease_pod "$t1")
 last_comment "$y" | grep -q 'branch handoff created' || fail "agent A did not create its branch: $(last_comment "$y")"
-wait_for "agent A's pod $pa to be deleted after its hold and idle time" 120 pod_gone "$pa"
+wait_for "agent A's pod $pa to be deleted after its hold" 120 pod_gone "$pa"
 assign "$y" "$agent_b"
 t2=$(wait_tasks "$y" 2 completed 180)
 pb=$(lease_pod "$t2")

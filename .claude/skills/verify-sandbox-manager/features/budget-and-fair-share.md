@@ -1,6 +1,6 @@
 # Budget and fair sharing
 
-The manager never runs more pods than its budget (`SANDBOX_MAX_PODS`). Held and idle pods are paused and take no room, so nothing is deleted for the budget; a full budget waits for a running task to end. Departments (Multica workspaces) share the pods by guarantee and weight, set per workspace slug in the overrides file and reloaded on `SIGHUP`.
+The manager never runs more pods than its budget (`SANDBOX_MAX_PODS`). Held pods are paused and take no room. Idle pods run and count; one is deleted when queued work needs its room. A running pod is never deleted for the budget: a budget full of running tasks waits for one to end. Departments (Multica workspaces) share the pods by guarantee and weight, set per workspace slug in the overrides file and reloaded on `SIGHUP`.
 
 ## Sub-features
 

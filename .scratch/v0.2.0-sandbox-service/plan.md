@@ -1,5 +1,5 @@
 Type: plan
-Status: PR1 to PR6 done on `v0.2.0-sandbox-service`; PR7 deferred; PR8 waits for the live check
+Status: PR1 to PR6 done on `v0.2.0-sandbox-service`; PR7 deferred; PR8 waits for the live check; the data shape amended 2026-12-06 (idle pods run)
 
 # v0.2.0: the manager on the sandbox service it is built for
 
@@ -29,34 +29,44 @@ The service is read at its tag `v0.3.0` (`../sandbox-service`): `GLOSSARY.md`,
 The core holds **sandboxes**: what it calls a pod is a sandbox of the
 service, whose ID outlives its Kubernetes pods (each resume is a new pod, the
 next generation). The policy's phases stay; what each one means in the
-service changes:
+service changes.
+
+Amended 2026-12-06 (`eb415c1`, `f2f49c1`): only a held sandbox is paused. An
+idle one runs: pausing it served no one (the load run `contention` paused 205
+idle sandboxes, resumed none, and ran its pods at 77%).
 
 | Phase | In the service | Budget (`SANDBOX_MAX_PODS`) | Quota | Occupancy (fair share) |
 | --- | --- | --- | --- | --- |
 | warm | `Running`, daemon registered, no task yet | counts | no | only while a claim is made against it |
 | running | `Running` (or `Resuming` while its placed task waits) | counts | its task counts | counts |
 | held | `Paused`, for its key | **does not count** | no | **does not count** |
-| idle (pool kind) | `Paused`, for any key of its workspace | **does not count** | no | **does not count** |
+| idle (pool kind) | `Running`, for any key of its workspace | counts | no | **does not count** |
 
 - **A hold is a paused sandbox.** A task with a key ends: its sandbox goes
-  held and is paused. A task with no key ends: a pool sandbox goes idle and is
-  paused, a clean one is deleted. The hold timeout (`SANDBOX_HOLD_TIMEOUT`,
+  held and is paused. A task with no key (or no hold) ends: a pool sandbox
+  goes idle and keeps running, a clean one is deleted. The hold timeout (`SANDBOX_HOLD_TIMEOUT`,
   per workspace `hold_timeout`) now bounds how long a key's sandbox stays
   paused; its default rises from 10m to 12h, the service's default
-  `paused_ttl`, which caps it anyway. Then a clean sandbox is deleted and a
-  pool one turns idle (still paused) until `SANDBOX_POD_MAX_IDLE`.
+  `paused_ttl`, which caps it anyway. Then the sandbox is deleted, pool or
+  clean. An idle one is deleted after `SANDBOX_POD_MAX_IDLE`.
 - **Placement is unchanged**: the key's held sandbox, then (pool) an idle one
-  of the workspace, then a warm one. A task placed on a held or idle sandbox
-  resumes it; the resumed pod's daemon registers and picks the task up as any
-  pod does. A resume needs a pod, so it needs room in the budget: with none,
-  the warm sandbox the claim was made against is deleted to make it. A task
-  that finds no room and no warm sandbox to give up waits, as a task does for
-  a pod.
-- **The budget counts pods, not sandboxes**: warm, starting and running ones
-  (pausing and resuming included). Paused sandboxes cost object storage only,
-  bounded by the runtime's snapshot `max_size` and `paused_ttl`. So nothing
-  is evicted any more: a full budget waits for a running task to end. The
-  eviction order and the victim choice are deleted.
+  of the workspace, then a warm one. A task placed on a held sandbox resumes
+  it; the resumed pod's daemon registers and picks the task up as any pod
+  does. A resume needs a pod, so it needs room in the budget: with none, the
+  warm or idle sandbox the claim was made against is deleted to make it. A
+  task that finds no room and no such sandbox to give up waits, as a task
+  does for a pod. The pool counts every pod start, a create or a resume,
+  under one lock; a resume asked with no room stays paused and goes before
+  any create once a pod goes.
+- **The budget counts pods, not sandboxes**: warm, starting, running and
+  idle ones (pausing and resuming included). Paused sandboxes cost object
+  storage only, bounded by the runtime's snapshot `max_size` and
+  `paused_ttl`. So no held sandbox is evicted. An idle one is deleted when a
+  claim that may take a pod has a queued task, the budget is full and the
+  pods starting do not cover the queued work: one of a workspace with nothing
+  queued first, then the one idle longest. A budget full of running tasks
+  waits for one to end. v0.1.0's eviction order and victim choice are
+  deleted.
 - **Quota** counts a workspace's tasks and claims in flight, as before; paused
   sandboxes never did and do not.
 - **Resume fails, or the snapshot is gone** (the service gives up and puts the
@@ -72,8 +82,8 @@ service changes:
   at all): the sandbox is deleted and forgotten; the key's next task starts
   fresh.
 - **The dispatch record needs no new column.** A pod row's phase says what
-  the service should hold: held and idle rows are paused sandboxes, warm and
-  running rows running ones. A new leader adopts every sandbox its record
+  the service should hold: held rows are paused sandboxes, warm, running and
+  idle rows running ones. A new leader adopts every sandbox its record
   holds with that wanted state, and the pool converges each to it: a sandbox
   the record says is running but the service has `Paused` (no reason) is
   resumed again; one the record says is held but the service has `Running` is
@@ -183,7 +193,7 @@ all its pods.
 ### PR8 release notes and the live check
 
 - [ ] Depends on: PR4 to PR6 (PR7 deferred). Done except the live check: the docs, the changelog, the ADR (in PR4) and the scenarios are written; the scenarios have not run.
-- [ ] Files: `docs/adr/0011-holds-are-paused-sandboxes.md`, `CHANGELOG.md` (Unreleased), `docs/DEPLOYMENT.md`, `deploy/RUNBOOK.md` (from v0.1.0: the record is read as is; its held and idle pods are paused on takeover), `deploy/k8s/e2e/scenarios.sh` (new scenarios, against the service only), the verify skill's table and feature map, `AGENTS.md`.
+- [ ] Files: `docs/adr/0011-holds-are-paused-sandboxes.md`, `CHANGELOG.md` (Unreleased), `docs/DEPLOYMENT.md`, `deploy/RUNBOOK.md` (from v0.1.0: the record is read as is; its held pods are paused on takeover, its idle ones kept running), `deploy/k8s/e2e/scenarios.sh` (new scenarios, against the service only), the verify skill's table and feature map, `AGENTS.md`.
 - [ ] Verify (kind, when the parent hands it over): `e2e.sh scenarios` against the sandbox service with the new scenarios `pause-resume` (the issue's second task on the same sandbox at generation 2, a file the first task wrote still there, no pod between the two), `resume-fallback` (the snapshot deleted in MinIO or the sandbox stopped meanwhile: the task runs once on a fresh sandbox), `paused-failover` (the leader killed with a paused sandbox in its record: the new leader resumes it for the key's next task); `failover`, `locked`, `smoke` green; template mode's `smoke` still green.
 
 ## Service issues

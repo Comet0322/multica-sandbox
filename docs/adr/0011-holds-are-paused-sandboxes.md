@@ -25,3 +25,13 @@ Pod-template mode (`SANDBOX_POD_TEMPLATE`, kind only) cannot pause: its pause fa
 - What a handoff keeps is the runtime's `snapshot` (the daemon's `workspaces`, `.claude`, caches; never `.multica`, which holds the daemon's token). Processes and memory are gone, as with any task end.
 - The manager's runtime in the service needs a `snapshot` and no `idle_policy`: the daemon talks to the manager, not through the service's gateway, so the service would see a running task as idle and pause it, which the manager reports as the pod lost.
 - Supersedes the hold and eviction parts of ADR 0009.
+
+## Amended 2026-12-06: only a held pod is paused
+
+Pausing an idle pod served no one. A pool task with no key, or with a hold timeout of 0, ended in a pause that no task resumed: the workspace's next task took a fresh pod. The load run `contention` paused 270 sandboxes: 65 holds, 13 of them resumed, and 205 idle pods (tasks of workspaces with no hold), none resumed. It created 280 sandboxes and ran its ten pods at 77% where its drain needs about 80%. So the decision above holds for held pods only:
+
+- an **idle pod runs**: it counts in the budget, occupies nothing for fair share or quota, and its workspace's next pool task takes it before a warm pod, with no resume;
+- it is deleted after `SANDBOX_POD_MAX_IDLE`, or when a claim that may take a pod has a queued task, the budget is full and the pods starting do not cover the queued work (`idle, its room taken for queued work`): one of a workspace with nothing queued first, then the one idle longest. A running pod is never deleted for the budget;
+- a held pod whose hold ends is deleted, pool or clean: its key did not come back. It no longer turns idle;
+- a held pod resumes in place of the warm or idle pod its claim was made against when the budget is full. The sandbox service counts every pod start, a create or a resume, under one lock; a resume asked with no room stays paused and goes before any create once a pod goes;
+- in the dispatch record, idle rows are running sandboxes and held rows paused ones; a new leader adopts each so.

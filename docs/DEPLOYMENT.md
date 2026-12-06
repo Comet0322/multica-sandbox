@@ -262,20 +262,20 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SANDBOX_POD_TEMPLATE` | none | Absolute path of the pod YAML every pod is created from (see [The pod template](#the-pod-template) and `deploy/k8s/pod.yaml`). Required, unless `SANDBOX_SERVICE_URL` is set. One Pod, with the daemon's container named `daemon` or as its only container; unknown fields are refused. |
-| `SANDBOX_SERVICE_URL` | none | Take the pods from the [sandbox service](https://github.com/Comet0322/sandbox-service) instead of creating them: its lifecycle API, `http://host:port`. Each pod is then a sandbox there, of a runtime with `execd: workload` and `start: on_bind` whose template runs the stock daemon (its `deploy/examples/multica-pod.yaml`); the manager sends the pod token in the create's `env`, derived from `SANDBOX_PAYLOAD_KEY_FILE` and a nonce in the sandbox's metadata, so a restarted manager knows its pods again. The runtime keeps a `snapshot` (the daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never `.multica`), so held and idle pods are paused there ([Holds](#runtime-kinds)), and has no `idle_policy`: the daemon talks to the manager, not through the service's gateway, so the service would take a running task for idle. Its `paused_ttl` caps every hold. `SANDBOX_POD_TEMPLATE`, `SANDBOX_NAMESPACE`, `SANDBOX_POD_OWNER` and the kubeconfig are not used. |
+| `SANDBOX_SERVICE_URL` | none | Take the pods from the [sandbox service](https://github.com/Comet0322/sandbox-service) instead of creating them: its lifecycle API, `http://host:port`. Each pod is then a sandbox there, of a runtime with `execd: workload` and `start: on_bind` whose template runs the stock daemon (its `deploy/examples/multica-pod.yaml`); the manager sends the pod token in the create's `env`, derived from `SANDBOX_PAYLOAD_KEY_FILE` and a nonce in the sandbox's metadata, so a restarted manager knows its pods again. The runtime keeps a `snapshot` (the daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never `.multica`), so held pods are paused there ([Holds](#runtime-kinds)), and has no `idle_policy`: the daemon talks to the manager, not through the service's gateway, so the service would take a running task for idle. Its `paused_ttl` caps every hold. `SANDBOX_POD_TEMPLATE`, `SANDBOX_NAMESPACE`, `SANDBOX_POD_OWNER` and the kubeconfig are not used. |
 | `SANDBOX_SERVICE_KEY` | none | The manager's client key in the sandbox service (secret; `_FILE` form accepted). Required with `SANDBOX_SERVICE_URL`. |
 | `SANDBOX_SERVICE_RUNTIME` | `multica` | The sandbox service's runtime for the manager's pods. |
 | `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |
-| `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting and running. Held and idle pods are paused and do not count. |
+| `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting, running and idle. Held pods are paused and do not count. |
 | `SANDBOX_WARM_PODS` | `1` with `SANDBOX_SERVICE_URL`, else `2` | Ready pods kept that have served no one; with the sandbox service, more are bound as tasks queue, and the spares go after a minute. At least `1`, since the manager learns each workspace's runtimes from a pod's daemon (`0` is refused), and at most `SANDBOX_MAX_PODS`. |
 | `SANDBOX_POD_START_TIMEOUT` | `1m` | How long a new pod may take until its daemon calls the manager. Past it the pod is deleted, and pod creation backs off (10s, doubling up to 5m). Nothing was claimed for it, so no task fails. With the sandbox service the pod is a warm one whose image is pulled already, so a minute is ample. Creating pods from a template, the time includes pulling the pod image (about 1.5 GB with the agent CLIs) on a node that has not got it: raise it there, or a cold node's pods time out and, three in a row, break the pods. |
 | `SANDBOX_POD_OWNER` | none | `deployment/<name>`: the Deployment in the namespace that owns every pod created from then on (see [Pod owner and Argo CD](#pod-owner-and-argo-cd)), normally the manager's own. Needs `get` on that Deployment; the manager does not start when it cannot read it. Unset, pods have no owner. |
 | `SANDBOX_POD_START_FAILURES` | `3` | How many pods in a row may fail to start for a passing reason (no node, the start timeout) before the pods count as [broken](#when-no-pod-starts). A failure that recurs on every pod (an image that cannot be pulled, refused credentials, a rejected template) breaks them at once. |
 | `SANDBOX_HOLD_TIMEOUT` | `12h` | How long a pod whose task ended is held, paused, for the task's key; the runtime's `paused_ttl` in the sandbox service caps it. `0` holds nothing. Overridable per workspace. |
-| `SANDBOX_POD_MAX_IDLE` | `24h` | How long an idle pool runtime pod is kept, paused, before it is deleted. |
+| `SANDBOX_POD_MAX_IDLE` | `24h` | How long an idle pool runtime pod is kept, running, before it is deleted; it goes sooner when queued work needs its room in the budget. |
 | `SANDBOX_POOL_QUOTA` | `0` | The most pods one workspace's running tasks may occupy at once; `0` is no cap. Overridable per workspace. |
 | `SANDBOX_WORKSPACE_OVERRIDES_FILE` | none | Absolute path of the [per-workspace overrides](#per-workspace-overrides) file, read again on every sync. |
 
@@ -325,30 +325,39 @@ A task's **key** is its issue, else its chat session; a task with neither has
 no key and is never held. A pod runs one task at a time and never serves
 another department (workspace).
 
-- **Pool runtime.** A task takes its key's held pod, else a warm pod, else
-  (none ready) an idle pod of its department, which is resumed, else a new
-  pod. Pool runtime pods are shared within a
-  department: once a pod's hold ended, a task of another key, even another
-  person's, may land on it and sees what earlier tasks left there.
+- **Pool runtime.** A task takes its key's held pod, else an idle pod of
+  its department, else a warm pod, else a new pod. Pool runtime pods are
+  shared within a department: once a task with no key, or with no hold,
+  ended, a task of another key, even another person's, may land on its pod
+  and sees what earlier tasks left there.
 - **Clean runtime.** A task takes its key's held pod, else a warm pod, else a
   new pod. A clean pod never serves another key.
 
 When a task ends, its pod is held for the task's key for the hold timeout;
-without a key, a pool runtime pod becomes idle at once and a clean pod is deleted.
-When a hold ends, a pool runtime pod becomes idle and a clean pod is deleted. An idle
-pool runtime pod is deleted after `SANDBOX_POD_MAX_IDLE`.
+without a key, or with a hold timeout of `0`, a pool runtime pod becomes idle
+at once and a clean pod is deleted. When a hold ends, the pod is deleted,
+pool or clean. An idle pool runtime pod is deleted after
+`SANDBOX_POD_MAX_IDLE`, or sooner for the budget.
 
-Held and idle pods are **paused** in the sandbox service: their files (the
-runtime's `snapshot`) go to its object storage and their Kubernetes pod is
-deleted, so they cost storage only and take no room in the budget. The next
-task that goes there resumes the pod: the same sandbox, the next generation,
-its files restored, its daemon registering anew. A resume starts a new pod
-(the service does not resume into a warm one), so such a task waits for a pod
-start; with no room in the budget, the warm pod the task was claimed against
-is deleted to make room. Nothing is deleted for the budget otherwise: a full
-budget waits for a running task to end. With pod templates
-(`SANDBOX_POD_TEMPLATE`) nothing can pause, so nothing is held: every pod is
-deleted when its task ends.
+Held pods are **paused** in the sandbox service: their files (the runtime's
+`snapshot`) go to its object storage and their Kubernetes pod is deleted, so
+they cost storage only and take no room in the budget. The key's next task
+resumes the pod: the same sandbox, the next generation, its files restored,
+its daemon registering anew. A resume starts a new pod (the service does not
+resume into a warm one), so such a task waits for a pod start. Every pod
+start, a create or a resume, needs room in the budget, counted under one
+lock; with no room, the warm or idle pod the task was claimed against is
+deleted to make it, and a resume asked with no room stays paused and goes
+before any create once a pod goes.
+
+Idle pods keep **running**, in the budget, so a pool task with no key takes
+one with no pod start. When a claim that may take a pod has a queued task,
+the budget is full and the pods starting do not cover the queued work, an
+idle pod is deleted (`idle, its room taken for queued work`): one of a
+workspace with nothing queued first, then the one idle longest. A running pod
+is never deleted for the budget: a budget full of running tasks waits for one
+to end. With pod templates (`SANDBOX_POD_TEMPLATE`) nothing can pause, so
+nothing is held: a pod whose task had a key is deleted when its task ends.
 
 A **hold** is never guaranteed: the service ends a paused sandbox at its
 `paused_ttl` or its expiry, and a pause or a resume the service gives up on
@@ -359,9 +368,9 @@ through a git MCP server for example; anything A left unpushed stays on A's
 pod.
 
 A **warm pod** is new and ready and belongs to no department or kind until its
-first task. Before each claim the manager makes sure a pod exists for it (a
-warm pod, or, with none ready and room in the budget, an idle pod of the department for a
-pool task), so a claimed task always has somewhere to run; a task no pod can
+first task. Before each claim the manager makes sure a pod exists for it (an
+idle pod of the department for a pool task, else a warm pod), so a claimed
+task always has somewhere to run; a task no pod can
 take stays queued in Multica.
 
 ## Pods and their failures
@@ -534,8 +543,8 @@ When a replica becomes the leader, it reads the record and takes over:
   daemon's first call for the task would find its runtime unknown;
 - a task placed on no pod waits for one, as long as a new pod may take to
   start;
-- a hold resumes with its remaining time, and an idle pod ages on from when
-  it became idle;
+- a held pod stays paused, its hold going on with its remaining time, and
+  an idle pod keeps running and ages on from when it became idle;
 - a pod the record holds that Kubernetes no longer has is lost at the first
   dispatch tick, so its running task is failed, and a task placed on it goes
   to another pod;
@@ -742,7 +751,8 @@ and sends the target pod the hint that makes it claim at once. Claims are made
 only on the tick; a pod's poll receives only a task already placed on it.
 
 The manager shares the pods between workspaces (departments), counted in whole
-pods: a workspace **occupies** its running, held and idle pods.
+pods: a workspace **occupies** its running pods and the pods its claims in
+flight were made against, not its held or idle pods.
 
 1. Every dispatch tick it reads the pending list of each of its runtimes in
    each served workspace (`GET /api/daemon/runtimes/{id}/tasks/pending`) and
@@ -758,8 +768,7 @@ pods: a workspace **occupies** its running, held and idle pods.
    the guarantees add up to more than the live pods, each is scaled down in
    proportion.
 4. Running tasks are never stopped to rebalance; a workspace over its share
-   gives pods back as its holds and idle pods end or are deleted for the
-   budget.
+   gives pods back as its running tasks end.
 
 ## Admin API and dispatch page
 

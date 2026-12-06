@@ -42,10 +42,11 @@ package; see [AGENTS.md](../AGENTS.md)).
    reads the pending list of each runtime in each workspace. The policy picks
    the department to claim for by fair share, then its oldest task of the
    highest priority.
-2. **A pod is ready first.** Nothing is claimed without a pod for it: a
-   warm pod, else an idle pod of the department (pool runtime) when the
-   budget has room to resume it. If there is none, the core asks the sandbox
-   service for one. Until a pod is ready the task stays queued in Multica.
+2. **A pod is ready first.** Nothing is claimed without a pod for it: an
+   idle pod of the department (pool runtime), else a warm pod. If there is
+   none, the core asks the sandbox service for one, or, with the budget full,
+   deletes an idle pod to make room (see below). Until a pod is ready the
+   task stays queued in Multica.
 3. **The task is claimed** upstream for that department's runtime of that
    kind. Its **key** is its issue, else its chat session.
 4. **The task is placed.** The policy places it by its kind:
@@ -63,13 +64,14 @@ package; see [AGENTS.md](../AGENTS.md)).
    it again on every claim until its start report reaches Multica, so a
    lost answer or a manager restart costs nothing. The daemon runs one task
    at a time, so it claims only while it runs none.
-6. **The task ends.** With a key, the pod is **held** for it for the
-   department's hold timeout, so the issue's next task (the same agent again,
-   or the next agent of a handoff) lands on it. Without a key, a pool runtime pod
-   becomes idle at once and a clean pod is deleted.
-7. **The hold ends.** A pool runtime pod becomes **idle**, free for any task of its
-   department, and is deleted after its maximum idle lifetime; a clean pod is
-   deleted.
+6. **The task ends.** With a key, the pod is **held**, paused, for it for
+   the department's hold timeout, so the issue's next task (the same agent
+   again, or the next agent of a handoff) lands on it. Without a key, or with
+   no hold, a pool runtime pod becomes **idle** at once, running, free for
+   any task of its department, and a clean pod is deleted. An idle pod is
+   deleted after its maximum idle lifetime, or sooner for the budget.
+7. **The hold ends.** The pod is deleted, pool or clean: its key's next task
+   did not come.
 
 A pod whose task cannot finish (out of memory, evicted, its daemon exited, the
 pod deleted) is deleted, and the task is failed in Multica with what happened
@@ -79,7 +81,8 @@ page. With `SANDBOX_POD_OWNER`, every pod is owned by the
 manager's Deployment, so Argo CD and `kubectl` show the pods under it and
 deleting it deletes them. A restarted manager takes over from its dispatch
 record: running tasks run on, a task placed or handed but not started is
-handed to its pod again, holds resume and idle pods are kept. Every other pod
+handed to its pod again, held pods stay paused for the rest of their hold
+and idle pods keep running. Every other pod
 is deleted, and warm pods are made again.
 
 ## Two replicas, one leader
@@ -123,8 +126,9 @@ chosen with `SANDBOX_RUNTIMES`. Members choose by binding an agent to one.
 | | Pool runtime | Clean runtime |
 | --- | --- | --- |
 | A task lands on | its key's held pod, an idle pod of its department, a warm pod, a new pod | its key's held pod, a warm pod, a new pod |
-| After the hold | the pod is idle and may serve another key of the department | the pod is deleted |
-| Sees earlier work of | its own issue, and of other issues of the department once their holds ended | its own issue only |
+| After a task with no key or no hold | the pod is idle and may serve another key of the department | the pod is deleted |
+| After the hold | the pod is deleted | the pod is deleted |
+| Sees earlier work of | its own issue, and of the department's earlier tasks with no key or no hold | its own issue only |
 | Suits | ordinary work, handoffs within a squad | work that must not see or leave traces for other issues |
 
 In both kinds a pod runs one task at a time and never serves another
@@ -134,7 +138,8 @@ be given a task of either.
 ## Fair sharing
 
 Pods are shared between departments in whole pods. A department **occupies**
-its running, held and idle pods. Each has, from the overrides file:
+its running pods and the pods its claims in flight were made against, not its
+held or idle pods. Each has, from the overrides file:
 
 - a **guarantee**: pods kept for it even while it runs nothing; others may not
   take them;
@@ -150,19 +155,27 @@ rebalance: a department over its share gives pods back as its tasks end.
 ## Warm pods and the budget
 
 `SANDBOX_MAX_PODS` is the **budget**: the pods that run count, warm,
-starting and running. Held and idle pods are **paused** in the sandbox
-service (their files in its object storage, their Kubernetes pod gone), so
-they take no room. `SANDBOX_WARM_PODS` new pods that have served no one are
+starting, running and idle. Held pods are **paused** in the sandbox service
+(their files in its object storage, their Kubernetes pod gone), so they take
+no room. `SANDBOX_WARM_PODS` new pods that have served no one are
 kept ready within it, so a claim seldom waits for a pod to start. A warm pod
 belongs to no department or kind until its first task. At least one warm pod
 is kept: the manager learns a workspace's runtimes from a pod's daemon
 registering them.
 
-A task placed on a held or idle pod resumes it, which needs a pod: room in
-the budget, or the warm pod the task was claimed against, which is deleted to
-make room. Nothing else is deleted for the budget: a full budget waits for a
-running task to end. A hold lasts until its timeout or the service's
-`paused_ttl`; a resume that fails gives the task a fresh pod.
+A task placed on a held pod resumes it, which needs a pod: room in the
+budget, or the warm or idle pod the task was claimed against, which is
+deleted to make room. The sandbox service counts every pod start, a create or
+a resume, against the budget under one lock; a resume asked with no room
+stays paused and goes before any create once a pod goes. A hold lasts until
+its timeout or the service's `paused_ttl`; a resume that fails gives the task
+a fresh pod.
+
+An idle pod runs, so it counts in the budget. When a claim that may take a
+pod has a queued task, the budget is full and the pods starting do not cover
+the queued work, an idle pod is deleted for it: one of a department with
+nothing queued first, then the one idle longest. A running pod is never
+deleted for the budget: a budget full of running tasks waits for one to end.
 
 A pod that has not started (its daemon has not called in) within
 `SANDBOX_POD_START_TIMEOUT`, or whose image cannot be pulled, is deleted, and

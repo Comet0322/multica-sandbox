@@ -88,11 +88,11 @@ The issue a task belongs to, else its chat session. A pod is held for one key. T
 _Avoid_: Affinity key, sharing key, binding key
 
 **Hold**:
-The time after a task ends during which its pod waits, paused, for the next task of the same key, up to the department's hold timeout (12 hours by default) and the sandbox service's `paused_ttl`. The key's next task resumes it. It is never guaranteed: a resume that fails, or a pause, gives the key a fresh pod. Work that a later pod must see is pushed by the agent.
+The time after a task ends during which its pod waits, paused, for the next task of the same key, up to the department's hold timeout (12 hours by default) and the sandbox service's `paused_ttl`. The key's next task resumes it; once the hold ends, the pod is deleted. It is never guaranteed: a resume that fails, or a pause, gives the key a fresh pod. Work that a later pod must see is pushed by the agent.
 _Avoid_: Grace, keep-alive, warm pod, binding
 
 **Pause**:
-What the sandbox service does to a held or idle pod: it archives the pod's declared files to object storage and deletes its Kubernetes pod. A paused pod costs storage only.
+What the sandbox service does to a held pod: it archives the pod's declared files to object storage and deletes its Kubernetes pod. A paused pod costs storage only. An idle pod is not paused: a pause earns its place only for a key.
 _Avoid_: Suspend, hibernate, stop
 
 **Resume**:
@@ -104,11 +104,11 @@ A new, ready pod that has served no one and belongs to no department or runtime 
 _Avoid_: Free pod, spare, standby
 
 **Idle pod**:
-A pool runtime pod whose hold ended, or whose task had no key, kept paused. Another key of the same department may resume it, until its maximum idle lifetime.
+A pool runtime pod whose task had no key, or ran with no hold, kept running in the budget. The department's next pool task, of any key, takes it before a warm pod, with no resume. It is deleted after its maximum idle lifetime, or sooner when queued work needs its room (eviction). A held pod whose hold ended is deleted, not made idle.
 _Avoid_: Free pod, free (for an idle pod)
 
 **Budget**:
-The most pods that run at once (`SANDBOX_MAX_PODS`): warm, starting and running pods. Held and idle pods are paused and do not count, so nothing is deleted to make room; a resume needs room, or the warm pod its claim was made against gives way.
+The most pods that run at once (`SANDBOX_MAX_PODS`): warm, starting, running and idle pods. Held pods are paused and do not count. Every pod start, a create or a resume, needs room; a resume asked with no room stays paused and goes before any create once a pod goes. A held pod resumes in place of the warm or idle pod its claim was made against when the budget is full. A running pod is never deleted to make room.
 _Avoid_: Capacity, slots, pool size, quota
 
 **Tenant**:
@@ -116,7 +116,7 @@ What the policy scopes quota, guarantees and keys to. For Multica it is a worksp
 _Avoid_: Workspace (inside the policy), customer
 
 **Occupancy**:
-The pods a workspace takes up, counted in whole pods by fair sharing: its running pods and the pods its claims in flight were made against. Its held and idle pods are paused and take up nothing.
+The pods a workspace takes up, counted in whole pods by fair sharing: its running pods and the pods its claims in flight were made against. Its held pods, paused, and its idle pods take up nothing.
 _Avoid_: Usage, load
 
 **Guarantee**:
@@ -128,7 +128,7 @@ A workspace's share of the pods beyond the guarantees: the next claim goes to th
 _Avoid_: Priority (that orders tasks within one workspace)
 
 **Quota**:
-The most pods one workspace's running tasks may occupy at once; held and idle pods, paused, do not count against it.
+The most pods one workspace's running tasks may occupy at once; held and idle pods do not count against it.
 _Avoid_: Limit, max leases
 
 **Pod failure**:
@@ -144,5 +144,5 @@ The pods' state once a permanent failure happened or `SANDBOX_POD_START_FAILURES
 _Avoid_: Degraded, down, halted
 
 **Eviction**:
-No longer done: held and idle pods are paused and take no room, so a full budget waits for a running task to end instead of ending a hold.
+Deleting an idle pod for queued work: a claim that may take a pod has a queued task, the budget is full, and the pods starting do not cover the queued work. An idle pod of a department with nothing queued goes first, then the one idle longest. Held pods are paused and take no room, so no hold is ended for the budget, and a running task is never evicted.
 _Avoid_: Preemption, reclaim

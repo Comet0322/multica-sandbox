@@ -30,16 +30,24 @@ The manager on the sandbox service v0.3.0 for what it is built for
 
 ### Changed
 
-- **A held or idle pod is a paused sandbox.** When a task with a key ends,
-  its sandbox is paused in the sandbox service (its files kept in the
-  service's object storage, its pod deleted) and resumed, the next
-  generation under the same ID, for the key's next task; an idle pool pod is
-  paused too. A pause or resume the service gives up on, or a paused sandbox
-  it ends, gives the key a fresh pod; a task placed there runs once.
-- **The budget counts pods that run** (warm, starting, running): paused
-  sandboxes take no room, and nothing is evicted any more. A resume with the
-  budget full takes the place of the warm pod its claim was made against.
-  Fair sharing counts the same pods.
+- **A held pod is a paused sandbox.** When a task with a key ends, its
+  sandbox is paused in the sandbox service (its files kept in the service's
+  object storage, its pod deleted) and resumed, the next generation under
+  the same ID, for the key's next task. When the hold ends, the sandbox is
+  deleted. A pause or resume the service gives up on, or a paused sandbox it
+  ends, gives the key a fresh pod; a task placed there runs once.
+- **An idle pod runs.** A pool task with no key, or in a workspace with no
+  hold, leaves its pod idle and running for the workspace's next pool task,
+  which takes it before a warm pod. It is deleted when a claim with a queued
+  task finds the budget full, or after `SANDBOX_POD_MAX_IDLE`. Pausing it
+  served no one: the load run `contention` paused 205 such pods and resumed
+  none.
+- **The budget counts pods that run** (warm, starting, running, idle):
+  paused sandboxes take no room. Every pod start, a create or a resume,
+  keeps to it under one count, so a resume asked while the budget is full
+  waits paused for room. A resume with the budget full takes the place of
+  the warm or idle pod its claim was made against. Running pods are never
+  deleted for room. Fair sharing counts the same pods.
 - **`SANDBOX_HOLD_TIMEOUT` defaults to `12h`** (was `10m`): a hold costs
   storage only, and the runtime's `paused_ttl` caps it.
 - **Pods bound for the work in sight.** The manager binds as many of the
@@ -58,8 +66,8 @@ The manager on the sandbox service v0.3.0 for what it is built for
 
 ### Migration
 
-- None. The dispatch record's held and idle pods are read as paused
-  sandboxes: a v0.1.0 record's are paused on takeover.
+- None. The dispatch record's held pods are read as paused sandboxes (a
+  v0.1.0 record's are paused on takeover); its idle pods keep running.
 
 ### Deploying
 

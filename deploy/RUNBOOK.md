@@ -14,9 +14,10 @@ shows the manager's runtimes online.
 ## 1. Choose the runtimes and the department's settings
 
 - **Runtime kinds** (`SANDBOX_RUNTIMES`). `pool` serves most work: a pod is
-  held for an issue between its tasks, then may serve another issue of the
-  same department. Add `clean` when some of the department's work must run on
-  a pod no other issue has touched. Enabling a kind registers its runtimes in
+  held for an issue between its tasks, and a pod whose task had neither an
+  issue nor a chat session may serve another issue of the same department.
+  Add `clean` when some of the department's work must run on a pod no other
+  issue has touched. Enabling a kind registers its runtimes in
   every served workspace; it takes a manager restart.
 - **The department's overrides** in `SANDBOX_WORKSPACE_OVERRIDES_FILE`, keyed
   by the workspace's slug. They apply on the next sync, without a restart:
@@ -80,7 +81,7 @@ delete the runtime in Multica's runtime list.
 Rebind the department's agents to the old runtime in the Multica UI. Tasks
 already running on the manager's pods finish there; new tasks go to the old
 runtime. Nothing on the manager needs to change. A pod the department leaves
-behind is deleted when its hold and idle time end, or for the budget.
+behind is deleted when its hold or idle time ends, or, idle, for the budget.
 
 ## 5. Tell the squad about handoffs
 
@@ -94,10 +95,11 @@ Tell the department's squads, before the move:
   pod's pause or resume failed, the next task lands on another pod and sees
   only what the previous agent pushed through the git MCP. An agent that
   hands work on should push it before it ends.
-- **Pool runtime pods are shared within the department.** After its hold, a pool runtime pod
-  may serve another issue of the same department, even another person's, and
-  that task sees the files left there. Work that must not be seen that way
-  uses an agent bound to the clean runtime.
+- **Pool runtime pods are shared within the department.** After a task with
+  neither an issue nor a chat session, or with no hold, a pool runtime pod
+  may serve another issue of the same department, even another person's,
+  and that task sees the files left there. Work that must not be seen that
+  way uses an agent bound to the clean runtime.
 - **A task over the memory limit fails** with the reason in words, and only
   that task; Multica may retry it.
 

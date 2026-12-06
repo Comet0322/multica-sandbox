@@ -68,8 +68,9 @@ The fair-share calculator (`oracle.go`) works from the rules in
 - The pods beyond the guarantees are shared by weight among the workspaces
   with work waiting (weighted water-filling). Each workspace is capped by its
   quota and by what it can use.
-- A workspace with nothing waiting keeps its running pods. Its held and
-  idle pods can be deleted for the budget, so they are shared out.
+- A workspace with nothing waiting keeps its running pods. Its held pods
+  are paused and its idle pods can be deleted for the budget, so they are
+  shared out.
 
 Entitlements are fractional. The report also shows how often the manager's
 own `target_pods` differs from the calculator.
