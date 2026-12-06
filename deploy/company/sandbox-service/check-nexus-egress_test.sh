@@ -28,7 +28,8 @@ expect 1 "blocks that do not cover localhost" https://localhost/ "$work/other.ya
 out=$(check https://localhost/ "$work/other.yaml")
 grep -qF "127.0.0.1" <<<"$out" && echo "PASS: the failure names the new address 127.0.0.1" || { echo "FAIL: the failure does not name 127.0.0.1: $out"; bad=1; }
 expect 1 "a host that does not resolve" https://nexus.invalid/ "$work/match.yaml"
-expect 2 "an egress file with no ipBlock" https://localhost/ "$here/egress-multica-locked-mesh.yaml"
+printf -- '- ports: [{port: 443, protocol: TCP}]\n' >"$work/no-block.yaml"
+expect 2 "an egress file with no ipBlock" https://localhost/ "$work/no-block.yaml"
 expect 2 "not a URL" localhost 127.0.0.0/8
 if [ -n "${1:-}" ]; then
 	addrs=$(getent ahostsv4 "$1" | awk '{print $1}' | sort -u)

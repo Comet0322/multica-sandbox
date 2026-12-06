@@ -4,8 +4,8 @@
 # config.yaml; raise its runtimes_version by one. PLACEHOLDER names.
 
 namespaces:
-  # The locked runtime in a namespace of its own: its NetworkPolicies (and,
-  # in the mesh, its Sidecar) then concern its pods only. Render its bundle
+  # The locked runtime in a namespace of its own: its NetworkPolicies then
+  # concern its pods only. Render its bundle
   # with RUNTIME_EGRESS=multica-locked=egress-multica-locked.yaml
   # (deploy/namespace/render.sh SANDBOX_NS SERVICE_NS).
   - {name: multica-locked-sandboxes, soft_cap: 40, owner: deployment/sandbox-pods} # PLACEHOLDER

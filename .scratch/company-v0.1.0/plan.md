@@ -104,11 +104,14 @@ Replaced (operator, 2026-12-06): hardly anyone uses v0.0.1 and the sandbox servi
    the database's grants.
 
 4. Nexus is one site for every language, reached by URL; whether its
-   addresses are stable is unknown (operator, 2026-12-06). PR3 allows it by
-   hostname with an Istio `ServiceEntry` when the sandbox namespace is in the
-   mesh, else by `ipBlock`, with a check script that resolves the URL's host
-   and fails, naming the new addresses, when the allowed blocks no longer
-   cover them (run at deploy and on a schedule).
+   addresses are stable is unknown (operator, 2026-12-06). The locked
+   runtime allows it by `ipBlock`, in or out of the Istio mesh, with a check
+   script that resolves the URL's host and fails, naming the new addresses,
+   when the allowed blocks no longer cover them. Allowing it by hostname is
+   the sandbox service's to offer, fail-closed through an egress gateway
+   (operator, 2026-12-06: a sandbox service question); PR3's mesh variant,
+   a NetworkPolicy open on 443 with the sidecar as the only guard, failed
+   open and was removed.
 
 ## After v0.1.0: v0.2.0, without the Multica CLI
 

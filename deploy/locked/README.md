@@ -78,11 +78,10 @@ all its packages. Nexus needs, for each package ecosystem the agents use:
 - The pods reach Nexus by network, that one host and nothing else for
   packages. Nexus is outside the cluster, and a NetworkPolicy names no DNS
   name: the runtime's `RUNTIME_EGRESS` gets Nexus's address as an `ipBlock`
-  (its IPs, or the load balancer's, with the port). If those addresses
-  change, allow it by hostname instead with an Istio `ServiceEntry` for the
-  Nexus host and the namespace's `Sidecar` in `REGISTRY_ONLY` (the sandbox
-  service's `deploy/examples/istio.yaml` shows the shape); both are
-  namespace-scoped.
+  (its IPs, or the load balancer's, with the port), checked by
+  `deploy/company/sandbox-service/check-nexus-egress.py`. Allowing it by
+  hostname, fail-closed, is the sandbox service's to offer (an egress
+  gateway; `deploy/company/README.md`, step 2).
 
 The URLs go in the locked runtime's pod template, the same two lines in kind
 (`sandbox-service.patch`, `multica-locked-pod.yaml.in`) with Verdaccio's:

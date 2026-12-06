@@ -82,17 +82,19 @@ has no seal key, no key database to migrate and no `key` subcommand.
    template (`multica-locked-pod.yaml`, with this namespace's Service names
    and Nexus's URLs), its egress rendered into that namespace with
    `RUNTIME_EGRESS=multica-locked=<egress file>`: the manager, the gateway,
-   Nexus, and DNS from the service's base policy. Nexus (plan decision 4):
-   - namespace not in the Istio mesh: `egress-multica-locked.yaml`, Nexus's
-     addresses as `ipBlock`s; check them now and on a schedule (a CI job or
-     a CronJob) with
-     `sandbox-service/check-nexus-egress.py https://<nexus>/ egress-multica-locked.yaml`,
-     which resolves the host and fails, naming the new addresses, when the
-     blocks no longer cover them;
-   - namespace in the mesh: `egress-multica-locked-mesh.yaml` and
-     `kubectl apply -k sandbox-service/istio -n <sandbox namespace>` (the
-     `Sidecar` in `REGISTRY_ONLY` and a `ServiceEntry` for Nexus's host);
-     the template's `sidecar.istio.io/inject: "true"` label uncommented.
+   Nexus, and DNS from the service's base policy. Nexus (plan decision 4)
+   is allowed by address: `egress-multica-locked.yaml`, Nexus's addresses as
+   `ipBlock`s, in or out of the Istio mesh (a NetworkPolicy matches the
+   destination address either way); check them now and on a schedule (a CI
+   job or a CronJob) with
+   `sandbox-service/check-nexus-egress.py https://<nexus>/ egress-multica-locked.yaml`,
+   which resolves the host and fails, naming the new addresses, when the
+   blocks no longer cover them. Allowing Nexus by hostname is the sandbox
+   service's to offer: a NetworkPolicy open to any address on 443 with the
+   sidecar's `REGISTRY_ONLY` as the only guard fails open when a pod has no
+   sidecar, so it needs an egress gateway the NetworkPolicy alone admits
+   (Istio's own advice), rendered by the service per runtime. Until it does,
+   use the addresses.
    The client key it issues to the manager is `sandbox-service-key`.
 3. **The secrets** above, in this namespace.
 4. **Apply:** `kubectl apply -k <your overlay>`, then
@@ -116,8 +118,7 @@ leadership over in about a second (`docs/DEPLOYMENT.md`).
 ## Rights
 
 Everything rendered is namespace-scoped: two ConfigMaps per Deployment,
-Services, Deployments, a PodDisruptionBudget, and in the sandbox namespace
-an Istio `Sidecar` and `ServiceEntry`. No Role, RoleBinding, ServiceAccount
+Services, Deployments and a PodDisruptionBudget. No Role, RoleBinding, ServiceAccount
 or cluster-scoped object; neither workload reads the Kubernetes API.
 `check-namespaced.sh` checks it against the cluster's own list of namespaced
 kinds. The deployer needs, in this namespace, `create`, `get`, `patch` on

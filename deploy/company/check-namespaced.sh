@@ -6,15 +6,14 @@
 #
 #   deploy/company/check-namespaced.sh [KUSTOMIZATION_DIR...]
 #
-# Default: overlays/example and sandbox-service/istio. A kind is namespaced
+# Default: overlays/example. A kind is namespaced
 # when the cluster of the current kubectl context serves it as one (kubectl
 # api-resources); the kinds of CRDs that cluster may lack are listed below
 # from their projects' documentation. Exit 1 names each object that fails.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -gt 0 ] || set -- "$here/overlays/example" "$here/sandbox-service/istio"
-# Namespaced kinds of CRDs a cluster may not have (Istio's networking API).
-known=" ServiceEntry.networking.istio.io Sidecar.networking.istio.io "
+[ $# -gt 0 ] || set -- "$here/overlays/example"
+known=" "
 # Namespaced, but they grant rights or identity.
 refused=" Role.rbac.authorization.k8s.io RoleBinding.rbac.authorization.k8s.io ServiceAccount "
 

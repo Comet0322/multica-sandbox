@@ -20,10 +20,6 @@ kind: Pod
 metadata:
   labels:
     app.kubernetes.io/name: multica-locked-sandbox
-    # Only when the sandbox namespace is in the Istio mesh and Nexus is
-    # allowed by hostname (egress-multica-locked-mesh.yaml): the sidecar is
-    # what keeps the pod to the registered hosts, so it must be injected.
-    # sidecar.istio.io/inject: "true"
 spec:
   hostname: sandbox
   automountServiceAccountToken: false
