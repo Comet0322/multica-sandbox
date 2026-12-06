@@ -26,9 +26,10 @@ type WorkspaceInfo struct {
 	LendingLimit      int `json:"lending_limit"`
 	GuaranteeInEffect int `json:"guarantee_in_effect"`
 	Weight            int `json:"weight"`
-	// OccupiedPods are the pods the workspace occupies (running, held or
-	// idle), HoldingPods those of them held, IdlePods those idle,
-	// TargetPods its fair share of the live pods for the work there is now,
+	// OccupiedPods are the pods the workspace occupies (running its tasks,
+	// or with a claim in flight), HoldingPods its pods held, paused,
+	// IdlePods its idle ones, running, which occupy nothing, TargetPods its
+	// fair share of the live pods for the work there is now,
 	// and Queued its tasks waiting upstream.
 	OccupiedPods int `json:"occupied_pods"`
 	HoldingPods  int `json:"holding_pods"`
@@ -129,6 +130,9 @@ func (m *Manager) workspaceInfo(ws tasksource.WorkspaceView, leased map[string]i
 	hold := m.cfg.HoldTimeout
 	if ws.Config.HoldTimeout != nil {
 		hold = *ws.Config.HoldTimeout
+	}
+	if m.noPause {
+		hold = 0
 	}
 	id := ws.Config.WorkspaceID
 	s := shares[id]

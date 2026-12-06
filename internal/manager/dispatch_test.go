@@ -47,7 +47,7 @@ func TestDispatchViewShowsTargetAndActualPods(t *testing.T) {
 		t.Fatalf("workspaces %+v", v.Workspaces)
 	}
 	w := v.Workspaces[0]
-	if w.OccupiedPods != 1 || w.RunningPods != 1 || w.HoldingPods != 0 || w.TargetPods != 1 || w.Leased != 1 || w.Weight != 1 {
+	if w.OccupiedPods != 1 || w.HoldingPods != 0 || w.TargetPods != 1 || w.Leased != 1 || w.Weight != 1 {
 		t.Fatalf("workspace share %+v", w)
 	}
 	if v.Totals.OccupiedPods != 1 || v.Totals.UnoccupiedPods != 1 {

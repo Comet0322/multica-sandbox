@@ -7,8 +7,8 @@ import (
 
 // Fair sharing between tenants. A pod never serves another tenant, so
 // tenants share the pods in whole pods: a tenant occupies its running pods
-// and the pods its claims in flight were made against. Its held and idle
-// pods are paused: they run no pod and occupy nothing.
+// and the pods its claims in flight were made against. Its held pods are
+// paused and run no pod; its idle pods run. Neither occupies anything.
 //
 // Each tenant has a guarantee and a weight (TenantSettings):
 //
@@ -210,8 +210,8 @@ type ShareInfo struct {
 	// Guarantee and Weight are as configured; GuaranteeInEffect is the
 	// guarantee scaled to the budget.
 	Guarantee, GuaranteeInEffect, Weight int
-	// Occupied are the pods the tenant occupies; Holding and Idle its held
-	// and idle pods, paused, which occupy nothing.
+	// Occupied are the pods the tenant occupies; Holding its held pods,
+	// paused, and Idle its idle pods, running, which occupy nothing.
 	Occupied, Holding, Idle int
 	// Target is the number of pods the tenant would occupy if every tenant
 	// with work were given its share (see Shares).

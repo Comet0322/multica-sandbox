@@ -254,7 +254,7 @@ type HeldPod struct {
 	ID string
 	// Tenant is the tenant the pod serves, empty while it is warm.
 	Tenant string
-	// Paused says the pod is held or idle, so paused.
+	// Paused says the pod is held for a key, so paused.
 	Paused bool
 }
 

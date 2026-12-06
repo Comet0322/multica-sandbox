@@ -130,6 +130,19 @@ func TestAnIdlePodRunsForItsTenantWithinTheBudget(t *testing.T) {
 			}),
 		},
 		{
+			name:  "with a pool that cannot pause, a key holds nothing: its pod ends as one with no key does",
+			cfg:   func(c *policy.Config) { c.NoPause = true },
+			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+			steps: steps(
+				runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"),
+				runs(2, "p2", cleanTask("a2", "A", "issue:2"), "p2"),
+				[]step{
+					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+					{do: info("p1"), want: []string{"idle A/pool since 09:00"}},
+					{do: ended("a2"), want: []string{"end-lease a2 (done)", "delete p2 after a2 (task ended: done)"}},
+				}),
+		},
+		{
 			name:  "idle pods take their tenant's queued pool tasks from what is wanted",
 			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(

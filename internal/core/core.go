@@ -34,10 +34,13 @@ type Config struct {
 	Kinds         []policy.Kind
 	RemovedReason string
 	HoldTimeout   time.Duration
-	MaxIdle       time.Duration
-	MaxPods       int
-	Backoff       time.Duration
-	PodWait       time.Duration
+	// NoPause says the Pool cannot pause a pod (Pool.Pause fails): no key
+	// is held.
+	NoPause bool
+	MaxIdle time.Duration
+	MaxPods int
+	Backoff time.Duration
+	PodWait time.Duration
 
 	// DispatchInterval is the dispatch tick, the only place tasks are
 	// claimed. Zero means DefaultDispatchInterval.
@@ -154,6 +157,7 @@ func New(cfg Config) (*Core, error) {
 		Now:           c.now,
 		RemovedReason: cfg.RemovedReason,
 		HoldTimeout:   cfg.HoldTimeout,
+		NoPause:       cfg.NoPause,
 		MaxIdle:       cfg.MaxIdle,
 		MaxPods:       cfg.MaxPods,
 		Backoff:       cfg.Backoff,

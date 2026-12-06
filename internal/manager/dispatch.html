@@ -169,7 +169,6 @@ tr.open .caret { transform: rotate(90deg); }
 	</div>
 	<div class="legend">
 		<span><i style="background:var(--track);border-color:var(--neutral)"></i>pod running a task</span>
-		<span><i style="background:var(--panel);border:2px dashed var(--neutral)"></i>pod held or idle (kept for the next task of the same issue, or of the department)</span>
 		<span><i style="background:transparent;border:2px dashed var(--line)"></i>share not in use</span>
 		<span><i style="background:var(--track);border-color:var(--neutral);outline:2px solid var(--over);outline-offset:1px"></i>beyond its share</span>
 	</div>
@@ -281,7 +280,8 @@ function standing(w, ts) {
 	if (w.queued > 0 && gap < 0) return { rank: 1, cls: "over", text: "over share by " + -gap + ", tasks wait" };
 	if (w.queued > 0) return { rank: 1, cls: "", text: "at share, tasks wait" };
 	if (gap < 0) return { rank: 2, cls: "over", text: "over share by " + -gap };
-	if (active > 0 || w.occupied_pods > 0) return { rank: 2, cls: "", text: w.holding_pods === w.occupied_pods && active === 0 ? "in hold" : "running" };
+	if (active > 0 || w.occupied_pods > 0) return { rank: 2, cls: "", text: "running" };
+	if (w.holding_pods > 0) return { rank: 2, cls: "", text: "in hold" };
 	if (gap > 0) return { rank: 3, cls: "", text: plural(gap, "pod") + " kept free", idle: true };
 	return { rank: 3, cls: "", text: ts.ended.length ? "idle, ended recently" : "idle", idle: true };
 }
@@ -404,8 +404,7 @@ function share(w, c) {
 	const n = Math.max(w.target_pods, w.occupied_pods);
 	for (let i = 0; i < n; i++) {
 		let cls = "cell", style = "";
-		if (i < w.running_pods) style = "background:" + c[0] + ";border-color:" + c[1];
-		else if (i < w.occupied_pods) style = "background:var(--panel);border:2px dashed " + c[1];
+		if (i < w.occupied_pods) style = "background:" + c[0] + ";border-color:" + c[1];
 		else cls += " free";
 		if (i >= w.target_pods) cls += " extra";
 		box.append(el("div", { class: cls, style }));

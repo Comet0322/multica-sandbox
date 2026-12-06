@@ -415,8 +415,11 @@ func (r *RemoteService) tick(ctx context.Context) {
 	// Let the spares a burst left go, newest first, once free a while.
 	sort.Slice(free, func(i, j int) bool { return free[i].readyAt.After(free[j].readyAt) })
 	for _, pd := range free {
-		if ready <= want || now.Sub(pd.readyAt) < spareGrace {
+		if ready <= want {
 			break
+		}
+		if now.Sub(pd.readyAt) < spareGrace {
+			continue
 		}
 		delete(r.pods, pd.id)
 		delete(r.tickets, pd.ticket)

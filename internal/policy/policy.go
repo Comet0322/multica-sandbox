@@ -106,6 +106,10 @@ type Config struct {
 	// HoldTimeout is how long a pod is held, paused, for its task's key
 	// once the task ended. Zero holds nothing.
 	HoldTimeout time.Duration
+	// NoPause says the caller's pool cannot pause a pod: no key is held,
+	// whatever the hold timeouts, and a task's pod ends as one with no key
+	// does.
+	NoPause bool
 	// MaxIdle is how long an idle pool runtime pod is kept, running, while
 	// no claim needs its room. Zero means DefaultMaxIdle.
 	MaxIdle time.Duration
@@ -515,6 +519,9 @@ func (p *Policy) Pod(id string) (PodInfo, bool) {
 }
 
 func (p *Policy) holdTimeout(tenant string) time.Duration {
+	if p.cfg.NoPause {
+		return 0
+	}
 	if s, ok := p.tenants[tenant]; ok && s.HoldTimeout != nil {
 		return *s.HoldTimeout
 	}

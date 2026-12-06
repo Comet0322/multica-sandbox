@@ -83,10 +83,10 @@ type DispatchWorkspace struct {
 	// TargetPods is the policy's share for it of the live pods, for the work
 	// there is now.
 	TargetPods int `json:"target_pods"`
-	// OccupiedPods are the pods it occupies: RunningPods with a task (or a
-	// claim in flight), HoldingPods in hold and IdlePods idle.
+	// OccupiedPods are the pods it occupies: those running its tasks, or
+	// with a claim in flight. HoldingPods are its pods held, paused, and
+	// IdlePods its idle ones, running; neither occupies anything.
 	OccupiedPods int `json:"occupied_pods"`
-	RunningPods  int `json:"running_pods"`
 	HoldingPods  int `json:"holding_pods"`
 	IdlePods     int `json:"idle_pods"`
 	// Leased counts its running tasks; Queued its tasks waiting upstream.
@@ -209,7 +209,7 @@ func dispatchView(inv Inventory, tasks map[string][]DispatchTask, now time.Time)
 			WorkspaceID: ws.WorkspaceID, Slug: ws.Slug, Name: ws.Name, Draining: draining,
 			Guarantee: ws.Guarantee, GuaranteeInEffect: ws.GuaranteeInEffect, Weight: ws.Weight, Quota: ws.Quota,
 			TargetPods: ws.TargetPods, OccupiedPods: ws.OccupiedPods, HoldingPods: ws.HoldingPods, IdlePods: ws.IdlePods,
-			RunningPods: max(ws.OccupiedPods-ws.HoldingPods-ws.IdlePods, 0), Leased: ws.Leased, Queued: ws.Queued,
+			Leased: ws.Leased, Queued: ws.Queued,
 			Tasks: []DispatchTask{},
 		}
 		for _, t := range tasks[ws.WorkspaceID] {
