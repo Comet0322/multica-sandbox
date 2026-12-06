@@ -244,7 +244,11 @@ mr_iid=$(gl GET "/projects/$repo_enc/merge_requests?source_branch=${agent_branch
 
 step "evidence from outside the pod"
 wait_for "pipeline $main_pipeline on main to finish" 180 pipeline_done "$main_pipeline"
-gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
+# The gateway runs two replicas and kubectl prints their logs one pod after
+# the other, so one session's lines are put back in time order (fractions
+# padded: RFC 3339 drops trailing zeros).
+gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' |
+	jq -c -s 'sort_by(.time | capture("^(?<s>[^.Z]*)(\\.(?<f>[0-9]+))?") | [.s, ((.f // "") + "000000000")[:9]])[]' >"$state/gateway-audit.jsonl" || true
 # Requests only, one line each: `http <-- 200, user: null(10.244.1.9), req:
 # 'GET /is-number', bytes: 0/4083`; not the mirror's startup lines.
 lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || true
