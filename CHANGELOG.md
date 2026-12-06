@@ -61,6 +61,11 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   `claude-gateway` (`MULTICA_CLAUDE_PATH`) and the git credential helper
   `multica-task`, which also serves the daemon's clone behind `multica repo
   checkout` (`deploy/locked/README.md`, "The agent's credential").
+- A locked sandbox reaches packages only through a repository mirror, as the
+  company does with Nexus, and has no forward proxy: its package managers
+  point at the mirror, which serves reads only and refuses `npm publish`.
+  Kind runs Verdaccio as the stand-in; `deploy/locked/README.md`, "The
+  package mirror", lists what the company's Nexus needs.
 - End-to-end scenarios on real pods in kind, in both modes
   (`.claude/skills/verify-sandbox-manager`, `deploy/k8s/e2e`): the
   scenarios, `skills-and-mcp` (a skill and an MCP server bound in Multica
@@ -88,8 +93,8 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 - Go: `go 1.26.10`, toolchain `go1.27.4`; images built with
   `golang:1.27.4-alpine`.
 - Test pieces of the locked scenarios: GitLab CE `19.5.8-ce.0` and runner
-  `v19.5.2`, LiteLLM `v1.110.2` (`ghcr.io/berriai/litellm-database`), squid
-  `ubuntu/squid:6.13-25.04_beta`, Claude Code `2.1.330` in the image
+  `v19.5.2`, LiteLLM `v1.110.2` (`ghcr.io/berriai/litellm-database`),
+  Verdaccio `verdaccio/verdaccio:6.11.2` (the package mirror), Claude Code `2.1.330` in the image
   `multica-sandbox-pod:kube-fake-agents`.
 
 ### Migration

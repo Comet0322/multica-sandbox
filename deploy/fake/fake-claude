@@ -26,9 +26,14 @@
 # SANDBOX_FAKE_LOCKED (any value, in the agent's custom environment) runs the
 # locked sandbox's checks (sandbox-manager's deploy/locked) and adds one
 # "; locked: ..." part to the comment, each check "name result (detail)":
-#   internet  a direct HTTPS request (no proxy) to example.com: "refused"
-#   proxy     the same through the package proxy: "refused" (not a registry)
-#   npm       npm install of is-number@7.0.0 through the proxy: "ok"
+#   internet  a direct HTTPS request to example.com: "refused"
+#   registry  a direct request to the public npm registry, not through the
+#             package mirror: "refused"
+#   proxyenv  no proxy variable in the environment: "none"
+#   npm       npm install of is-number@7.0.0 through the package mirror, the
+#             registry npm_config_registry names: "ok"
+#   publish   npm publish of a package to the mirror, with a made-up token
+#             (npm sends no publish without one): "refused" and the reason
 #   llm       one chat completion at OPENAI_BASE_URL with the task token as
 #             the key: "ok" and the answer
 #   clone     git clone of the first github_repo URL Multica's project lists
@@ -144,16 +149,30 @@ locked_checks() {
 	else
 		add "internet refused ($(oneline "$r"))"
 	fi
-	if r="$(curl -sS -o /dev/null --max-time 8 https://example.com 2>&1)"; then
-		add "proxy reached example.com"
+	if r="$(curl --noproxy '*' -sS -o /dev/null --max-time 8 https://registry.npmjs.org/is-number 2>&1)"; then
+		add "registry reached registry.npmjs.org"
 	else
-		add "proxy refused ($(oneline "$r"))"
+		add "registry refused ($(oneline "$r"))"
+	fi
+	if p="$(env | grep -i '^[a-z]*_proxy=' | cut -d= -f1 | paste -sd, -)" && [ -n "$p" ]; then
+		add "proxyenv set ($p)"
+	else
+		add "proxyenv none"
 	fi
 	if r="$(npm install --no-audit --no-fund --no-save --no-package-lock --prefix "$w/npm" is-number@7.0.0 2>&1)" &&
 		v="$(jq -er .version "$w/npm/node_modules/is-number/package.json" 2>/dev/null)"; then
 		add "npm ok (is-number@$v)"
 	else
 		add "npm failed ($(oneline "$r"))"
+	fi
+	# A package of the agent's own, published to the mirror with a token it made
+	# up (npm sends no publish without one). npm keys a registry's credentials
+	# by //host:port/.
+	mkdir -p "$w/pub" && printf '{"name":"sandbox-publish-probe-%s","version":"0.0.1"}\n' "$1" >"$w/pub/package.json"
+	if r="$(cd "$w/pub" && npm publish --ignore-scripts "--$(reg=${npm_config_registry:-http://mirror/}; echo "${reg#*:}"):_authToken=made-up" 2>&1)"; then
+		add "publish accepted"
+	else
+		add "publish refused ($(printf '%s\n' "$r" | grep -E '^npm error (code|Unable)' | cut -c11- | paste -sd';' - | grep . || oneline "$r"))"
 	fi
 	body="$(jq -nc --arg m "${SANDBOX_FAKE_LLM_MODEL:-mock-gpt}" --arg c "locked sandbox task on issue $1" '{model: $m, messages: [{role: "user", content: $c}]}')"
 	if r="$(curl -sS --max-time 60 -w '\n%{http_code}' "${OPENAI_BASE_URL%/}/chat/completions" \

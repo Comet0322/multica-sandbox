@@ -1,0 +1,78 @@
+# The package mirror of a locked sandbox: a Verdaccio proxy of npmjs, the
+# stand-in here for the company's Nexus npm proxy repository. A locked pod
+# has no proxy: its package managers name this service as their registry, and
+# it is the only host that serves them packages. What it enforces itself,
+# whatever the client sends:
+#   - read only: every package is readable by anyone (access: $all), and
+#     nothing may be published or unpublished (publish and unpublish name a
+#     group nobody belongs to, and registration is off: max_users -1), so an
+#     `npm publish` is refused here, with or without a token;
+#   - packages it does not hold come from the uplink npmjs
+#     (https://registry.npmjs.org/): this pod reaches the internet, the
+#     sandbox's pods do not (the sandbox service's runtime egress names this
+#     pod's port, 4873, and nothing beyond it);
+#   - no web UI and no audit endpoint.
+# Each request is one line of the log on stdout (`http <-- 403, user: null(ip),
+# req: 'PUT /name', ...`), which the scenario `locked` reads as its evidence.
+# npm only: Verdaccio does not serve PyPI, so a pip index pointed here finds
+# nothing (the company's Nexus has a PyPI proxy beside the npm one;
+# deploy/locked/README.md, "The package mirror").
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: package-mirror}
+data:
+  config.yaml: |
+    storage: /verdaccio/storage/data
+    web: {enable: false}
+    auth:
+      htpasswd:
+        file: /verdaccio/storage/htpasswd
+        max_users: -1
+    uplinks:
+      npmjs:
+        url: https://registry.npmjs.org/
+    packages:
+      '**':
+        access: $all
+        publish: nobody
+        unpublish: nobody
+        proxy: npmjs
+    log: {type: stdout, format: pretty, level: http}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: package-mirror}
+spec:
+  selector: {app: package-mirror}
+  ports: [{port: 4873}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: package-mirror}
+spec:
+  selector: {matchLabels: {app: package-mirror}}
+  template:
+    metadata:
+      labels: {app: package-mirror}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 65533, fsGroup: 65533, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: verdaccio
+          image: verdaccio/verdaccio:6.11.2
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 4873}]
+          readinessProbe:
+            httpGet: {path: /-/ping, port: 4873}
+            periodSeconds: 5
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: config, mountPath: /verdaccio/conf}
+            - {name: storage, mountPath: /verdaccio/storage}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: package-mirror}}
+        - {name: storage, emptyDir: {sizeLimit: 2Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}

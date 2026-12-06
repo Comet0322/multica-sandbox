@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Remove what up.sh deployed: the namespace sandbox-locked (gateway, LiteLLM,
-# squid, their Postgres and its volume) and the read-only role
+# the package mirror, their Postgres and its volume) and the read-only role
 # sandbox_gateway in Multica's database.
 #
 #   deploy/locked/down.sh         remove; the secrets in $STATE stay

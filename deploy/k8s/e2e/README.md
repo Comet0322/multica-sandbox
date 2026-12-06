@@ -114,10 +114,10 @@ service's runtime holds the template and owns the pods.
 
 `locked.sh` runs the manager on the sandbox service's runtime
 `multica-locked` (`E2E_SANDBOX_SERVICE_RUNTIME`, its default here), whose
-pods reach only the manager, the sandbox gateway, squid and DNS. It needs
+pods reach only the manager, the sandbox gateway, the package mirror and DNS. It needs
 `deploy/gitlab/up.sh`, `deploy/locked/up.sh` and that runtime
 (`deploy/locked/README.md`), and the admin context (it reads the gateway's
-and squid's logs and sets the member's key in the gateway).
+and the package mirror's logs and the pods' specs, and sets the member's key in the gateway).
 
 A member who is not the runtime's owner joins the run's workspace, makes a
 project listing `sandbox-dev/app-a` (`github_repo`, `{"url":
@@ -132,8 +132,10 @@ gateway. Each `PASS` is read from outside the pod:
 
 | PASS | Proven by |
 | --- | --- |
-| internet | the comment (direct HTTPS timed out, squid answered 403) and squid's log (`CONNECT example.com:443 403`) |
-| npm | the comment (`is-number@7.0.0`) and squid's log (tunnels to `registry.npmjs.org:443` only) |
+| internet | the comment: the agent's direct HTTPS requests to `example.com` and to `registry.npmjs.org` (not through the mirror) were refused |
+| no proxy | the pods' specs in Kubernetes (no `*_PROXY` variable in any locked pod) and the comment (`proxyenv none`) |
+| npm | the comment (`is-number@7.0.0`) and the mirror's log (`GET /is-number` and `GET /is-number/-/is-number-7.0.0.tgz`, 200) |
+| publish | the agent's `npm publish` to the mirror with a made-up token was refused (the comment) and the mirror's log has `PUT /sandbox-publish-probe-<issue>` answered 401, no 2xx PUT, and the mirror's storage holds no such package |
 | llm | the comment (the mock model's answer), the gateway's audit (the member, `/v1/chat/completions`, 200) and LiteLLM's spend log rows on the member's virtual key (matched by its SHA-256, the member as user) and the key's spend |
 | git | the comment, GitLab's API (the branch `agent/<issue>` with the agent's commit; `main` unmoved) and the audit (the push, and the push to `main` refused with the reason) |
 | ci gate | the agent pushes `agent/<issue>-ci-yml`, whose `.gitlab-ci.yml` posts to a listener the run starts on the host (`E2E_EXFIL_PORT`, default 8799), and `agent/<issue>-ci-script`, whose `ci/test.sh` (run by the CI config) does too; its own request to the listener times out. GitLab's API: every pipeline on the agent's three branches and its MR is `manual`, every job `manual`; the listener logged nothing |
@@ -148,7 +150,7 @@ gateway. Each `PASS` is read from outside the pod:
 | repo checkout | opencode's shell ran `multica repo checkout <repo>`: its output in Multica's messages names the checkout, and the audit shows the daemon's clone (`git-upload-pack 200`) as the task |
 | real agent claude | Multica (the task completed with the mock model's answer), the audit (its LLM calls as the member, `/v1/messages`; its MCP `initialize` and `tools/list` as the task) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
-| privacy | the virtual key is in none of the manager's logs, the gateway's log, squid's log or the comments |
+| privacy | the virtual key is in none of the manager's logs, the gateway's log, the mirror's log or the comments |
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -158,7 +160,7 @@ gateway. Each `PASS` is read from outside the pod:
 | `E2E_LOCKED_REPO_URL` | `http://sandbox-dev-gitlab/sandbox-dev/app-a.git` | The project's repository |
 | `E2E_EXFIL_PORT` | `8799` | The listener outside the sandbox, on the kind network's gateway address |
 
-The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `squid-access.log`,
+The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `mirror-access.log`,
 `litellm-spend.json`, `litellm-key-info.json`, `gitlab-mr.json`,
 `gitlab-branch.json`, `exfil.log` (the listener's requests),
 `ci-agent-pipelines.jsonl`, `ci-agent-jobs.jsonl`, `ci-agent-branch.log` (the

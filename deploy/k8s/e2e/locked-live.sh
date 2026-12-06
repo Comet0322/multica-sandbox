@@ -76,7 +76,7 @@ trap 'exit 130' INT TERM
 
 step "the locked deployment; LiteLLM with the Anthropic key"
 [ -n "$admin" ] || fail "locked-live needs the admin context"
-for d in gateway litellm squid; do
+for d in gateway litellm package-mirror; do
 	lk rollout status "deployment/$d" --timeout=10s >/dev/null || fail "deployment $d in $locked_ns is not ready: run deploy/locked/up.sh"
 done
 start=$(date -u +%FT%TZ)

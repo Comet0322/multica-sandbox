@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Deploy what a locked sandbox reaches into the kind cluster sandbox-dev,
 # namespace sandbox-locked: the sandbox gateway (gateway/), LiteLLM with a mock
-# model, squid, and one Postgres for the gateway's keys and LiteLLM. Rerunning
-# it keeps the data and secrets and rolls the gateway only when its image
-# changed.
+# model, the package mirror (Verdaccio, the stand-in for the company's Nexus),
+# and one Postgres for the gateway's keys and LiteLLM. Rerunning it keeps the
+# data and secrets and rolls the gateway only when its image changed.
 #
 #   deploy/locked/up.sh     deploy, wait until ready
 #   deploy/locked/down.sh   delete the namespace and the gateway's Multica role
@@ -27,7 +27,7 @@ kind=${KIND:-$(command -v kind || echo "$root/.claude/skills/verify-sandbox-mana
 ctx=kind-$cluster
 ns=sandbox-locked
 gateway_image=multica-sandbox-gateway:dev
-images=(ghcr.io/berriai/litellm-database:v1.110.2 ubuntu/squid:6.13-25.04_beta postgres:16)
+images=(ghcr.io/berriai/litellm-database:v1.110.2 verdaccio/verdaccio:6.11.2 postgres:16)
 k() { kubectl --context "$ctx" -n "$ns" "$@"; }
 
 [ -s "$gitlab_state/gateway-token" ] || { echo "no GitLab token in $gitlab_state: run deploy/gitlab/up.sh first" >&2; exit 1; }
@@ -84,18 +84,18 @@ ALTER ROLE sandbox_gateway PASSWORD '$(cat "$state/multica-ro-password")';
 GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource, workspace TO sandbox_gateway;
 SQL
 
-echo "== LiteLLM, squid, gateway"
+echo "== LiteLLM, the package mirror, gateway"
 # A pod reads its ConfigMap and secrets at start, and the gateway image keeps
 # its tag across builds: each Deployment carries a hash of its manifest, the
 # secrets and the gateway image's ID, so it rolls when one of them moved and
 # only then.
 secrets_sum=$(cat "$state"/* "$gitlab_state/gateway-token" | sha256sum | cut -c1-12)
 gateway_id=$(docker image inspect -f '{{.Id}}' "$gateway_image")
-for d in litellm squid gateway; do
+for d in litellm package-mirror gateway; do
 	k apply -f "$here/$d.yaml" >/dev/null
 	rev=$( (cat "$here/$d.yaml"; echo "$secrets_sum"; [ "$d" != gateway ] || echo "$gateway_id") | sha256sum | cut -c1-12)
 	k patch deployment "$d" -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"sandbox-dev/rev\":\"$rev\"}}}}}" >/dev/null
 done
-for d in litellm squid gateway; do k rollout status "deployment/$d" --timeout=300s >/dev/null; done
+for d in litellm package-mirror gateway; do k rollout status "deployment/$d" --timeout=300s >/dev/null; done
 nodeip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
-echo "ready: gateway http://gateway.$ns.svc:8080, squid http://squid.$ns.svc:3128 (in the cluster); LiteLLM http://$nodeip:30400 from the host (master key $state/litellm-master-key)"
+echo "ready: gateway http://gateway.$ns.svc:8080, package mirror http://package-mirror.$ns.svc:4873 (in the cluster); LiteLLM http://$nodeip:30400 from the host (master key $state/litellm-master-key)"

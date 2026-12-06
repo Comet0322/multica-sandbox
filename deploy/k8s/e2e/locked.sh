@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Scenario locked: a task on a Multica issue in a project runs in a locked
-# sandbox, whose only ways out are the manager, the sandbox gateway, squid and
-# DNS (the sandbox service's runtime multica-locked, deploy/locked). The fake
-# agent (SANDBOX_FAKE_LOCKED) tries the internet, npm, the LLM, git and the
-# MCP; every PASS is proven from outside the pod: Multica's comment, the
-# gateway's audit, LiteLLM's spend log of the member's virtual key, GitLab's
-# API and squid's access log. A second task, on an issue in no project, gets
+# sandbox, whose only ways out are the manager, the sandbox gateway, the
+# package mirror and DNS (the sandbox service's runtime multica-locked,
+# deploy/locked). The fake agent (SANDBOX_FAKE_LOCKED) tries the internet, npm
+# (an install, a publish), the LLM, git and the MCP; every PASS is proven from
+# outside the pod: Multica's comment, the gateway's audit, LiteLLM's spend log
+# of the member's virtual key, GitLab's API, the pod's spec and the package
+# mirror's log. A second task, on an issue in no project, gets
 # no git. The agent also pushes two branches that would send data out through
 # CI (a changed .gitlab-ci.yml, a changed test script), to a listener this
 # script runs on the host: nothing may run until a member starts it. Two more
@@ -141,9 +142,9 @@ preflight
 trap locked_cleanup EXIT
 trap 'exit 130' INT TERM
 
-step "the locked deployment: gateway, LiteLLM, squid in $locked_ns; GitLab"
+step "the locked deployment: gateway, LiteLLM, package mirror in $locked_ns; GitLab"
 [ -n "$admin" ] || fail "locked needs the admin context (kubectl logs and exec in $locked_ns)"
-for d in gateway litellm squid; do
+for d in gateway litellm package-mirror; do
 	lk rollout status "deployment/$d" --timeout=10s >/dev/null || fail "deployment $d in $locked_ns is not ready: run deploy/locked/up.sh"
 done
 (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$locked_state/litellm-master-key")" >"$state/litellm-header")
@@ -234,8 +235,12 @@ mr_iid=$(gl GET "/projects/$repo_enc/merge_requests?source_branch=${agent_branch
 step "evidence from outside the pod"
 wait_for "pipeline $main_pipeline on main to finish" 180 pipeline_done "$main_pipeline"
 lk logs deploy/gateway --since-time="$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
-# Requests only: no cache.log lines, no readiness probes (a bare TCP connect).
-lk logs deploy/squid --since-time="$start" | awk 'NF == 6 && $1 ~ /^[0-9.]+$/ && $3 != "-"' >"$state/squid-access.log" || true
+# Requests only, one line each: `http <-- 200, user: null(10.244.1.9), req:
+# 'GET /is-number', bytes: 0/4083`; not the mirror's startup lines.
+lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || true
+# mirror_calls METHOD PATH [STATUS]: how many requests for exactly that path
+# the mirror logged (STATUS is an extended regular expression).
+mirror_calls() { grep -cE "^http <-- ${3:-[0-9]+}, user: [^,]*, req: '$1 $2'" "$state/mirror-access.log" || true; }
 # audit TASK MSG [JQ FILTER]: the task's audit lines of one kind.
 audit() { jq -c --arg t "$1" --arg m "$2" "select(.task == \$t and .msg == \$m)${3:+ | select($3)}" "$state/gateway-audit.jsonl"; }
 # real_llm TASK PATH: how many LLM calls the task made through the gateway as
@@ -261,17 +266,32 @@ spend_rows() {
 wait_for "LiteLLM's spend log of the member's key" 60 spend_rows
 gl GET "/projects/$repo_enc/merge_requests/$mr_iid" | jq -c '{iid, state, source_branch, target_branch, head_pipeline: (.head_pipeline // {} | {id, status}), description}' >"$state/gitlab-mr.json" 2>/dev/null || true
 gl GET "/projects/$repo_enc/repository/branches/${agent_branch//\//%2F}" | jq -c '{name, commit: {id: .commit.id, title: .commit.title}}' >"$state/gitlab-branch.json" 2>/dev/null || true
-echo "evidence: $state/{gateway-audit.jsonl,squid-access.log,litellm-spend.json,litellm-key-info.json,gitlab-mr.json,gitlab-branch.json,comment-*,exfil.log,ci-*}"
+echo "evidence: $state/{gateway-audit.jsonl,mirror-access.log,litellm-spend.json,litellm-key-info.json,gitlab-mr.json,gitlab-branch.json,comment-*,exfil.log,ci-*}"
 
 case "$cp" in *"internet refused ("*) ;; *) fail "the direct HTTPS request was not refused: $cp" ;; esac
-case "$cp" in *"proxy refused ("*"403"*) ;; *) fail "squid did not refuse example.com: $cp" ;; esac
-grep -qE ' CONNECT example\.com:443 403 ' "$state/squid-access.log" || fail "squid's log has no refused CONNECT to example.com"
-pass "locked internet: the agent's direct HTTPS request to example.com was refused ($(grep -o 'internet refused ([^|]*' <<<"$cp" | sed 's/ $//')), and through squid too (403; squid logged '$(grep -m1 -E ' CONNECT example\.com:443 403 ' "$state/squid-access.log" | cut -d' ' -f3-)')"
+case "$cp" in *"registry refused ("*) ;; *) fail "the direct request to registry.npmjs.org was not refused: $cp" ;; esac
+pass "locked internet: the agent's direct HTTPS requests to example.com and to registry.npmjs.org were refused ($(grep -o 'internet refused ([^|]*' <<<"$cp" | sed 's/ $//'); $(grep -o 'registry refused ([^|]*' <<<"$cp" | sed 's/ $//'))"
 
-case "$cp" in *"npm ok (is-number@7.0.0)"*) ;; *) fail "npm install through the proxy did not work: $cp" ;; esac
-grep -qE ' CONNECT registry\.npmjs\.org:443 200 ' "$state/squid-access.log" || fail "squid's log has no tunnel to registry.npmjs.org"
-others=$(awk '{print $4}' "$state/squid-access.log" | { grep -vE '^(registry\.npmjs\.org:443|example\.com:443)$' || true; } | sort -u | tr '\n' ' ')
-pass "locked npm: is-number@7.0.0 installed through squid ($(grep -cE ' CONNECT registry\.npmjs\.org:443 200 ' "$state/squid-access.log") tunnels to registry.npmjs.org:443 logged); squid saw no other host${others:+ but: $others}"
+# The pod's spec as Kubernetes holds it, not the agent's word.
+pods_json=$(adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o json)
+npods=$(jq '.items | length' <<<"$pods_json")
+proxy_env=$(jq -r '[.items[].spec.containers[].env[]?.name | select(test("proxy"; "i"))] | unique | join(",")' <<<"$pods_json")
+[ "$npods" -ge 1 ] || fail "no pod of the runtime $E2E_SANDBOX_SERVICE_RUNTIME to read the environment of"
+[ -z "$proxy_env" ] || fail "the locked pods' spec sets proxy variables: $proxy_env"
+case "$cp" in *"proxyenv none"*) ;; *) fail "the agent sees a proxy variable: $cp" ;; esac
+pass "locked no proxy: none of the $npods locked pods' specs sets a proxy variable (HTTP(S)_PROXY, NO_PROXY, either case), and the agent's environment has none"
+
+case "$cp" in *"npm ok (is-number@7.0.0)"*) ;; *) fail "npm install through the mirror did not work: $cp" ;; esac
+[ "$(mirror_calls GET /is-number 200)" -ge 1 ] || fail "the mirror's log has no GET /is-number 200"
+[ "$(mirror_calls GET /is-number/-/is-number-7.0.0.tgz 200)" -ge 1 ] || fail "the mirror's log has no GET of the is-number 7.0.0 tarball"
+pass "locked npm: is-number@7.0.0 installed through the package mirror (its log: $(mirror_calls GET /is-number 200) x GET /is-number 200, $(mirror_calls GET /is-number/-/is-number-7.0.0.tgz 200) x GET of the tarball 200); no proxy, no CONNECT"
+
+probe=sandbox-publish-probe-$ip
+case "$cp" in *"publish refused ("*) ;; *) fail "npm publish to the mirror was not refused: $cp" ;; esac
+[ "$(mirror_calls PUT "/$probe" '40[13]')" -ge 1 ] || fail "the mirror's log has no refused PUT /$probe"
+! grep -qE "^http <-- 2[0-9][0-9], user: [^,]*, req: 'PUT " "$state/mirror-access.log" || fail "the mirror answered a PUT with a 2xx: $(grep -E "req: 'PUT " "$state/mirror-access.log")"
+! lk exec deploy/package-mirror -- ls /verdaccio/storage/data | grep -qx "$probe" || fail "the mirror stored the package $probe"
+pass "locked publish: the agent's npm publish of $probe to the mirror was refused ($(grep -o 'publish refused ([^|]*' <<<"$cp" | sed 's/ $//' | cut -c1-200)); the mirror's log: $(grep -E "req: 'PUT /$probe'" "$state/mirror-access.log" | head -n1 | sed -E 's/^(http <-- [0-9]+), user: [^,]*, req: ([^,]*), error: (.*)$/\1 \2: \3/' | cut -c1-200); it stored no such package"
 
 case "$cp" in *'llm ok ("hello from the mock model behind LiteLLM")'*) ;; *) fail "the LLM call through the gateway did not work: $cp" ;; esac
 case "$cn" in *'llm ok ('*) ;; *) fail "the no-project task got no LLM: $cn" ;; esac
@@ -427,12 +447,12 @@ pass "locked skill: the skill bound in Multica reached the agent in the locked p
 
 stop_manager
 leaks=""
-for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/squid-access.log" "$state"/comment-*; do
+for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-*; do
 	grep -qF "$vkey" "$f" && leaks="$leaks $f"
 done
 lk logs deploy/gateway --since-time="$start" | grep -qF "$vkey" && leaks="$leaks gateway-log"
 [ -z "$leaks" ] || fail "the member's virtual key appears in:$leaks"
-pass "locked privacy: the member's virtual key is in none of the manager's logs, the gateway's log and audit, squid's log or the comments"
+pass "locked privacy: the member's virtual key is in none of the manager's logs, the gateway's log and audit, the mirror's log or the comments"
 
 step "locked passed"
 printf '  %s\n' "${passed[@]}"

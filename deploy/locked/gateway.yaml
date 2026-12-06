@@ -1,5 +1,5 @@
 # The sandbox gateway (gateway/): the only service a locked sandbox reaches
-# besides squid. It reads Multica's database read-only (role
+# besides the package mirror. It reads Multica's database read-only (role
 # sandbox_gateway on multica-pg), keeps the members' LiteLLM keys in its own
 # database, forwards /llm/ to LiteLLM, and /git/ and /mcp to the dev GitLab
 # (deploy/gitlab, on the kind network as sandbox-dev-gitlab) with the bot

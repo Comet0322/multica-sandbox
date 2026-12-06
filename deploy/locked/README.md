@@ -2,13 +2,14 @@
 
 What a locked sandbox reaches, deployed into the kind cluster `sandbox-dev`
 for the e2e scenario `locked` (`deploy/k8s/e2e/locked.sh`). The sandbox has
-no network but these, and its agent gets everything through them:
+no network but these, no forward proxy, and its agent gets everything through
+them:
 
 | Way out | What it gives | Where |
 | --- | --- | --- |
 | The manager | the daemon protocol (on the host, `:8796`) | `E2E_MANAGER_URL` |
 | The sandbox gateway (`gateway/`) | the LLM with the member's LiteLLM key (`/llm/`), git on the task's project (`/git/`), merge requests and CI (`/mcp`) | `gateway.sandbox-locked.svc:8080` |
-| squid | `CONNECT` to `registry.npmjs.org:443`; plain HTTP `GET`/`HEAD` to it; nothing else | `squid.sandbox-locked.svc:3128` |
+| The package mirror | npm packages, read only: Verdaccio, a proxy of npmjs, the stand-in for the company's Nexus (below, "The package mirror") | `package-mirror.sandbox-locked.svc:4873` |
 | DNS | kube-dns | |
 
 Behind the gateway, out of the sandbox's reach: LiteLLM
@@ -21,10 +22,61 @@ database (read-only role `sandbox_gateway`) and the dev GitLab
 (`deploy/gitlab`, `http://sandbox-dev-gitlab` on the kind network; kind pods
 resolve that name, checked with a busybox pod).
 
-squid sees a `CONNECT` tunnel's host and port, not the requests inside it:
-without TLS interception (`ssl_bump` and a CA every sandbox trusts) a `POST`
-through the tunnel to the registry (an `npm publish`) is not stopped here.
-Plain-HTTP methods other than `GET` and `HEAD` are refused.
+## The package mirror
+
+The pod has no proxy, so no tunnel to an arbitrary registry: its package
+managers name the mirror (`npm_config_registry`, `PIP_INDEX_URL` in the
+runtime's pod template), and the mirror is the only host that serves them
+packages. Because it is the registry itself, it sees every request's method
+and refuses a write: an `npm publish` is answered 401 by the mirror, which
+the scenario `locked` reads from its log. A forward proxy could not do that
+for HTTPS without a CA every sandbox trusts.
+
+Here the mirror is Verdaccio (`package-mirror.yaml`, `verdaccio/verdaccio:6.11.2`),
+a proxy of `https://registry.npmjs.org/`: anyone may read any package
+(`access: $all`), nobody may publish or unpublish (`publish` and `unpublish`
+name a group no one is in, `max_users: -1` turns registration off), no web UI,
+no audit endpoint. It is the one pod of the namespace that reaches the
+internet. It proxies npm only: pip's index in the template names a path it
+does not serve, which is the shape of the company's template, not a working
+PyPI.
+
+### What the company's Nexus needs
+
+The company's pods use Nexus where kind uses Verdaccio. Nexus needs, for each
+package ecosystem the agents use:
+
+- **npm**: an npm *proxy* repository of `https://registry.npmjs.org` (or a
+  *group* repository whose members are proxy repositories only, never a
+  hosted one).
+- **PyPI**: a PyPI *proxy* repository of `https://pypi.org` (or a group of
+  proxies).
+- Go, if agents build Go: a Go proxy repository of `https://proxy.golang.org`.
+  The image sets `GOPROXY` to its own mirror URL; override it in the template
+  to the repository's URL.
+- **Anonymous read**: anonymous access enabled (Security, Anonymous Access)
+  and the anonymous role holding only `read` and `browse` on those
+  repositories (privileges `nx-repository-view-npm-<repository>-read` and
+  `-browse`, likewise `pypi`). The pods carry no credential. A credential in
+  the template would be one more secret an agent can read.
+- **No deploy rights**: the anonymous role holds no `add`, `edit` or `delete`
+  privilege on any repository, so a publish is refused (401 or 403) even where
+  a repository would take uploads. A proxy repository takes none at all
+  (inferred from Nexus's documentation; kind runs Verdaccio, not Nexus).
+- The pods reach Nexus by network: its address and port in the runtime's
+  `RUNTIME_EGRESS` (an `ipBlock` or a namespace and pod selector), nothing
+  else for packages.
+
+The URLs go in the locked runtime's pod template, the same two lines in kind
+(`sandbox-service.patch`, `multica-locked-pod.yaml.in`) with Verdaccio's:
+
+| Variable | Kind | Company |
+| --- | --- | --- |
+| `npm_config_registry` | `http://package-mirror.sandbox-locked.svc:4873/` | `https://<nexus>/repository/<npm proxy or group>/` |
+| `PIP_INDEX_URL` | `http://package-mirror.sandbox-locked.svc:4873/pypi/simple` (not served) | `https://<nexus>/repository/<pypi proxy or group>/simple` |
+| `PIP_TRUSTED_HOST` | the mirror's host (it is plain HTTP) | drop it when Nexus is HTTPS with a certificate the image trusts |
+
+The template carries no `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`.
 
 ## Up and down
 
@@ -48,11 +100,11 @@ its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
 - the runtime `multica-locked` for the client `manager`, in a namespace of its
   own, `sbx-locked`, rendered without the object store, no snapshot;
 - its egress (`RUNTIME_EGRESS`): the host's `:8796`, the pods `app=gateway`
-  (8080) and `app=squid` (3128) in `sandbox-locked`, nothing else; the base
-  policy adds DNS;
+  (8080) and `app=package-mirror` (4873) in `sandbox-locked`, nothing else;
+  the base policy adds DNS;
 - its pod template `multica-locked-pod.yaml.in`: the multica runtime's pod
-  with `HTTP(S)_PROXY` (squid), `NO_PROXY` (the manager, the gateway),
-  `npm_config_registry`, `OPENAI_BASE_URL` (the gateway's `/llm/v1`),
+  with no proxy variable, `npm_config_registry`, `PIP_INDEX_URL` and
+  `PIP_TRUSTED_HOST` (the package mirror), `OPENAI_BASE_URL` (the gateway's `/llm/v1`),
   `SANDBOX_GATEWAY_URL`, `OPENCODE_CONFIG` and `MULTICA_CLAUDE_PATH` (below,
   "The agent's credential"), and git config in the environment
   (`GIT_CONFIG_COUNT`): `url.<gateway>/git/.insteadOf

@@ -11,7 +11,7 @@
 # Virtual keys and spend live in its database (secret litellm: database-url,
 # master-key). The NodePort lets the host (the e2e scenario) make virtual keys
 # and read spend with the master key; sandbox pods cannot reach it (their
-# egress names only the gateway and squid).
+# egress names only the gateway and the package mirror).
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: litellm}
