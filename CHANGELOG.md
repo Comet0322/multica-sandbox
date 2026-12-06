@@ -145,6 +145,13 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   pod: its lease (at most 2 hours) started, and a pod lost
   then failed a task no daemon had received. The task is now the pod's only
   once a claim carries it; until then a lost pod's task waits for another.
+- **On a pod's next task, the daemon's clone through the gateway could use
+  the previous task's token and be refused.** The credential helper
+  `multica-task` took the token of the newest process that had one, which
+  before the agent started (or once a leftover forked again) was a process
+  the previous task left running. It now takes only a token of the running
+  task: a process whose `TMPDIR` still holds the lock the daemon keeps there
+  for the task.
 - **A removed workspace could stay draining forever.** Its drain waited for
   every failure report Multica had not taken, which with Multica failing
   them, or with `SANDBOX_POOL_RECONCILE_INTERVAL=0` after one failed send,
