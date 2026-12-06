@@ -196,6 +196,13 @@ all its pods.
 - [ ] Files: `docs/adr/0011-holds-are-paused-sandboxes.md`, `CHANGELOG.md` (Unreleased), `docs/DEPLOYMENT.md`, `deploy/RUNBOOK.md` (from v0.1.0: the record is read as is; its held pods are paused on takeover, its idle ones kept running), `deploy/k8s/e2e/scenarios.sh` (new scenarios, against the service only), the verify skill's table and feature map, `AGENTS.md`.
 - [ ] Verify (kind, when the parent hands it over): `e2e.sh scenarios` against the sandbox service with the new scenarios `pause-resume` (the issue's second task on the same sandbox at generation 2, a file the first task wrote still there, no pod between the two), `resume-fallback` (the snapshot deleted in MinIO or the sandbox stopped meanwhile: the task runs once on a fresh sandbox), `paused-failover` (the leader killed with a paused sandbox in its record: the new leader resumes it for the key's next task); `failover`, `locked`, `smoke` green; template mode's `smoke` still green.
 
+## Guarantee lending
+
+Designed in `guarantee-lending.md`, for the operator's approval: a
+guarantee's idle part may be lent (`lending_limit`, default 0), a lent pod
+returns when its borrower's task ends, nothing is preempted. Its PRs are L1
+to L5; L1 and L2 do not depend on lending.
+
 ## Service issues
 
 Under `service-issues/`, for the service's maintainers; the manager works

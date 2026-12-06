@@ -1,5 +1,5 @@
 Type: findings
-Status: open (2026-12-07): contention's drain (the profile's load against the guarantee rule) and its share for a and b; the rest settled on `v0.2.0-sandbox-service` at 77f7974
+Status: open (2026-12-07): contention's drain and share, both designed in `.scratch/v0.2.0-sandbox-service/guarantee-lending.md` (guarantee lending; a fair-order fix; a share grace); the rest settled on `v0.2.0-sandbox-service` at 77f7974
 
 # Scheduling under load: what the runs found
 
@@ -84,4 +84,9 @@ Scenarios against the sandbox service: all pass at 77f7974
 - **Open: contention's share for a (94%) and b (92%)**, against 95%. a
   falls two pods under while warm pods are kept for d's guarantee and b
   runs over its target on pods it took earlier (running tasks are never
-  preempted; `20261206T160403Z`, 265 to 278 s). Not settled.
+  preempted; `20261206T160403Z`, 265 to 278 s). Settled 2026-12-07 from the
+  recorded run, no new run (`.scratch/v0.2.0-sandbox-service/guarantee-lending.md`,
+  "Contention's remaining share misses"): half of a's misses are a fault, a
+  tie in fair order that ignores weight (fix L1); the rest of a's and all of
+  b's are entitlement jumps a pod cannot follow before its task ends, which
+  the share check does not allow for (L2).

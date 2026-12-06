@@ -75,6 +75,25 @@ HTCondor not consulted: nothing above suggested it adds a technique the others l
 | HdrHistogram | Fixed-precision histogram, constant memory, coordinated-omission back-fill | Overkill for thousands of tasks; exact percentiles suffice. Useful once `/metrics` histograms exist | above |
 | Timelines | Volcano's cumulative curves; scheduler_perf `.dat` and gnuplot | Per tenant: arrived, claimed, ended over time; occupancy vs entitlement over time | above |
 
+## 6. Guarantees, lending and reclaim (verified 2026-12-07)
+
+Read on 2026-12-07 for `.scratch/v0.2.0-sandbox-service/guarantee-lending.md`. Quotes are the docs' words.
+
+| System | The guaranteed amount | Others use its idle part | How it comes back | Default | Source |
+| --- | --- | --- | --- | --- | --- |
+| Kueue | `nominalQuota` of a ClusterQueue. Queues in one cohort "can borrow unused quota from each other" | `lendingLimit`: "the maximum amount of unused quota ... this ClusterQueue can lend". The queue "reserves for its exclusive use ... nominalQuota - lendingLimit". `borrowingLimit` caps what a queue borrows | `reclaimWithinCohort`: `Never` (default), "do not preempt Workloads in the cohort"; `LowerPriority`; `Any`. Only those two preempt a borrower | `lendingLimit` null: "all the nominalQuota can be borrowed". `borrowingLimit` null: no limit. Reclaim: `Never` | https://kueue.sigs.k8s.io/docs/concepts/cluster_queue/, https://kueue.sigs.k8s.io/docs/reference/kueue.v1beta2/ |
+| YARN Capacity Scheduler | `capacity`: a queue's "minimum capacity" | Elasticity: "Free resources can be allocated to any queue beyond its capacity", up to `maximum-capacity`, which "limits the elasticity" | As containers on them finish, resources go to queues below capacity. Preemption (`ProportionalCapacityPreemptionPolicy`) needs `yarn.resourcemanager.scheduler.monitor.enable`; per queue `disable_preemption` | Monitor (so preemption) `false`: lend everything, take back as tasks end | https://hadoop.apache.org/docs/stable/hadoop-yarn/hadoop-yarn-site/CapacityScheduler.html |
+| YuniKorn | Queue `guaranteed`: "used in calculating the share of the queue and during allocation"; `max` is a hard limit | Yes, up to `max` | Preemption, "to get the usage of a queue to at least its guaranteed resource capacity". "A task cannot be preempted unless its queue is over its guaranteed capacity". A queue waits `preemption.delay` first. Per queue `preemption.policy` `default`, `fence` or `disabled` | Partition `preemption.enabled` true; `preemption.delay` 30s | https://yunikorn.apache.org/docs/user_guide/queue_config/, https://yunikorn.apache.org/docs/design/preemption/ |
+| Volcano | Queue `guarantee`: "the resources reserved for all PodGroups in this queue" (the reclaim docs never take it back; inferred). With the capacity plugin, `deserved`: "the expected resource amount" | Yes: a queue may use more than its deserved amount, up to `capability` | The `reclaim` action takes resources from "other reclaimable queues" for a queue that "is not overused" (evicts). `reclaimable` per queue | `reclaimable` true | https://volcano.sh/en/docs/queue/, https://volcano.sh/en/docs/actions/ |
+| Slurm | No guaranteed share. Fair share is a priority factor: it "influences the order in which a user's queued jobs are scheduled to run" | Not applicable (QOS limits cap use) | Only by preemption (`PreemptType` `preempt/partition_prio` or `preempt/qos`; `PreemptMode` `CANCEL`, `REQUEUE`, `SUSPEND`, `GANG`) | `preempt/none` and `OFF`: "Job preemption is disabled (default)" | https://slurm.schedmd.com/preempt.html, https://slurm.schedmd.com/priority_multifactor.html |
+
+Corrections to what the operator was told:
+
+- **"Kueue's reclaim can be set to wait instead of preempt."** Right in effect, wrong in framing. `reclaimWithinCohort: Never` is the default, not an option to opt into, and the docs describe it only as "do not preempt Workloads in the cohort". They name no wait mode. The wait follows because a workload is admitted only into free quota, so the lender's workload stays pending until a borrower finishes (inferred from the admission rules, not stated in the docs).
+- **"A setting like Kueue's `lendingLimit`, defaulting to lend nothing."** Kueue's default is the opposite: a null `lendingLimit` lends the whole `nominalQuota`. YARN's default also lends everything (elasticity, preemption off). Our `lending_limit` keeps Kueue's name and meaning but defaults to 0, to keep v0.1.0's behaviour. The docs must say so where they define it.
+- **No preemption is the common default, not an exception.** YARN (monitor off), Kueue (`Never`) and Slurm (`preempt/none`) do not preempt unless configured. YuniKorn preempts by default, after a 30 s delay, and never below a queue's guarantee. Volcano reclaims by default (`reclaimable` true) but never touches a queue's `guarantee`.
+- Kueue's `borrowingLimit` has no counterpart in our design: the workspace quota already caps what a borrower occupies.
+
 ## Recommended design for the manager
 
 ### Shared harness
