@@ -109,6 +109,21 @@ type remotePod struct {
 	// call may predate it, so it does not call again. A resume's start
 	// timeout counts from askedAt.
 	askedAt, calledAt time.Time
+	// ranSince is the service's time of the transition the sandbox was last
+	// listed running at outside a pause: a pause failure listed with it is
+	// an earlier pause's.
+	ranSince time.Time
+}
+
+// pauseGaveWay reports whether a listing shows the sandbox back running
+// from a pause, failed or cancelled, since it last ran: a reason an earlier
+// pause left, listed before this one landed, does not count.
+func (pd *remotePod) pauseGaveWay(sb remoteSandbox) bool {
+	if sb.Status.State != remoteRunning || (sb.Status.Reason != remotePauseFailed && sb.Status.Reason != remotePauseCancelled) {
+		return false
+	}
+	at := sb.Status.LastTransitionAt
+	return at.IsZero() || at.After(pd.ranSince)
 }
 
 // NewRemote returns a remote sandbox service with no pods. Run starts it.
@@ -177,6 +192,9 @@ type remoteSandbox struct {
 		State   string `json:"state"`
 		Reason  string `json:"reason"`
 		Message string `json:"message"`
+		// LastTransitionAt is when the state last changed, on the
+		// service's clock.
+		LastTransitionAt time.Time `json:"lastTransitionAt"`
 	} `json:"status"`
 	Metadata   map[string]string `json:"metadata"`
 	Extensions map[string]string `json:"extensions"`
@@ -444,6 +462,9 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		if pd.lifetime == 0 {
 			pd.lifetime = sb.lifetime()
 		}
+		if state == remoteRunning && (pd.state == PodStarting || pd.state == PodFree || pd.state == PodHeld) {
+			pd.ranSince = sb.Status.LastTransitionAt
+		}
 	}
 	if !ok || state == remoteFailed || state == remoteStopping {
 		why := "the sandbox ended"
@@ -492,7 +513,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		case state == remotePaused:
 			pd.state = PodPaused
 			r.log.Info("pod paused", "pod", pd.id, "after", now.Sub(pd.askedAt).Round(time.Millisecond).String())
-		case state == remoteRunning && (sb.Status.Reason == remotePauseFailed || sb.Status.Reason == remotePauseCancelled):
+		case pd.pauseGaveWay(sb):
 			why := "the sandbox could not be paused: " + sb.why("the pause failed")
 			r.loseLocked(pd, why, now)
 			return stepLose, why
@@ -511,7 +532,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		}
 	case PodResuming:
 		switch {
-		case state == remoteRunning && (pd.gen >= pd.serveGen || sb.Status.Reason == remotePauseFailed || sb.Status.Reason == remotePauseCancelled):
+		case state == remoteRunning && (pd.gen >= pd.serveGen || pd.pauseGaveWay(sb)):
 			// A new incarnation runs, or the pause never happened and the
 			// one before still does: either way, files intact.
 			pd.state, pd.serveGen, pd.readyAt = PodHeld, pd.gen, now
@@ -794,6 +815,9 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 			lifetime: sb.lifetime(), gen: sb.generation(), askedAt: now}
 		pd.serveGen = pd.gen
 		running := sb.Status.State == remoteRunning
+		if running {
+			pd.ranSince = sb.Status.LastTransitionAt
+		}
 		switch {
 		case h.Paused && sb.Status.State == remotePaused:
 			pd.state = PodPaused

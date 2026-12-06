@@ -48,6 +48,8 @@ type Sandbox struct {
 	Generation int
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
+	// TransitionAt is when the sandbox last changed state.
+	TransitionAt time.Time
 }
 
 func (sb *Sandbox) clone() Sandbox {
@@ -110,9 +112,10 @@ func (f *Service) now() time.Time {
 }
 
 type statusJSON struct {
-	State   string `json:"state"`
-	Reason  string `json:"reason,omitempty"`
-	Message string `json:"message,omitempty"`
+	State            string `json:"state"`
+	Reason           string `json:"reason,omitempty"`
+	Message          string `json:"message,omitempty"`
+	LastTransitionAt string `json:"lastTransitionAt"`
 }
 
 type sandboxJSON struct {
@@ -125,7 +128,7 @@ type sandboxJSON struct {
 }
 
 func (sb *Sandbox) json() sandboxJSON {
-	out := sandboxJSON{ID: sb.ID, Status: statusJSON{State: sb.State, Reason: sb.Reason, Message: sb.Message},
+	out := sandboxJSON{ID: sb.ID, Status: statusJSON{State: sb.State, Reason: sb.Reason, Message: sb.Message, LastTransitionAt: sb.TransitionAt.UTC().Format(time.RFC3339Nano)},
 		Metadata:   maps(sb.Metadata),
 		Extensions: map[string]string{"runtime": sb.Runtime, "generation": strconv.Itoa(sb.Generation)},
 		CreatedAt:  sb.CreatedAt.UTC().Format(time.RFC3339Nano)}
@@ -170,7 +173,7 @@ func (f *Service) serve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "sandbox not found")
 	case len(parts) == 2 && parts[0] == "sandboxes" && r.Method == http.MethodDelete:
 		if sb := f.live(parts[1]); sb != nil {
-			sb.State, sb.Reason, sb.Message = Terminated, "DELETED", "deleted by its client"
+			f.to(sb, Terminated, "DELETED", "deleted by its client")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -223,6 +226,16 @@ func (f *Service) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// to puts a sandbox in a state, with a reason and a message; its
+// transition time moves when the state changes, as the service's does.
+// Callers hold f.mu.
+func (f *Service) to(sb *Sandbox, state, reason, message string) {
+	if sb.State != state {
+		sb.TransitionAt = f.now()
+	}
+	sb.State, sb.Reason, sb.Message = state, reason, message
+}
+
 // live is a sandbox that has not terminated, nil for none. Callers hold f.mu.
 func (f *Service) live(id string) *Sandbox {
 	sb := f.boxes[id]
@@ -261,7 +274,7 @@ func (f *Service) create(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _ := req.Extensions["runtime"].(string)
 	sb := &Sandbox{ID: fmt.Sprintf("sbx%06d", f.n), Runtime: rt, State: Running, Metadata: maps(req.Metadata), Env: maps(req.Env),
-		Generation: 1, CreatedAt: now, ExpiresAt: now.Add(life)}
+		Generation: 1, CreatedAt: now, ExpiresAt: now.Add(life), TransitionAt: now}
 	f.boxes[sb.ID] = sb
 	f.order = append(f.order, sb.ID)
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
@@ -312,7 +325,7 @@ func (f *Service) pause(w http.ResponseWriter, sb *Sandbox) {
 			writeErr(w, http.StatusConflict, "the runtime keeps no snapshot")
 			return
 		}
-		sb.State, sb.Reason, sb.Message = Pausing, "", ""
+		f.to(sb, Pausing, "", "")
 		if !f.holdPause {
 			f.finishPause(sb)
 		}
@@ -326,17 +339,17 @@ func (f *Service) pause(w http.ResponseWriter, sb *Sandbox) {
 func (f *Service) finishPause(sb *Sandbox) {
 	if f.pauseFails[sb.ID] || f.pauseFails["*"] {
 		delete(f.pauseFails, sb.ID)
-		sb.State, sb.Reason, sb.Message = Running, "PAUSE_FAILED", "the snapshot could not be taken"
+		f.to(sb, Running, "PAUSE_FAILED", "the snapshot could not be taken")
 		return
 	}
-	sb.State = Paused
+	f.to(sb, Paused, "", "")
 }
 
 func (f *Service) resume(w http.ResponseWriter, sb *Sandbox) {
 	switch sb.State {
 	case Resuming, Running:
 	case Paused:
-		sb.State = Resuming
+		f.to(sb, Resuming, "", "")
 		if !f.holdResume {
 			f.finishResume(sb)
 		}
@@ -351,10 +364,10 @@ func (f *Service) finishResume(sb *Sandbox) {
 	sb.Generation++
 	if f.resumeFails[sb.ID] || f.resumeFails["*"] {
 		delete(f.resumeFails, sb.ID)
-		sb.State, sb.Reason, sb.Message = Paused, "RESTORE_FAILED", "the snapshot to restore is not available"
+		f.to(sb, Paused, "RESTORE_FAILED", "the snapshot to restore is not available")
 		return
 	}
-	sb.State, sb.Reason, sb.Message = Running, "", ""
+	f.to(sb, Running, "", "")
 }
 
 // Test controls.
@@ -412,7 +425,7 @@ func (f *Service) End(id, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if sb := f.boxes[id]; sb != nil {
-		sb.State, sb.Reason, sb.Message = Terminated, reason, "the sandbox ended"
+		f.to(sb, Terminated, reason, "the sandbox ended")
 	}
 }
 
@@ -421,7 +434,7 @@ func (f *Service) Fail(id, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if sb := f.boxes[id]; sb != nil {
-		sb.State, sb.Reason, sb.Message = Failed, "POD_LOST", message
+		f.to(sb, Failed, "POD_LOST", message)
 	}
 }
 
@@ -430,7 +443,17 @@ func (f *Service) SetState(id, state, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if sb := f.boxes[id]; sb != nil {
-		sb.State, sb.Reason = state, reason
+		f.to(sb, state, reason, sb.Message)
+	}
+}
+
+// Rewind puts a sandbox's status back as an earlier Get returned it, as a
+// listing taken before a call landed shows it.
+func (f *Service) Rewind(was Sandbox) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if sb := f.boxes[was.ID]; sb != nil {
+		sb.State, sb.Reason, sb.Message, sb.TransitionAt = was.State, was.Reason, was.Message, was.TransitionAt
 	}
 }
 

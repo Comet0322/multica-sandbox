@@ -396,3 +396,72 @@ func TestRemoteLosesAPodWhosePauseAskedAgainIsRefused(t *testing.T) {
 		t.Fatal("the sandbox was kept")
 	}
 }
+
+// A listing taken before a pause landed may still show the reason an
+// earlier pause, cancelled, left on the running sandbox: only a pause
+// failure since the pod last ran loses it.
+func TestRemoteAnEarlierFailedPauseDoesNotLoseTheNextOne(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := heldPod(t, f, lost)
+	ctx := context.Background()
+	// An earlier pause was cancelled: the sandbox ran on, with the reason.
+	f.SetState(string(id), sandboxtest.Pausing, "")
+	time.Sleep(time.Millisecond)
+	f.SetState(string(id), sandboxtest.Running, "PAUSE_CANCELLED")
+	r.tick(ctx)
+	before, _ := f.Get(string(id))
+	f.Hold(true, false)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	pausing, _ := f.Get(string(id))
+	f.Rewind(before)
+	r.tick(ctx) // a listing taken before the pause landed
+	if len(lost.ids) != 0 {
+		t.Fatalf("lost %v on a listing older than the pause", lost.ids)
+	}
+	f.Rewind(pausing)
+	f.Settle()
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodPaused {
+		t.Fatalf("%s, want paused", got)
+	}
+}
+
+// The same stale reason does not make a resume asked while pausing take the
+// incarnation being paused for one that runs on.
+func TestRemoteAnEarlierFailedPauseIsNotTakenForTheResume(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := heldPod(t, f, lost)
+	ctx := context.Background()
+	f.SetState(string(id), sandboxtest.Pausing, "")
+	time.Sleep(time.Millisecond)
+	f.SetState(string(id), sandboxtest.Running, "PAUSE_CANCELLED")
+	r.tick(ctx)
+	before, _ := f.Get(string(id))
+	f.Hold(true, false)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	pausing, _ := f.Get(string(id))
+	f.Rewind(before)
+	r.tick(ctx) // a listing taken before the pause landed
+	if got := stateOf(t, r, id); got != PodResuming {
+		t.Fatalf("%s on a listing older than the pause, want resuming", got)
+	}
+	f.Rewind(pausing)
+	f.Settle()
+	r.tick(ctx) // paused: the resume is called
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("%s, want held", got)
+	}
+	if sb, _ := f.Get(string(id)); sb.Generation != 2 || len(lost.ids) != 0 {
+		t.Fatalf("generation %d, lost %v: want generation 2, none lost", sb.Generation, lost.ids)
+	}
+}
