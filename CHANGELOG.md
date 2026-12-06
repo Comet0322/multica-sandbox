@@ -19,6 +19,8 @@ it was checked with:
   sandbox service versions it was tested with.
 - **Deploying**: what an operator changes to roll it out.
 
+Versions before v0.1.0: v0.0.1 only, tagged afterwards (see below).
+
 Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 `multica-sandbox-pod:vX.Y.Z` (docs/DEPLOYMENT.md, "The images").
 `sandbox-manager -version` prints the version and commit of the binary.
@@ -103,7 +105,7 @@ agent CLIs; and two fixes of the remote and restart paths.
 
 ## [v0.1.0] - 2026-12-06
 
-The first versioned release: the manager as it runs today, in the pod
+The first release cut as one (v0.0.1 was tagged afterwards): the manager as it runs today, in the pod
 stack up to taking pods from the sandbox service.
 
 ### Added
@@ -163,6 +165,51 @@ stack up to taking pods from the sandbox service.
   and its pods"; the manager runs as one replica with strategy `Recreate`.
 - Build both images from the tag with the same tag (docs/RELEASE.md, step 5).
 
+## [v0.0.1] - 2026-11-16
+
+Tagged after the fact (2026-12-06) on `733d37f`, the head of `main` before
+the stack that became v0.1.0, so the first design has a name. The manager
+and the pods' sandbox service were one program, with no database and no
+high availability.
+
+### What it was
+
+- One process: the manager claims Multica tasks as the one daemon Multica
+  sees, and its in-process sandbox service (`internal/sandbox`) creates the
+  pods through the Kubernetes API from a pod template (ADR 0009), watches
+  them and deletes them. One task per pod; pool and clean runtimes; fair
+  sharing, a pod budget, warm pods and idle lifetime in the policy.
+- No database: a restarted manager rebuilt its state from the pods
+  themselves.
+- One replica (`replicas: 1`, `Recreate`): no failover.
+- Multica **v0.6.4**, the daemon protocol pinned to it.
+- Pod image `multica-sandbox-pool` (`deploy/Dockerfile.pool`); manager image
+  `multica-sandbox-manager`; a simulated pod side `devpool` for development.
+- Earlier designs (inside the Multica repository, with per-task LiteLLM keys,
+  a git/MCP gateway in the manager, GitOps pods and a supervisor) are not in
+  this repository's history (ADR 0002, 0005, 0006).
+
+### Pins
+
+- Multica `v0.6.4`; Go `go 1.26.10`, images built with
+  `golang:1.27.3-alpine`.
+
+### Upgrading to v0.1.0
+
+- Multica: the backend must be **v0.11.0** (the company fork
+  `security/v0.11.0`); v0.6.4 is no longer supported.
+- A Postgres database for the dispatch record: `SANDBOX_DATABASE_URL` and
+  `SANDBOX_PAYLOAD_KEY_FILE` (new, required). Migrations run at start.
+- The pod image is now `multica-sandbox-pod` (`deploy/Dockerfile.pod`),
+  built from the Multica fork; rebuild it and point the pod template at it.
+- New optional settings: `SANDBOX_POD_OWNER`, `SANDBOX_POD_START_FAILURES`,
+  `SANDBOX_MODELS`, and the sandbox service client (`SANDBOX_SERVICE_URL`,
+  `SANDBOX_SERVICE_KEY`, `SANDBOX_SERVICE_RUNTIME`,
+  `SANDBOX_SERVICE_INSTANCE`). No setting was removed. docs/DEPLOYMENT.md
+  has each.
+- Still one replica with `Recreate`.
+
 [Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...HEAD
 [v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
-[v0.1.0]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.1.0
+[v0.1.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...v0.1.0
+[v0.0.1]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.0.1
