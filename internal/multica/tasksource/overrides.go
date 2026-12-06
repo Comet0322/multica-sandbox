@@ -23,9 +23,14 @@ type WorkspaceOverride struct {
 	HoldTimeout *time.Duration `yaml:"hold_timeout"`
 	// Quota overrides SANDBOX_POOL_QUOTA; 0 means no cap.
 	Quota *int `yaml:"quota"`
-	// Guarantee is the number of pods kept for the workspace even while it
-	// has nothing to run; 0 (the default) keeps none.
+	// Guarantee is the number of pods kept for the workspace; 0 (the
+	// default) keeps none.
 	Guarantee *int `yaml:"guarantee"`
+	// LendingLimit is the part of the guarantee other workspaces may borrow
+	// while the workspace has nothing to run, from 0 to the guarantee; 0
+	// (the default) lends nothing. Unlike Kueue's lendingLimit, whose name
+	// it takes, leaving it out lends nothing.
+	LendingLimit *int `yaml:"lending_limit"`
 	// Weight shares out the pods beyond the guarantees between workspaces
 	// with work; 1 by default.
 	Weight *int `yaml:"weight"`
@@ -49,6 +54,15 @@ func (o WorkspaceOverride) check() error {
 	}
 	if o.Weight != nil && *o.Weight < 1 {
 		return errors.New("weight must be at least 1")
+	}
+	if o.LendingLimit != nil {
+		g := 0
+		if o.Guarantee != nil {
+			g = *o.Guarantee
+		}
+		if *o.LendingLimit < 0 || *o.LendingLimit > g {
+			return fmt.Errorf("lending_limit must be from 0 to the guarantee, %d", g)
+		}
 	}
 	return nil
 }
@@ -180,7 +194,7 @@ func (s *Source) resolveWorkspaceSettings(ctx context.Context, list []WorkspaceC
 		wc := &list[i]
 		known[wc.Slug] = true
 		wc.Quota, wc.HoldTimeout = s.cfg.Quota, nil
-		wc.Guarantee, wc.Weight = 0, 0
+		wc.Guarantee, wc.LendingLimit, wc.Weight = 0, 0, 0
 		o, ok := overrides[wc.Slug]
 		if !ok || wc.Slug == "" {
 			continue
@@ -193,6 +207,9 @@ func (s *Source) resolveWorkspaceSettings(ctx context.Context, list []WorkspaceC
 		}
 		if o.Guarantee != nil {
 			wc.Guarantee = *o.Guarantee
+		}
+		if o.LendingLimit != nil {
+			wc.LendingLimit = *o.LendingLimit
 		}
 		if o.Weight != nil {
 			wc.Weight = *o.Weight

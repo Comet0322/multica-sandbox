@@ -284,3 +284,35 @@ func TestReloadAppliesChangedOverridesToNewPlacementsOnly(t *testing.T) {
 		t.Fatalf("the running task's report: status %d", status)
 	}
 }
+
+// A lending limit reaches the policy and the inventory, a change applies
+// without a restart, and one above the guarantee is left out and reported.
+func TestALendingLimitIsAppliedAndShown(t *testing.T) {
+	t.Parallel()
+	a, b := &fakeWorkspace{id: wsA, slug: "alpha"}, &fakeWorkspace{id: wsB, slug: "beta"}
+	up := newMultiMultica(t, a, b)
+	file := &overridesFile{}
+	file.set("alpha: {guarantee: 2, lending_limit: 1}\n")
+	h := newOverrideHarness(t, up, file, manager.Config{})
+	if got := workspaceInfo(t, h.inventory(), wsA); got.Guarantee != 2 || got.LendingLimit != 1 {
+		t.Fatalf("alpha does not show its lending limit: %+v", got)
+	}
+
+	file.set("alpha: {guarantee: 2, lending_limit: 2}\n")
+	if res := h.sync(); !slices.Equal(res.Updated, []string{wsA}) {
+		t.Fatalf("a changed lending limit should apply without a restart: %+v", res)
+	}
+	if got := workspaceInfo(t, h.inventory(), wsA); got.LendingLimit != 2 {
+		t.Fatalf("alpha's new lending limit: %+v", got)
+	}
+
+	file.set("alpha: {guarantee: 2, lending_limit: 2}\nbeta: {guarantee: 1, lending_limit: 2}\n")
+	h.sync()
+	inv := h.inventory()
+	if got := workspaceInfo(t, inv, wsB); got.Guarantee != 0 || got.LendingLimit != 0 {
+		t.Fatalf("beta's bad entry should leave the pool defaults: %+v", got)
+	}
+	if len(inv.OverrideProblems) != 1 || !strings.Contains(inv.OverrideProblems[0], `"beta"`) || !strings.Contains(inv.OverrideProblems[0], "lending_limit") {
+		t.Fatalf("want beta's lending limit reported, got %v", inv.OverrideProblems)
+	}
+}

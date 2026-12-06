@@ -20,9 +20,10 @@ type WorkspaceInfo struct {
 	// HoldTimeout is the setting in effect, the pool default or the
 	// workspace's override.
 	HoldTimeout string `json:"hold_timeout"`
-	// Guarantee and Weight are the workspace's fair-share settings;
-	// GuaranteeInEffect is the guarantee scaled to the live pods.
+	// Guarantee, LendingLimit and Weight are the workspace's fair-share
+	// settings; GuaranteeInEffect is the guarantee scaled to the live pods.
 	Guarantee         int `json:"guarantee"`
+	LendingLimit      int `json:"lending_limit"`
 	GuaranteeInEffect int `json:"guarantee_in_effect"`
 	Weight            int `json:"weight"`
 	// OccupiedPods are the pods the workspace occupies (running, held or
@@ -134,7 +135,7 @@ func (m *Manager) workspaceInfo(ws tasksource.WorkspaceView, leased map[string]i
 	return WorkspaceInfo{
 		WorkspaceID: id, Slug: ws.Config.Slug, Name: ws.Config.RuntimeName,
 		Leased: leased[id], Quota: ws.Config.Quota, Upstream: ws.Upstream, HoldTimeout: hold.String(),
-		Guarantee: ws.Config.Guarantee, GuaranteeInEffect: s.GuaranteeInEffect, Weight: max(ws.Config.Weight, 1),
+		Guarantee: ws.Config.Guarantee, LendingLimit: ws.Config.LendingLimit, GuaranteeInEffect: s.GuaranteeInEffect, Weight: max(ws.Config.Weight, 1),
 		OccupiedPods: s.Occupied, HoldingPods: s.Holding, IdlePods: s.Idle, TargetPods: s.Target, Queued: s.Queued,
 	}
 }

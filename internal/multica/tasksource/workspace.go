@@ -25,11 +25,13 @@ type WorkspaceConfig struct {
 	Slug string
 	// HoldTimeout is the workspace's own; nil inherits the pool's.
 	HoldTimeout *time.Duration
-	// Guarantee is the number of pods kept for the workspace; Weight shares
-	// out the pods beyond the guarantees, 0 counting as 1 (see
+	// Guarantee is the number of pods kept for the workspace, LendingLimit
+	// the part of it others may borrow while it has nothing to run; Weight
+	// shares out the pods beyond the guarantees, 0 counting as 1 (see
 	// policy.TenantSettings).
-	Guarantee int
-	Weight    int
+	Guarantee    int
+	LendingLimit int
+	Weight       int
 }
 
 func (w *WorkspaceConfig) normalize(defaultName string) error {
@@ -43,6 +45,9 @@ func (w *WorkspaceConfig) normalize(defaultName string) error {
 	if w.Guarantee < 0 || w.Weight < 0 {
 		return fmt.Errorf("workspace %s: guarantee and weight must not be negative", w.WorkspaceID)
 	}
+	if w.LendingLimit < 0 || w.LendingLimit > w.Guarantee {
+		return fmt.Errorf("workspace %s: lending limit must be from 0 to the guarantee", w.WorkspaceID)
+	}
 	if w.RuntimeName == "" {
 		w.RuntimeName = defaultName
 	}
@@ -51,16 +56,16 @@ func (w *WorkspaceConfig) normalize(defaultName string) error {
 
 // Settings are the workspace's policy settings.
 func (w WorkspaceConfig) Settings() policy.TenantSettings {
-	return policy.TenantSettings{Quota: w.Quota, HoldTimeout: w.HoldTimeout, Guarantee: w.Guarantee, Weight: w.Weight}
+	return policy.TenantSettings{Quota: w.Quota, HoldTimeout: w.HoldTimeout, Guarantee: w.Guarantee, LendingLimit: w.LendingLimit, Weight: w.Weight}
 }
 
 // setSettings takes next's slug and settings, the ones a reload may change
 // while the workspace is served, and reports whether a setting changed.
 func (w *WorkspaceConfig) setSettings(next WorkspaceConfig) bool {
 	changed := w.Quota != next.Quota || !equalDuration(w.HoldTimeout, next.HoldTimeout) ||
-		w.Guarantee != next.Guarantee || w.Weight != next.Weight
+		w.Guarantee != next.Guarantee || w.LendingLimit != next.LendingLimit || w.Weight != next.Weight
 	w.Slug, w.Quota, w.HoldTimeout = next.Slug, next.Quota, next.HoldTimeout
-	w.Guarantee, w.Weight = next.Guarantee, next.Weight
+	w.Guarantee, w.LendingLimit, w.Weight = next.Guarantee, next.LendingLimit, next.Weight
 	return changed
 }
 
@@ -132,7 +137,7 @@ func (w *workspace) close() {
 type ReloadResult struct {
 	Added   []string
 	Removed []string
-	// Updated had its quota, hold timeout, guarantee or weight changed, which applies to claims and placements
+	// Updated had its quota, hold timeout, guarantee, lending limit or weight changed, which applies to claims and placements
 	// from now on.
 	Updated []string
 	// Unapplied had its runtime name changed, which needs a restart; the

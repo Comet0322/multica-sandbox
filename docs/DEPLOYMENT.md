@@ -713,6 +713,7 @@ acme:
   hold_timeout: 1h         # SANDBOX_HOLD_TIMEOUT; 0 holds nothing
   quota: 6                 # SANDBOX_POOL_QUOTA; 0 is no cap
   guarantee: 2             # pods kept for it; 0 (the default) keeps none
+  lending_limit: 1         # of those, how many others may borrow while it has nothing to run; 0 by default
   weight: 2                # its share of the pods beyond the guarantees; 1 by default
 sandbox-lab:
   hold_timeout: 0
@@ -720,6 +721,12 @@ sandbox-lab:
 
 A field left out keeps the pool default. A workspace without an entry uses
 the pool defaults.
+
+`lending_limit` is a whole number from 0 to the entry's `guarantee`; the
+rest of the guarantee, its **reserved part**, is never lent (see
+[Task dispatch and fair sharing](#task-dispatch-and-fair-sharing), rule 3).
+The name is Kueue's, the default is not: Kueue lends the whole quota when
+`lendingLimit` is left out, the manager lends nothing.
 
 The file is read again on every sync and on SIGHUP, so an edit applies without
 a restart. A changed setting applies to new claims and placements only: a hold
@@ -768,10 +775,17 @@ flight were made against, not its held or idle pods.
    whose next task has waited longest.
    Priority orders tasks within one workspace only.
 3. A workspace's **guarantee** is kept for it: while it occupies fewer pods
-   than its guarantee, other workspaces may not take the rest, even when it
-   has nothing to run. The pods beyond the guarantees go by **weight**. When
-   the guarantees add up to more than the live pods, each is scaled down in
-   proportion.
+   than its guarantee, other workspaces may not take the rest. Its
+   **reserved part**, `guarantee - lending_limit`, is kept even when it has
+   nothing to run, so a task there starts at once. Its `lending_limit` is
+   lent: while the workspace has nothing queued, no task waiting for a pod,
+   and its pending lists were read, other workspaces may run tasks in that
+   room. Once it has a task, nobody else takes a pod from its room, and each
+   borrowed pod comes back when the borrower's task on it ends; a task of
+   the lender beyond its reserved part waits that long at most (the longest
+   borrowed task, then a pod start). The pods beyond the guarantees go by
+   **weight**. When the guarantees add up to more than the live pods, each
+   is scaled down in proportion, its lent part first.
 4. Running tasks are never stopped to rebalance; a workspace over its share
    gives pods back as its running tasks end.
 
@@ -799,7 +813,7 @@ The admin listener serves, read-only:
   `hold_remaining_seconds`, `idle_since` and `reason` (why a failed pod
   failed, or why a starting pod still waits); and each workspace (`workspaces`,
   then `draining`) with its `slug`, `name`, `leased`, `quota`,
-  `hold_timeout`, `guarantee`, `guarantee_in_effect`, `weight`,
+  `hold_timeout`, `guarantee`, `lending_limit`, `guarantee_in_effect`, `weight`,
   `occupied_pods`, `holding_pods`, `idle_pods`, `target_pods`, `queued` and
   `upstream` (its latest claim or heartbeat to Multica).
 - **`GET /v1/leases`**: active and recently closed leases, oldest first, with

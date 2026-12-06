@@ -18,6 +18,10 @@ func TestOverridesFileFormat(t *testing.T) {
 		`unitless: {hold_timeout: 5}`,
 		`shared: {guarantee: 2, weight: 3}`,
 		`weightless: {weight: 0}`,
+		`lender: {guarantee: 2, lending_limit: 1}`,
+		`overlent: {guarantee: 1, lending_limit: 2}`,
+		`unguaranteed: {lending_limit: 1}`,
+		`negative: {guarantee: 1, lending_limit: -1}`,
 	}, "\n")
 	got, problems, err := manager.ParseWorkspaceOverrides([]byte(raw))
 	if err != nil {
@@ -37,6 +41,17 @@ func TestOverridesFileFormat(t *testing.T) {
 	}
 	if o := got["shared"]; o.Guarantee == nil || *o.Guarantee != 2 || o.Weight == nil || *o.Weight != 3 {
 		t.Errorf("guarantee and weight: %+v", o)
+	}
+	if o := got["lender"]; o.LendingLimit == nil || *o.LendingLimit != 1 {
+		t.Errorf("lending limit: %+v", o)
+	}
+	if o := got["empty"]; o.LendingLimit != nil {
+		t.Errorf("an empty entry lends nothing: %+v", o)
+	}
+	for _, slug := range []string{"overlent", "unguaranteed", "negative"} {
+		if err := problems[slug]; err == nil || !strings.Contains(err.Error(), "lending_limit") {
+			t.Errorf("%s: want a lending_limit problem, got %v", slug, err)
+		}
 	}
 	if err := problems["weightless"]; err == nil || !strings.Contains(err.Error(), "weight") {
 		t.Errorf("want a weight problem, got %v", err)

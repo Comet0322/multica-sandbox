@@ -93,7 +93,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func TestSyncTellsTheCoreEachWorkspaceWithItsShareSettings(t *testing.T) {
-	s, c, pods := newSource(t, "acme: {guarantee: 2, weight: 3, quota: 4}\n", nil)
+	s, c, pods := newSource(t, "acme: {guarantee: 2, lending_limit: 1, weight: 3, quota: 4}\n", nil)
 	res, err := s.Sync(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -107,10 +107,10 @@ func TestSyncTellsTheCoreEachWorkspaceWithItsShareSettings(t *testing.T) {
 	for _, tn := range c.tenants {
 		got[tn.ID] = tn.Settings
 	}
-	if a := got[wsA]; a.Guarantee != 2 || a.Weight != 3 || a.Quota != 4 {
+	if a := got[wsA]; a.Guarantee != 2 || a.LendingLimit != 1 || a.Weight != 3 || a.Quota != 4 {
 		t.Fatalf("acme settings %+v", a)
 	}
-	if b, ok := got[wsB]; !ok || b.Guarantee != 0 || b.Weight != 0 {
+	if b, ok := got[wsB]; !ok || b.Guarantee != 0 || b.LendingLimit != 0 || b.Weight != 0 {
 		t.Fatalf("beta settings %+v (listed %v)", b, ok)
 	}
 	pods.mu.Lock()

@@ -25,7 +25,8 @@ shows the manager's runtimes online.
   ```yaml
   <workspace-slug>:
     hold_timeout: 12h   # how long a pod waits, paused, for the issue's next task
-    guarantee: 1        # pods kept for the department even when idle
+    guarantee: 1        # pods kept for the department
+    lending_limit: 0    # of those, how many others may use while it has nothing to run
     weight: 1           # its share of the pods beyond the guarantees
     quota: 4            # the most pods its running tasks may take; 0 is no cap
   ```

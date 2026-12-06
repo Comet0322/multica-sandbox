@@ -48,6 +48,11 @@ The manager on the sandbox service v0.3.0 for what it is built for
   is refused and planned again with the budget full. A resume with the budget full takes the place of
   the warm or idle pod its claim was made against. Running pods are never
   deleted for room. Fair sharing counts the same pods.
+- **Fair order counts the pod being claimed**: the next claim goes to the
+  workspace that would stand lowest beyond its guarantee per unit of weight
+  after it (the D'Hondt rule). Compared before the claim, a weight-2
+  workspace tied with a weight-1 one at half its excess and lost the tie to
+  older tasks, which kept it under its share in the load run `contention`.
 - **A task's end claims the next task at once**, on the pending lists the
   last tick read, instead of at the next dispatch tick: a freed pod waited
   0.95 s (median) for it, and the workspace's share showed the gap.
@@ -61,6 +66,12 @@ The manager on the sandbox service v0.3.0 for what it is built for
 
 ### Added
 
+- **A guarantee lends its idle part** (`lending_limit` in the overrides
+  file, 0 by default, ADR 0012). Of a workspace's guarantee, the
+  `lending_limit` may be used by other workspaces while it has nothing to
+  run; the rest, its reserved part, is always kept. A borrowed pod comes
+  back when the borrower's task ends; nothing is preempted. With no
+  `lending_limit` the pool behaves as before. `/v1/inventory` lists it.
 - **The gateway binds a task token to its sandbox** (`gateway/`, opt-in with
   `GATEWAY_SANDBOX_RESOLVE_URL`): a request is served only from the address
   of the sandbox running the token's task, which the gateway asks the

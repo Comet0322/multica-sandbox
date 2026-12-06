@@ -120,8 +120,16 @@ The pods a workspace takes up, counted in whole pods by fair sharing: its runnin
 _Avoid_: Usage, load
 
 **Guarantee**:
-The number of pods kept for one workspace: while it occupies fewer, no other workspace may take the rest, even when it has nothing to run.
+The number of pods kept for one workspace: while it occupies fewer, no other workspace may take the rest. Its reserved part is kept even when it has nothing to run; its lent part only while it has work.
 _Avoid_: Reservation (a ready pod exists before each claim instead), minimum, floor
+
+**Reserved part**:
+The part of a guarantee never lent: `guarantee - lending_limit`, scaled with the guarantee. A task inside it starts at once.
+_Avoid_: Reservation, nominal quota
+
+**Lending limit**:
+The part of a workspace's guarantee other workspaces may borrow while it has nothing to run (`lending_limit`, 0 by default). A borrowed pod comes back when the borrower's task on it ends; nothing is preempted.
+_Avoid_: Borrowing limit (that would cap a borrower; the quota does)
 
 **Weight**:
 A workspace's share of the pods beyond the guarantees: the next claim goes to the workspace that would have the least occupancy beyond its guarantee per unit of weight once it took the pod.

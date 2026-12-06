@@ -39,7 +39,7 @@ func run() error {
 		url        = flag.String("multica", "http://127.0.0.1:18204", "Multica server URL")
 		ticketFile = flag.String("token-file", "", "file holding the bot account's PAT (or set SANDBOX_POOL_TOKEN)")
 		admin      = flag.String("admin", "127.0.0.1:8791", "admin listen address (serves /dispatch)")
-		overrides  = flag.String("overrides", "", "per-workspace overrides file (guarantee, weight, quota, hold_timeout)")
+		overrides  = flag.String("overrides", "", "per-workspace overrides file (guarantee, lending_limit, weight, quota, hold_timeout)")
 		pods       = flag.Int("pods", 6, "simulated pods")
 		taskMin    = flag.Duration("task-min", 20*time.Second, "shortest simulated task")
 		taskMax    = flag.Duration("task-max", 90*time.Second, "longest simulated task")
