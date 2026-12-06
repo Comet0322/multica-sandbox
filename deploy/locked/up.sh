@@ -91,10 +91,12 @@ echo "== LiteLLM, the package mirror, the gateway (deploy/company/base/gateway)"
 # Before the gateway came from the company's base it was the Deployment
 # gateway, with its own key database and seal key.
 k delete deployment/gateway service/gateway secret/gateway --ignore-not-found >/dev/null
+# LiteLLM's config is the Secret litellm-config now, no longer a ConfigMap.
+k delete configmap/litellm --ignore-not-found >/dev/null
 k apply -f "$here/litellm.yaml" -f "$here/package-mirror.yaml" >/dev/null
 kubectl kustomize "$here/gateway" >"$state/gateway.rendered.yaml"
 k apply -f "$state/gateway.rendered.yaml" >/dev/null
-# A pod reads its ConfigMap and secrets at start, and the gateway image keeps
+# A pod reads its config and secrets at start, and the gateway image keeps
 # its tag across builds: each Deployment carries a hash of its manifest, the
 # secrets and the gateway image's ID, so it rolls when one of them moved and
 # only then.

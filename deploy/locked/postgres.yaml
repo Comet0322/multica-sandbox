@@ -29,9 +29,12 @@ spec:
           readinessProbe:
             exec: {command: ["pg_isready", "-U", "postgres"]}
             periodSeconds: 5
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
-          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}, {name: run, mountPath: /var/run/postgresql}]
-      volumes: [{name: run, emptyDir: {}}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}, {name: run, mountPath: /var/run/postgresql}, {name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
   volumeClaimTemplates:
     - metadata: {name: data}
       spec:
