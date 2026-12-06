@@ -1,4 +1,4 @@
-Status: in progress
+Status: resolved
 
 # Step 2: two manager replicas, one leader elected in Postgres
 
@@ -81,4 +81,22 @@ Unchanged from step 1: no recover-orphans upstream. A task the old leader claime
 
 ## Answer
 
-(filled in when done)
+Done on `ha-leader` (from `b1aaf19`), code final at `515a9ac`.
+
+Measured (the harness restarts a killed manager at once, so its baseline is the manager's own restart; Kubernetes adds its pod replacement):
+
+| What | Gap to Ready | Where |
+| --- | --- | --- |
+| Baseline at `b1aaf19`: one manager, `kill -9`, started again | 0.07 s (3 samples, both modes) | `/tmp/verify-sandbox-manager/ha-leader/baseline-{kube,remote}` |
+| Kubernetes: a one-replica Deployment's pod deleted (`--grace-period=0 --force`) to its replacement Ready | 1.0 to 2.0 s (3 samples) | `baseline-kube/k8s-restart.log` |
+| This branch: one replica `kill -9` and started again under its name | 0.09 to 0.15 s | `failover` runs |
+| This branch: the leader `kill -9`, the follower Ready | 14.80 to 15.03 s (4 runs, both modes) | `failover` runs |
+| This branch: SIGTERM handover | 0.41 to 1.08 s | `failover` runs |
+
+The failover gap is the lease: the follower can take over only once the dead leader's 15 s run out, counted from its last renewal (at most 2 s before the kill), plus up to a 1 s retry. A replica restarted in its pod is back at once under its name; the gap applies when the leader's pod is gone too.
+
+Found on the way and fixed: a task placed before a restart could be handed to a pod before any pod had registered the workspace with the new manager, and failed on its skill bundle ("runtime not found"); it now waits until the runtime is served. And a request during a takeover now waits for it instead of getting 503, since a refused registration holds a daemon back for a minute.
+
+Evidence (`/tmp/verify-sandbox-manager/ha-leader/`): `20261206T035130Z-scenarios` (kind), `20261206T035609Z-scenarios` (sandbox service), `20261206T035931Z-failover` (kind), `20261206T040159Z-failover` (sandbox service), all exit 0 with nothing left behind.
+
+Not proven here: the in-cluster Service and kubelet probes (the harness's `service-proxy` stands in), a rollout of the two-replica Deployment, and a leader stepping down on its own clock against a real database outage (unit-tested with a fake elector only).

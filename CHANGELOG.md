@@ -94,6 +94,13 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 
 ### Fixed
 
+- **A task placed on a pod before a restart or a failover could fail with
+  "skill bundle unavailable: ... runtime not found".** A pod that claimed
+  before any pod had registered the workspace again with the new manager was
+  handed the task, and the daemon's first call for it named a runtime the
+  manager did not serve yet. The task now waits until the runtime is served
+  (each pod registers again at its next heartbeat). Seen once in
+  `restart-before-start`.
 - **A task placed on a pod before a restart could fail with "runtime went
   offline before the run started".** Until a pod registers again, the
   restarted manager answers its heartbeat with "runtime not found"; the

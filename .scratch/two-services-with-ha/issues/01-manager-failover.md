@@ -1,5 +1,5 @@
 Type: grilling
-Status: open
+Status: resolved
 
 # Manager failover
 
@@ -36,3 +36,7 @@ Rejected: Postgres session advisory lock (the lock dies with one connection but 
 All six facts above hold at v0.11.0. Two requirements follow from v0.11.0's runtime ownership checks: both replicas use the same bot account's PAT, and the same daemon ID, so `SANDBOX_MANAGER_DAEMON_ID` is set explicitly (otherwise it is derived from the exact URL string). A different owner makes Multica answer 404 "task not found", which makes the pods' daemons kill their agents.
 
 Optional later: task messages accept an `idempotency_key` at v0.11.0 (`handler/daemon.go:5885-5886`). The manager could buffer pod messages across a failover and replay them with a key, closing the transcript loss accepted above.
+
+## Answer
+
+Built as proposed, on `ha-leader` (`../step-2.md`). Two decisions beyond the proposal: a replica that comes back under its own name (a container restarted in its pod) takes the leadership over at once (`OR holder = $me`, in a new term), and readiness is the leadership alone, so a leader with problems stays Ready and reports them as `degraded` in `/readyz`. Both replicas derive the same daemon ID from the same settings, so `SANDBOX_MANAGER_DAEMON_ID` need not be set. Measured in kind: about 15 s from killing the leader outright to the follower Ready; about a second for a SIGTERM handover.
