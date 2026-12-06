@@ -59,8 +59,8 @@ func newForwardTransport() http.RoundTripper {
 // forwarding to the leader while it follows. /healthz is always this
 // replica's own (it is alive), and so is /readyz (see ready).
 //
-// A request that comes while no replica leads, while this one takes over,
-// or while the leader cannot be reached waits, as it would in the
+// A request that comes while no replica leads, while this one takes over or
+// steps down, or while the leader cannot be reached waits, as it would in the
 // listener's backlog of a manager starting, so a pod's daemon that calls
 // then is served rather than refused (a refused registration holds a daemon
 // back for a minute): up to twice the TTL for a leader, the longest a
@@ -82,7 +82,8 @@ func (r *Replica) Gate(listener string, h http.Handler) http.Handler {
 // ready answers /readyz: Ready while the replica can serve, as the leader
 // (h answers, ok or degraded), taking over, or following while it reaches
 // the database (it forwards, or takes over when nobody leads); not while it
-// cannot read the leadership, nor while it steps down.
+// cannot read the leadership, nor once it is stopped: while it steps down
+// and drains.
 func (r *Replica) ready(w http.ResponseWriter, req *http.Request, h http.Handler) {
 	s := r.state()
 	switch {
@@ -94,8 +95,10 @@ func (r *Replica) ready(w http.ResponseWriter, req *http.Request, h http.Handler
 		writeReady(w, http.StatusOK, map[string]any{"status": "follower", "leader": s.leader.name, "forwarded": r.forwarded.Load()})
 	case s.role == following:
 		writeReady(w, http.StatusServiceUnavailable, map[string]any{"status": "follower", "reason": "cannot read the leadership from the database"})
-	default:
+	case s.role == steppingDown:
 		writeReady(w, http.StatusServiceUnavailable, map[string]any{"status": "stepping down"})
+	default:
+		writeReady(w, http.StatusServiceUnavailable, map[string]any{"status": "stopping"})
 	}
 }
 
@@ -124,13 +127,13 @@ func (r *Replica) serve(listener string, h http.Handler, w http.ResponseWriter, 
 			h.ServeHTTP(w, req)
 			return
 		}
-		if s.role == steppingDown || (forwarded && s.role == following) {
+		if forwarded && s.role != takingOver {
 			// One hop at most: the follower that forwarded it tries again.
 			w.Header().Set(headerNotLeader, "1")
 			http.Error(w, "this replica of the manager does not lead", http.StatusServiceUnavailable)
 			return
 		}
-		if s.role == following && s.leader.name != "" {
+		if (s.role == following || s.role == stopped) && s.leader.name != "" {
 			to := s.leader.addresses[listener]
 			if to == "" || to == r.l.Addresses[listener] {
 				http.Error(w, fmt.Sprintf("this replica of the manager follows, and the leader %s's %s listener is not reachable from it: ask the leader", s.leader.name, listener),

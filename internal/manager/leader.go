@@ -21,13 +21,16 @@ import (
 //	follower ──acquired──► taking over ──taken over──► leading
 //	    │                       │                         │
 //	    └──── stop ────────────►└──────► stepping down ◄──┘
+//	    │                                      │
+//	    └──────────────► stopped ◄─────────────┘
 //
 // A replica steps down when it is stopped (it writes what it changed last
 // and releases the leadership, so another takes over at once), when a
 // renewal or a write finds another replica leading (deposed), or when it
 // could not renew for RenewDeadline on its own clock: it then stops before
-// the TTL lets anyone else in. After stepping down it exits; restarted, it
-// is a follower.
+// the TTL lets anyone else in. Stopped, it is no longer Ready, but serves
+// what it is still sent, forwarding it to the next leader, while it drains
+// (Drain); then it exits. Restarted, it is a follower.
 
 // Leadership timings (client-go's leaseDuration, renewDeadline and
 // retryPeriod split).
@@ -99,6 +102,9 @@ const (
 	takingOver
 	leading
 	steppingDown
+	// stopped: it no longer leads nor tries to, and forwards to the leader
+	// what it is sent while it drains.
+	stopped
 )
 
 // peer is the replica that leads, as a follower last read it: an empty name
@@ -203,8 +209,11 @@ func (r *Replica) observe(reachable bool, leader peer) {
 func (r *Replica) Lead(ctx context.Context, t Term) error {
 	term, since, ok := r.campaign(ctx)
 	if !ok {
+		r.set(stopped)
 		return nil
 	}
+	// Whoever led before this replica does not lead after it.
+	defer r.update(func() { r.role, r.leader = stopped, peer{} })
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
 	lost := make(chan error, 1)
@@ -256,6 +265,28 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 	}
 	r.release(term)
 	return err
+}
+
+// Drain serves what the replica is still sent after Lead returned, until
+// ctx ends: it reads who leads every RetryInterval, and forwards each
+// request to that leader, or holds it until one leads. The replica is not
+// Ready meanwhile, so a Service stops sending it connections; call Drain
+// while its listeners stay open for those it sends until then.
+func (r *Replica) Drain(ctx context.Context) {
+	for {
+		rctx, cancel := context.WithTimeout(ctx, r.l.RenewDeadline)
+		name, addresses, err := r.l.Elector.Leader(rctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		r.observe(err == nil, peer{name: name, addresses: addresses})
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(r.l.RetryInterval):
+		}
+	}
 }
 
 // campaign tries to acquire the leadership every RetryInterval until it

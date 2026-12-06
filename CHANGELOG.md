@@ -97,6 +97,19 @@ The manager on the sandbox service v0.3.0 for what it is built for
   sandbox service (`GET /v1/resolve`); the manager writes the task into the
   sandbox's metadata (`sandbox-manager/task`) when its pod picks it up.
 
+### Fixed
+
+- **A replica that stopped refused the calls still sent to it.** Stopped
+  (SIGTERM, a rollout, a node drain), a replica handed over and closed its
+  listeners at once, while the Service still sent it new connections until
+  its endpoints updated; an agent's comment sent then was refused and lost
+  (the CLI does not send it again), seen in `e2e.sh failover`. A stopped
+  replica is now unready at once and keeps its listeners open for
+  `SANDBOX_MANAGER_DRAIN` (5 seconds) from the stop, forwarding what it is
+  sent to the next leader; a call that comes while it steps down waits for
+  that leader. The handover itself is not delayed. v0.1.0 has the same
+  fault.
+
 ### Migration
 
 - None. The dispatch record's held pods are read as paused sandboxes (a
@@ -108,6 +121,8 @@ The manager on the sandbox service v0.3.0 for what it is built for
   daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never
   `.multica`) and no `idle_policy`; size its `warm` for bursts and its
   `paused_ttl` for how long a key keeps its files.
+- The manager's pod has `terminationGracePeriodSeconds: 45` (both
+  manifests), for the drain after the slowest step-down.
 
 ## [v0.1.0] - 2026-12-06
 

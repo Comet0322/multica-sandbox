@@ -205,6 +205,10 @@ guarantee's idle part may be lent (`lending_limit`, default 0), a lent pod
 returns when its borrower's task ends, nothing is preempted. Its PRs are L1
 to L5; L1 and L2 do not depend on lending.
 
+A stopped replica drains (`SANDBOX_MANAGER_DRAIN`, the `### Fixed` entry
+of the changelog's Unreleased): a v0.1.1 backport candidate, v0.1.0 has the
+same fault.
+
 ## Service issues
 
 Under `service-issues/`, for the service's maintainers; the manager works

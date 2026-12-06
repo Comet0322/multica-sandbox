@@ -245,6 +245,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_MANAGER_DAEMON_ID` | derived | Daemon ID of the pool runtimes in every workspace; the clean runtimes use it followed by `-clean`. Unset, it is derived from `MULTICA_SERVER_URL` and the bot account, the same on every restart. Changing it registers new runtimes. Both replicas must have the same one, as they do with the same settings: Multica answers another daemon's tasks "not found", which makes the pods kill their agents. |
 | `SANDBOX_MANAGER_REPLICA` | the hostname | Names the replica in the leadership; in Kubernetes the hostname is the pod's name. Two live replicas must never share a name: a replica that starts under the name of the leader takes the leadership over at once, so one restarted in its pod takes over at once instead of waiting for its own lease to expire. Set it when running several managers on one host. |
 | `SANDBOX_MANAGER_REPLICA_HOST` | the hostname | Where the other replica reaches this one, so that it forwards to it while this one leads: the host of every listener that listens on all interfaces (a listener on one address, such as loopback, is reached there). The leader records its listeners' addresses with the leadership. In Kubernetes set it to the pod's IP from `status.podIP`, as the manifests do: the pod's hostname does not resolve from the other pod. |
+| `SANDBOX_MANAGER_DRAIN` | `5s` | How long a stopped replica (SIGTERM) keeps its listeners open, counted from the stop, for the connections a Service sends it until its endpoints update: it is unready from the stop and forwards what it is sent to the next leader. The handover does not wait for it. Longer than the readiness probe's period plus the endpoints' propagation; with the step-down and the requests in flight it must fit in `terminationGracePeriodSeconds` (45 in the manifests). `0` closes the listeners as soon as the replica handed over. |
 | `SANDBOX_POOL_RUNTIME_VISIBILITY` | `public` | Visibility set on the runtimes registered in each workspace. A runtime starts private to its owner, so `public` is what lets every member bind agents to it; `private` leaves sharing to the owner. |
 | `SANDBOX_PROVIDERS` | all | Comma list of agent CLIs exposed as runtimes. Set it to the image's CLIs: a pod could otherwise add runtimes of any type. |
 | `SANDBOX_MODELS` | none | Models the agent settings picker offers, per agent CLI: `claude=claude-sonnet-4-6,claude-opus-4-7;codex=gpt-5.2`, the first of each list the default. For a listed CLI the manager answers the picker with that list at once, and never asks a pod. A CLI not listed is answered from a pod's report, which the manager reuses for ten minutes. Multica keeps the last answer up to a day and asks again when it is a minute old, so the first picker opened after a change can still show the old list. List only models every member can use: the picker is per runtime, not per member, and a model a member's key cannot use fails only when the task runs. Set it whenever the model credential is chosen per task (for example an LLM gateway sidecar that looks up the member's key by the task ID): a pod asked for models has no task, so its report is the CLI's own catalog or its built-in fallback, never what the members can use. |
@@ -283,7 +284,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_MANAGER_LISTEN` | `:8790` | Pod API listener. Also serves `/healthz` (liveness: always 200) and `/readyz`, 200 while the replica can serve: on the leader `{"status":"ok"}`, or `{"status":"degraded","reason":...}` when no workspace listing succeeded within three sync intervals, the dispatch record cannot be written or pods do not start; while it takes over `{"status":"taking over"}`; on a follower `{"status":"follower","leader":<its name>,"forwarded":<requests>}`. 503 on a follower that cannot read the leadership from the database, and while a replica steps down. A follower forwards every other request to the leader. |
+| `SANDBOX_MANAGER_LISTEN` | `:8790` | Pod API listener. Also serves `/healthz` (liveness: always 200) and `/readyz`, 200 while the replica can serve: on the leader `{"status":"ok"}`, or `{"status":"degraded","reason":...}` when no workspace listing succeeded within three sync intervals, the dispatch record cannot be written or pods do not start; while it takes over `{"status":"taking over"}`; on a follower `{"status":"follower","leader":<its name>,"forwarded":<requests>}`. 503 on a follower that cannot read the leadership from the database, and once a replica is stopped: `{"status":"stepping down"}`, then `{"status":"stopping"}` while it drains. A follower, and a stopped replica, forwards every other request to the leader. |
 | `SANDBOX_POOL_ADMIN_LISTEN` | `127.0.0.1:8791` | Admin listener (see [Admin API](#admin-api-and-dispatch-page)). Not for pods. A follower forwards it to the leader's when it can reach it; on loopback in a pod of its own it cannot, and answers 503 naming the leader. |
 | `SANDBOX_POOL_WAKE_INTERVAL` | `1s` | Dispatch tick. `0` does not turn dispatch off: the tick then runs every second and only the wake socket hints are disabled. |
 | `SANDBOX_POOL_RECONCILE_INTERVAL` | `30s` | Lease reconciliation period; `0` turns it off, and with it the retry of failure reports, which a restart then sends. See [Lease end and reconciliation](#lease-end-and-reconciliation). |
@@ -608,7 +609,7 @@ wake sockets included, as a standby of Vault or Consul does.
 - **Ready** means the replica can serve: leading (with `ok` or `degraded`,
   see `/readyz`), taking over, or following while it reads the leadership
   from the database. Not Ready: a follower that cannot read the database,
-  and a replica stepping down. A degraded leader stays Ready and says why in
+  and a stopped replica. A degraded leader stays Ready and says why in
   its own `/readyz`, the inventory and the dispatch page.
 - **Taking over.** A follower takes the leadership once it is free, or 15
   seconds after the leader last renewed it, on the database's clock. It then
@@ -622,9 +623,16 @@ wake sockets included, as a standby of Vault or Consul does.
   that writes, that its replica still leads in the term it was elected in.
   A leader another replica took over from writes nothing, and exits.
   Kubernetes restarts it as a follower.
-- **Stopping.** On SIGTERM the leader stops serving and working, writes what
+- **Stopping.** On SIGTERM a replica is unready at once, so the Service
+  stops sending it new connections. The leader stops working, writes what
   it changed last and releases the leadership, so the follower takes over
-  within a second.
+  within a second. The stopped replica keeps its listeners open for
+  `SANDBOX_MANAGER_DRAIN` (5 seconds) from the stop, for the connections the
+  Service sends it until its endpoints update: a request that comes while
+  it steps down waits, and every request is forwarded to the new leader. It
+  then closes its listeners, waits up to 5 seconds for the requests in
+  flight, and exits. `terminationGracePeriodSeconds: 45` covers the
+  slowest step-down (27 seconds) and that.
 - **A replica restarted in its pod** (a crash, an out-of-memory kill) takes
   the leadership back at once under its own name, the pod's.
 

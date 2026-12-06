@@ -46,7 +46,10 @@ type managerSettings struct {
 	// listener on every interface: the hostname unless set (in
 	// Kubernetes, the pod's IP).
 	replicaHost string
-	config      manager.Config
+	// drain is how long a stopped replica keeps its listeners open after
+	// the stop, for what the Service still sends it.
+	drain  time.Duration
+	config manager.Config
 	// warnings name the settings that are set but no longer used.
 	warnings []string
 }
@@ -119,6 +122,14 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		}
 		return duration("SANDBOX_HOLD_TIMEOUT")
 	}
+	// A stopped replica drains for 5 seconds by default; "0" closes its
+	// listeners as soon as it handed over.
+	drain := func() time.Duration {
+		if getenv("SANDBOX_MANAGER_DRAIN") == "" {
+			return defaultDrain
+		}
+		return duration("SANDBOX_MANAGER_DRAIN")
+	}
 	whole := func(name string) int {
 		raw := getenv(name)
 		if raw == "" {
@@ -152,6 +163,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		podListen:   getenv("SANDBOX_MANAGER_LISTEN"),
 		adminListen: getenv("SANDBOX_POOL_ADMIN_LISTEN"),
 		auditFile:   getenv("SANDBOX_AUDIT_FILE"),
+		drain:       drain(),
 		config: manager.Config{
 			MulticaURL:        getenv("MULTICA_SERVER_URL"),
 			PAT:               secret("SANDBOX_POOL_TOKEN"),
@@ -326,8 +338,14 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
-	return serveManager(ctx, log, m, db, podLn, adminLn, s.replicaHost, hup)
+	return serveManager(ctx, log, m, db, podLn, adminLn, s.replicaHost, hup, s.drain)
 }
+
+// defaultDrain is SANDBOX_MANAGER_DRAIN's default: longer than a Service
+// takes to stop sending a replica that is not Ready new connections (its
+// readiness probed every second, then its endpoints updated on every node),
+// and short enough for the pod's termination grace period.
+const defaultDrain = 5 * time.Second
 
 // recordStore is the dispatch record's database as the command line uses
 // it, with the leadership it holds.
@@ -390,7 +408,13 @@ func openAudit(path string) (io.Writer, func(), error) {
 // interval and each time reload fires. A sync that fails is logged and
 // changes nothing. host is where the other replicas reach a listener that
 // listens on every interface.
-func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db recordStore, podLn, adminLn net.Listener, host string, reload <-chan os.Signal) error {
+//
+// Stopped, the replica hands the leadership over at once and is no longer
+// Ready, but a Service sends it new connections until its endpoints update:
+// it serves them, forwarding them to the next leader (manager.Replica.Drain),
+// until drain has passed since it stopped being Ready, then closes its
+// listeners.
+func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db recordStore, podLn, adminLn net.Listener, host string, reload <-chan os.Signal, drain time.Duration) error {
 	replica := manager.NewReplica(manager.Leadership{Elector: db, Addresses: map[string]string{
 		manager.ListenerPods: reachedAt(podLn, host), manager.ListenerAdmin: reachedAt(adminLn, host),
 	}}, log)
@@ -399,6 +423,10 @@ func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db 
 		{Handler: replica.Gate(manager.ListenerAdmin, m.AdminHandler()), ReadHeaderTimeout: 10 * time.Second},
 	}
 	listeners := []net.Listener{podLn, adminLn}
+	// Drained after the listeners close, so the requests still in flight
+	// are forwarded.
+	draining, endDrain := context.WithCancel(context.Background())
+	defer endDrain()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	// A listener that stops serving stops the replica.
@@ -432,6 +460,10 @@ func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db 
 		}
 	}()
 	log.InfoContext(ctx, "sandbox manager started", "pod_listen", podLn.Addr().String(), "admin_listen", adminLn.Addr().String())
+	// The replica is no longer Ready from the stop, or from Lead's return
+	// when it stopped leading on its own.
+	unready := make(chan time.Time, 1)
+	unreadyAtStop := context.AfterFunc(ctx, func() { unready <- time.Now() })
 	err := replica.Lead(ctx, manager.Term{
 		TakeOver: m.TakeOver,
 		Run: func(ctx context.Context) {
@@ -442,10 +474,21 @@ func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db 
 		Deposed: m.Deposed(),
 		Stop:    m.Flush,
 	})
+	if unreadyAtStop() {
+		unready <- time.Now()
+	}
 	select {
 	case serr := <-serveErr:
 		return fmt.Errorf("manager API stopped: %w", serr)
 	default:
+	}
+	go replica.Drain(draining)
+	left := time.Until((<-unready).Add(drain))
+	log.Info("stopped: forwarding what this replica is still sent to the leader, then closing", "for", left.Round(time.Millisecond).String())
+	select {
+	case serr := <-serveErr:
+		return fmt.Errorf("manager API stopped: %w", serr)
+	case <-time.After(left):
 		return err
 	}
 }

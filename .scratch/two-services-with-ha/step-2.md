@@ -188,3 +188,22 @@ Done at `7ea547a`. Measured (evidence under `/tmp/verify-sandbox-manager/`):
 Also green at `7ea547a`: `e2e.sh scenarios` in both modes (`20261206T053743Z-scenarios`, `20261206T054227Z-scenarios`) and `go-checks.sh`.
 
 Not proven here: a follower forwarding the admin API in a cluster (it is loopback there, by design); a NetworkPolicy between the replicas; a PodDisruptionBudget (none added).
+
+## Follow-up: a stopped replica drains
+
+Status: done on `v0.2.0-sandbox-service`; a v0.1.1 backport candidate.
+
+The problem: stopped (SIGTERM), a replica handed over and then closed its listeners at once (`srv.Shutdown`), and while it stepped down it answered every request 503. A Service keeps sending a replica new connections until its endpoints update (the readiness probe, then every node's proxy), so calls sent in that window were refused. `20261206T224724Z-failover`: a task went to a pod 80 ms before its replica got SIGTERM; the stand-in proxy routed to that replica for about 0.2 s more; the agent's comment POST, which the CLI does not retry, was refused, and the task completed without its comment. v0.1.0 has the same fault.
+
+The fix, the standard one (fail readiness, keep serving through the endpoint propagation, then shut down), fitted to a leader that must hand over fast:
+
+| Moment | The stopped replica |
+| --- | --- |
+| SIGTERM | unready at once (`stepping down`); the leader stops its work, flushes and releases as before, so the handover is not delayed |
+| while it steps down | a request waits (it used to get 503), as during a takeover |
+| after the release | `stopped`: unready (`stopping`), reads who leads every second (`Replica.Drain`) and forwards every request there; a forwarded request still gets 503 `Not-Leader` (one hop) |
+| `SANDBOX_MANAGER_DRAIN` (5 s) after the SIGTERM, or after the step-down if that took longer | listeners closed; requests in flight get up to 5 s |
+
+A follower stopped does the same, without the step-down. A preStop sleep was not chosen: it delays the handover by the sleep, needs a `sleep` in the image or Kubernetes 1.30's sleep action, and does nothing outside Kubernetes (the e2e replicas run on the host). `terminationGracePeriodSeconds: 45` in both manifests: a step-down takes up to 27 s (the work's stop 10 s, the last write 15 s, the release 2 s), then 5 s for the requests in flight.
+
+Verification: `TestAStoppedLeaderForwardsWhatItIsStillSentToTheNextLeader`, `TestAStoppedFollowerForwardsWhatItIsStillSent`, `TestAStoppedReplicaServesUntilTheDrainEnds`; `failover.sh`'s rolling restart calls each stopping replica's admin API right after its SIGTERM and wants the inventory (it failed before the fix).

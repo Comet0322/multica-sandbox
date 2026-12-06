@@ -170,6 +170,18 @@ func TestLoadSettingsDefaultsToAHold(t *testing.T) {
 	}
 }
 
+// A stopped replica drains for 5 seconds unless SANDBOX_MANAGER_DRAIN says
+// otherwise; 0 closes its listeners as soon as it handed over.
+func TestLoadSettingsReadsTheDrain(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": 5 * time.Second, "20s": 20 * time.Second, "0": 0} {
+		env := baseEnv()
+		env["SANDBOX_MANAGER_DRAIN"] = v
+		if s, err := loadSettings(envLookup(env)); err != nil || s.drain != want {
+			t.Errorf("SANDBOX_MANAGER_DRAIN=%q: drain %v, %v; want %v", v, s.drain, err, want)
+		}
+	}
+}
+
 func TestLoadSettingsReadsTheRuntimeKindsAndTheirNames(t *testing.T) {
 	for v, want := range map[string][]policy.Kind{
 		"":             {policy.KindPool},
@@ -272,6 +284,7 @@ func TestLoadSettingsRefusesBadSettings(t *testing.T) {
 	}{
 		"bad duration":      {map[string]string{"SANDBOX_HOLD_TIMEOUT": "soon"}, "SANDBOX_HOLD_TIMEOUT"},
 		"negative duration": {map[string]string{"SANDBOX_POD_MAX_IDLE": "-1m"}, "SANDBOX_POD_MAX_IDLE"},
+		"bad drain":         {map[string]string{"SANDBOX_MANAGER_DRAIN": "a while"}, "SANDBOX_MANAGER_DRAIN"},
 		"bad pod count":     {map[string]string{"SANDBOX_MAX_PODS": "-2"}, "SANDBOX_MAX_PODS"},
 		"no pod template":   {map[string]string{"SANDBOX_POD_TEMPLATE": ""}, "SANDBOX_POD_TEMPLATE is required"},
 		"bad models":        {map[string]string{"SANDBOX_MODELS": "claude"}, "SANDBOX_MODELS"},

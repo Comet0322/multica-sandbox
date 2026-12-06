@@ -104,6 +104,8 @@ follower ──acquired──► taking over ──record, pods, workspaces, lea
     ▲                       └────────────► stepping down ◄──────────────────┘
   start                           SIGTERM: flush, release │ deposed │ not renewed for 10 s
                                                           ▼
+                                       stopped: unready, forwards for the drain (5 s from the stop)
+                                                          ▼
                                                         exit
 ```
 

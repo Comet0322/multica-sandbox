@@ -241,7 +241,9 @@ func TestAStoppedReplicaServesUntilTheDrainEnds(t *testing.T) {
 	defer cancel()
 	const drain = time.Second
 	done := make(chan error, 1)
-	go func() { done <- serveManager(ctx, log, pool, db, podLn, adminLn, "localhost", make(chan os.Signal), drain) }()
+	go func() {
+		done <- serveManager(ctx, log, pool, db, podLn, adminLn, "localhost", make(chan os.Signal), drain)
+	}()
 	eventually(t, "the replica to lead", func() bool {
 		resp, err := http.Get(pods + "/readyz")
 		if err != nil {

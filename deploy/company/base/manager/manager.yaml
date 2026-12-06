@@ -52,6 +52,11 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Stopped, a replica hands over at once but serves what the Service
+      # still sends it for SANDBOX_MANAGER_DRAIN (5 s) from the stop; a
+      # leader may take up to 27 s to step down (its work's stop, its last
+      # write, the release), then 5 s for the requests in flight.
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -94,8 +99,8 @@ spec:
             httpGet: {path: /healthz, port: pods}
             periodSeconds: 15
           # Ready while it can serve: leading, taking over, or following
-          # while it reads the leadership from the database; not while it
-          # steps down.
+          # while it reads the leadership from the database; not once it is
+          # stopped.
           readinessProbe:
             httpGet: {path: /readyz, port: pods}
             periodSeconds: 1
