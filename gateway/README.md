@@ -147,7 +147,8 @@ Each call writes one JSON line to stdout: `msg` (`llm call`, `git call`,
 and
 
 - LLM: `path` (under `/llm`, no query), `model` (when the body names one),
-  `status`;
+  `status`, `content_type` (the answer's media type, `text/event-stream` for
+  a stream);
 - git: `repo`, `op` (`info/refs?service=…`, `git-upload-pack`,
   `git-receive-pack`), `refs` a push updates (`delete <ref>` for a delete),
   `gitlab_user` and `access` (the member's, when looked up), `status`;

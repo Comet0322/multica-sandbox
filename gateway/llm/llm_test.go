@@ -183,7 +183,7 @@ func TestACallGoesUpstreamWithTheMembersKey(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("audit: %s", audit)
 	}
-	want := map[string]any{"msg": "llm call", "task": "task-1", "member": "ana@example.com", "path": "/v1/messages", "model": "claude-test", "status": float64(200)}
+	want := map[string]any{"msg": "llm call", "task": "task-1", "member": "ana@example.com", "path": "/v1/messages", "model": "claude-test", "status": float64(200), "content_type": "application/json"}
 	for k, v := range want {
 		if lines[0][k] != v {
 			t.Errorf("audit %s = %v, want %v", k, lines[0][k], v)
@@ -250,7 +250,7 @@ func TestDenials(t *testing.T) {
 }
 
 // An event the upstream flushed reaches the agent while the upstream still
-// holds the response open.
+// holds the response open, and the audit tells the call was a stream.
 func TestServerSentEventsStreamUnbuffered(t *testing.T) {
 	release := make(chan struct{})
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
@@ -260,8 +260,9 @@ func TestServerSentEventsStreamUnbuffered(t *testing.T) {
 		<-release
 		io.WriteString(w, "event: message_stop\ndata: {}\n\n")
 	})
-	defer close(release)
-	gw, _ := gateway(t, up)
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	gw, audit := gateway(t, up)
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/llm/v1/messages", strings.NewReader(`{"stream":true}`))
 	req.Header.Set("x-api-key", liveToken)
 	resp, err := http.DefaultClient.Do(req)
@@ -281,6 +282,11 @@ func TestServerSentEventsStreamUnbuffered(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first event did not arrive while the upstream held the stream")
+	}
+	once.Do(func() { close(release) })
+	io.Copy(io.Discard, resp.Body)
+	if lines := auditLines(t, audit); len(lines) != 1 || lines[0]["content_type"] != "text/event-stream" {
+		t.Errorf("audit: %s", audit)
 	}
 }
 

@@ -5,6 +5,9 @@ the manager.
 
 ## Unreleased
 
+- An LLM call's audit line carries `content_type`, the answer's media type:
+  `text/event-stream` shows a streamed answer.
+
 - `deploy/locked` maps members to GitLab users by username
   (`GATEWAY_GITLAB_USER_MATCH=username@dev.test`), as the company's GitLab
   does (usernames are the emails' local parts); the `locked` scenario's

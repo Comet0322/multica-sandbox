@@ -73,7 +73,7 @@ type call struct {
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := call{start: time.Now(), path: r.URL.Path}
 	rec := &recorder{ResponseWriter: w}
-	defer func() { p.audit(c, rec.status) }()
+	defer func() { p.audit(c, rec) }()
 
 	facts, err := p.cfg.Tasks.TaskFacts(r.Context(), credential(r))
 	if err != nil {
@@ -137,7 +137,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(rec, r)
 }
 
-func (p *proxy) audit(c call, status int) {
+func (p *proxy) audit(c call, rec *recorder) {
 	member := ""
 	if c.facts.Member != nil {
 		member = c.facts.Member.Email
@@ -147,8 +147,11 @@ func (p *proxy) audit(c call, status int) {
 		"member", member,
 		"path", c.path,
 		"model", c.model,
-		"status", status,
+		"status", rec.status,
 		"duration_ms", time.Since(c.start).Milliseconds(),
+	}
+	if rec.contentType != "" {
+		attrs = append(attrs, "content_type", rec.contentType)
 	}
 	if c.reason != "" {
 		attrs = append(attrs, "reason", c.reason)
@@ -188,23 +191,26 @@ func deny(w http.ResponseWriter, status int, kind, reason string) {
 	})
 }
 
-// recorder keeps the status of the response. Unwrap lets the reverse proxy
-// flush through it.
+// recorder keeps the status and the media type of the response
+// (text/event-stream for a stream). Unwrap lets the reverse proxy flush
+// through it.
 type recorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	contentType string
 }
 
 func (r *recorder) WriteHeader(code int) {
 	if r.status == 0 && code >= 200 {
 		r.status = code
+		r.contentType, _, _ = strings.Cut(r.Header().Get("Content-Type"), ";")
 	}
 	r.ResponseWriter.WriteHeader(code)
 }
 
 func (r *recorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
-		r.status = http.StatusOK
+		r.WriteHeader(http.StatusOK)
 	}
 	return r.ResponseWriter.Write(b)
 }
