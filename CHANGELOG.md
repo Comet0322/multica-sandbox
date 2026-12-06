@@ -172,6 +172,26 @@ not those.
   got ready, which with every warm pod ready could be never; the next
   listing that succeeds now clears it.
 
+### Known issues
+
+Found by the scheduling load runs (`.scratch/scheduling-load-test/findings.md`
+on branch `load-test`); both show only with the pod budget full, and v0.2.0
+addresses them.
+
+- **A pod is not taken back while a workspace's guarantee is unmet.** While
+  the pool still has room for a pod, the policy never picks one to take back
+  (`needPod` in `internal/policy/queue.go`), so a workspace over its share
+  keeps claiming onto its own idle pods. In the load run a workspace with a
+  target of 3 held 1 pod for 2 minutes with 35 tasks queued.
+- **Held pods are deleted for the budget one at a time.** With the budget
+  full, a held pod is deleted to make room only while no pod is starting, so
+  throughput falls to about one task per pod start (0.15 tasks/s where 8 pods
+  allow 0.40), and follow-ups rarely land on their held pod. Keep
+  `SANDBOX_MAX_PODS` above the workspaces' guarantees plus their holds, or
+  shorten the hold timeout (`SANDBOX_HOLD_TIMEOUT`).
+- **At most one claim per second.** The dispatch tick claims one task, so the
+  manager starts at most about 1 task/s whatever the pod count.
+
 ### Pins
 
 - Multica fork: `738d38669` (`security/v0.11.0`, Multica v0.11.0 with the
