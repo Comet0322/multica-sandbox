@@ -118,4 +118,24 @@ type Inventory struct {
 	// LivePods is the number of pods that are not failed, which the fair
 	// shares were last computed for.
 	LivePods int `json:"live_pods"`
+	// Timings are the dispatch tick's costs since the manager started.
+	Timings Timings `json:"timings"`
+}
+
+// Timing is how often a call was made and how long it took since the
+// manager started. The totals only grow: a reader takes the difference of
+// two samples.
+type Timing struct {
+	Count        int64   `json:"count"`
+	SecondsTotal float64 `json:"seconds_total"`
+	SecondsMax   float64 `json:"seconds_max"`
+}
+
+// Timings are the dispatch tick and what it calls: the reads of the pending
+// lists and the claims upstream, and the writes of the dispatch record.
+type Timings struct {
+	DispatchTick Timing `json:"dispatch_tick"`
+	PendingRead  Timing `json:"pending_read"`
+	Claim        Timing `json:"claim"`
+	RecordWrite  Timing `json:"record_write"`
 }
