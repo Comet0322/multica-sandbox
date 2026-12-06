@@ -184,6 +184,7 @@ type ClaimRequest struct {
 // is ready or a running task ends.
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.livePods = req.LivePods
+	p.trimStarting()
 	ds := p.placeWaiting()
 	if len(p.waiting) > 0 {
 		if !req.NoCapacity {
@@ -232,7 +233,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 // pod and has none: when the budget is full, the target has a queued task
 // no claim in flight accounts for, and the pods starting do not cover the
 // work in sight. The idle pod goes of a tenant with nothing queued first,
-// then the one idle longest. Nil when nothing is to go.
+// then of the tenant that stands highest (fair order's last), then the one
+// idle longest. The pod that starts in its room counts for the target's
+// tenant. Nil when nothing is to go.
 func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 	full := !p.room()
 	if p.cfg.MaxPods == 0 {
@@ -241,21 +244,46 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 	if !full || p.probing(tg) || p.pending[tg] == nil || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
 		return nil
 	}
-	var best *podState
-	bestQueued := false
-	for _, pd := range p.sortedPods() {
-		if pd.phase != PhaseIdle || pd.claim != nil {
-			continue
+	g := p.guarantees()
+	goesFirst := func(a, b *podState) bool {
+		aq, bq := len(p.Queued(a.tenant)) > 0, len(p.Queued(b.tenant)) > 0
+		if aq != bq {
+			return !aq
 		}
-		queued := len(p.Queued(pd.tenant)) > 0
-		if best == nil || (!queued && bestQueued) || (queued == bestQueued && pd.since.Before(best.since)) {
-			best, bestQueued = pd, queued
+		if a.tenant != b.tenant {
+			if c := compareShares(p.shareOf(a.tenant, g), p.shareOf(b.tenant, g)); c != 0 {
+				return c > 0
+			}
+		}
+		return a.since.Before(b.since)
+	}
+	var best *podState
+	for _, pd := range p.sortedPods() {
+		if pd.phase == PhaseIdle && pd.claim == nil && (best == nil || goesFirst(pd, best)) {
+			best = pd
 		}
 	}
 	if best == nil {
 		return nil
 	}
-	return p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
+	d := p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
+	p.startingFor = append(p.startingFor, tg.Tenant)
+	return d
+}
+
+// trimStarting forgets the oldest starts made for a tenant beyond the room
+// the policy's own running pods leave in the budget: that room went to a
+// paused pod's resume, or its pod never came.
+func (p *Policy) trimStarting() {
+	room := p.budget()
+	for _, pd := range p.pods {
+		if !pd.phase.Paused() {
+			room--
+		}
+	}
+	if n := len(p.startingFor) - max(room, 0); n > 0 {
+		p.startingFor = p.startingFor[n:]
+	}
 }
 
 // probing reports whether a claim for the target would be a probe: its

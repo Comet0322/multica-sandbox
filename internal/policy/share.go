@@ -29,6 +29,10 @@ import (
 //     water-filling in whole pods). Priority and age order tasks within one
 //     tenant only.
 //
+// A pod starting in the room an idle pod left for a tenant (roomFor) counts
+// toward that tenant's standing until a pod is acquired, so fair order does
+// not make room for the same tenant again while its pod starts.
+//
 // Running tasks are never preempted, and nothing else needs to go: a full
 // budget waits for a running task to end.
 
@@ -127,14 +131,21 @@ func (p *Policy) keeps(g map[string]int) map[string]int {
 	return out
 }
 
-// share is a tenant's standing for fair sharing: its occupancy beyond its
-// guarantee, and its weight.
+// share is a tenant's standing for fair sharing: its occupancy, with the
+// pods starting in the room made for it, beyond its guarantee, and its
+// weight.
 type share struct {
 	excess, weight int
 }
 
 func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
-	return share{excess: p.occupiedPods(tenant) - guarantees[tenant], weight: weightOf(p.tenants[tenant])}
+	starting := 0
+	for _, t := range p.startingFor {
+		if t == tenant {
+			starting++
+		}
+	}
+	return share{excess: p.occupiedPods(tenant) + starting - guarantees[tenant], weight: weightOf(p.tenants[tenant])}
 }
 
 // compareShares orders a before b when a would have less excess per unit of

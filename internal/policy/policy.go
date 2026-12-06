@@ -216,6 +216,10 @@ type Policy struct {
 	// since.
 	livePods  int
 	nextClaim ClaimID
+	// startingFor are the tenants an idle pod was deleted for (roomFor),
+	// oldest first: the pod starting in its room counts for that tenant
+	// (see share.go) until a pod is acquired.
+	startingFor []string
 }
 
 // New returns a policy with no pods and no tenants.
@@ -264,6 +268,7 @@ func (p *Policy) SetTenant(id string, s TenantSettings) error {
 func (p *Policy) RemoveTenant(id string) []Decision {
 	delete(p.tenants, id)
 	delete(p.backoff, id)
+	p.startingFor = slices.DeleteFunc(p.startingFor, func(t string) bool { return t == id })
 	for tg := range p.pending {
 		if tg.Tenant == id {
 			delete(p.pending, tg)
@@ -284,14 +289,18 @@ func (p *Policy) RemoveTenant(id string) []Decision {
 }
 
 // PodAcquired records a ready pod the caller acquired, warm, with the
-// tenants its daemon registered for. Tasks waiting for a pod are placed
-// first.
+// tenants its daemon registered for. A new pod ends the oldest start made
+// for a tenant: the pod is warm now, for whichever claim comes first. Tasks
+// waiting for a pod are placed first.
 func (p *Policy) PodAcquired(pod string, tenants ...string) []Decision {
 	pd := p.pods[pod]
 	if pd == nil {
 		p.seq++
 		pd = &podState{id: pod, seq: p.seq, tenants: map[string]bool{}, phase: PhaseWarm}
 		p.pods[pod] = pd
+		if len(p.startingFor) > 0 {
+			p.startingFor = p.startingFor[1:]
+		}
 	}
 	for _, t := range tenants {
 		pd.tenants[t] = true
