@@ -4,7 +4,7 @@ This repository is our sandbox manager: the program that runs Multica tasks one 
 
 ## Where the work stands
 
-The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top. `main` is v0.0.1 (tagged afterwards); versions are in `CHANGELOG.md` and `gateway/CHANGELOG.md`, cut with `docs/RELEASE.md`. Local branches not listed here are merged into the stack or stale.
+The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top. `main` is v0.0.1, tagged afterwards: the version the company runs (with its own Multica v0.11.0 patch). The stack is unreleased; it becomes v0.1.0, the first version taken into the company, once it has HA and the company's deployment (`CHANGELOG.md`, `gateway/CHANGELOG.md`, cut with `docs/RELEASE.md`). Local branches not listed here are merged into the stack or stale.
 
 | Branch | Holds |
 | --- | --- |
@@ -15,7 +15,7 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 | `two-services-ha-step1` | The dispatch record in Postgres (`internal/store`), one daemon task slot per pod |
 | `sandbox-service-client` | Pods from the sandbox service (`internal/sandbox/remote.go`) |
 | `e2e-remote-scenarios` | The scenarios against the sandbox service |
-| `versions` | `CHANGELOG.md`, `docs/RELEASE.md`, `-version`; tag `v0.1.0` |
+| `versions` | `CHANGELOG.md`, `docs/RELEASE.md`, `-version` |
 | `verify-in-worktrees` | The verify skill from a git worktree (`deploy/k8s/dev/state-dir.sh`) |
 | `gateway-core-stack` | The gateway: task token to task, member and project; the LLM proxy; ADR 0010 |
 | `skills-and-mcp` | The `skills-and-mcp` scenario; the remote task-slot fix |
@@ -25,10 +25,10 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 | `git-access` | CI from a protected project, gated on `agent/`; git needs the member's own GitLab rights |
 | `real-agent` | Real opencode and Claude Code in the locked sandbox; `multica repo checkout` there |
 | `restart-flake` | A claim gets a task only for a runtime it names |
-| `release-v0.2.0` | Tags `v0.2.0` and `gateway/v0.1.0` |
+| `release-v0.2.0` | The full release check at `73090de` (its tags were withdrawn) |
 | `gitlab-username` | GitLab users found by username (`username@<domain>`); `.env` ignored |
 | `live-haiku` | `e2e.sh locked-live`: a real model (opt-in, the operator's key in `.env`) |
-| `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main` and its CHANGELOG entry |
+| `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
 
 - Done: `.scratch/full-path-and-gateway/` (plan.md, every PR ticked). Not yet run on the stack: the `security-scan` skill and `/code-review`, which a handover needs.
 - HA: `.scratch/two-services-with-ha/`, read `map.md` first. Step 1 is done; step 2, leader election with two manager replicas, is next (issue 01 holds the proposal, no brief yet). The manager runs one replica.

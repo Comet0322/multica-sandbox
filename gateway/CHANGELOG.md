@@ -5,18 +5,16 @@ the manager.
 
 ## Unreleased
 
+Not released yet: it becomes `gateway/v0.1.0` with the manager's first
+version taken into the company (`gateway/v0.1.0`, cut on 2026-12-06 with a
+manager v0.2.0 that was never deployed, was withdrawn).
+
 - An LLM call's audit line carries `content_type`, the answer's media type:
   `text/event-stream` shows a streamed answer.
-
 - `deploy/locked` maps members to GitLab users by username
   (`GATEWAY_GITLAB_USER_MATCH=username@dev.test`), as the company's GitLab
   does (usernames are the emails' local parts); the `locked` scenario's
   GitLab users have no public email, so it proves that mapping.
-
-## v0.1.0 - 2026-12-06
-
-The first version, released with sandbox-manager v0.2.0 and tested by its
-`locked` scenario.
 
 - An agent's Multica task token (`mat_`) identifies its task, issue, project
   and the member behind it, read from Multica v0.11's database read-only.

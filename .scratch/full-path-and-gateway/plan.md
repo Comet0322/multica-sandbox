@@ -1,4 +1,5 @@
 Type: plan
+Note (2026-12-06): the tags v0.1.0, v0.2.0 and gateway/v0.1.0 that PR1 and PR6 cut were withdrawn; none was ever deployed. The company runs v0.0.1; the next version taken into the company is v0.1.0 (CHANGELOG.md, Unreleased).
 Status: ready, the four questions decided (see Decisions); waiting for the operator's go
 
 # Full path tested, then a locked sandbox behind an LLM and git gateway
