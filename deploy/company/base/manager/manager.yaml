@@ -115,3 +115,18 @@ spec:
           secret: {secretName: sandbox-manager, defaultMode: 0440}
         - name: config
           configMap: {name: sandbox-manager-overrides}
+
+---
+# A voluntary disruption (a node drain) keeps one replica: the other forwards
+# to the leader or takes over, so the manager never stops for a drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sandbox-manager
+  labels:
+    app.kubernetes.io/name: sandbox-manager
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-manager

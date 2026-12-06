@@ -121,7 +121,7 @@ replica at a time and hands the leadership over in about a second
 ## Rights
 
 Everything rendered is namespace-scoped: two ConfigMaps per Deployment,
-Services, Deployments and a PodDisruptionBudget. No Role, RoleBinding, ServiceAccount
+Services, Deployments and a PodDisruptionBudget each. No Role, RoleBinding, ServiceAccount
 or cluster-scoped object; neither workload reads the Kubernetes API.
 `check-namespaced.sh` checks it against the cluster's own list of namespaced
 kinds. The deployer needs, in this namespace, `create`, `get`, `patch` on
