@@ -63,12 +63,15 @@ Multica's `started_at`. Percentiles are exact (nearest rank).
 The fair-share calculator (`oracle.go`) works from the rules in
 `docs/DEPLOYMENT.md`, independently of `internal/policy`:
 
-- A guarantee is kept even when its workspace is idle. When the guarantees
-  add up to more than the pods, each is scaled down in proportion.
+- A guarantee is kept while its workspace has work waiting. With nothing
+  waiting, only its reserved part (`guarantee - lending_limit`) is kept, and
+  the lent part goes to the others. When the guarantees add up to more than
+  the pods, each is scaled down in proportion, the lent part first.
 - The pods beyond the guarantees are shared by weight among the workspaces
   with work waiting (weighted water-filling). Each workspace is capped by its
   quota and by what it can use.
-- A workspace with nothing waiting keeps its running pods. Its held pods
+- A workspace with nothing waiting keeps its running pods. A borrowed pod
+  counts in the borrower's occupancy. Its held pods
   are paused and its idle pods can be deleted for the budget, so they are
   shared out.
 
@@ -81,13 +84,14 @@ own `target_pods` differs from the calculator.
 | drained | hard | Every queue empty within `drain` of the last arrival |
 | budget never exceeded | hard | Live pods ≤ budget in every sample. In simulated mode, the simpods count too |
 | quota never exceeded | hard | Claimed tasks at once ≤ quota, from the record's claim and end times, and running pods in every sample |
-| a guarantee never taken | hard | In every sample, the occupied pods plus every unmet guarantee (scaled to the live pods) fit in the budget |
+| a reserved part never taken | hard | In every sample, the occupied pods plus every unmet reserved part (scaled to the live pods) fit in the budget. With no `lending_limit` the reserved part is the guarantee |
 | every task ended exactly once | hard | Every issue has a task. Every task completed (or failed as simulated), is ended in the record, and was started once by one pod (simulated mode), or got one fake-agent comment per completed task (real mode). The record holds no other task |
 | no running task stopped | hard | Every lease ended by its pod's report or by Multica's end, never as lost or let go |
 | failover | bound | The follower leads within `failover_gap` of the kill |
 | weighted share | bound | In each listed phase, after `settle`: every workspace with work waiting is within `within` pods of the calculator in at least `fraction` of samples, with a mean deviation within `mean_within` |
 | no starvation below entitlement | bound | A workspace with work waiting and at least a pod under its entitlement claims again within `bound` |
-| a guaranteed workspace gets its pods | bound | A task within its workspace's guarantee (counting the tasks queued before it) is claimed within `bound` |
+| a guaranteed workspace gets its pods | bound | A task within its workspace's reserved part (counting the tasks queued before it) is claimed within `guarantee_wait` |
+| a lender gets its lent pods back | bound | A task beyond its workspace's reserved part but within its guarantee is claimed within `lent_wait`: its pods may be borrowed and come back as the borrowers' tasks end. Required with `guarantee_wait` when a workspace lends |
 | waits | bound | Queued-to-claimed p95 and max per workspace |
 | pick rule, ties | bound | Each claim, replayed from the record, went to a workspace with the fewest pods beyond its guarantee per weight. In a tie it went to the longest wait (exact while holds are off) |
 | priority within a workspace | bound | Share of claims made while a higher-priority task of the same workspace had waited a second |
@@ -147,6 +151,7 @@ max_lag: 5s
 workspaces:
   - name: a
     guarantee: 2
+    lending_limit: 1     # of the guarantee, what others may use while it has nothing waiting
     weight: 2
     quota: 0
     hold_timeout: 2m     # this workspace's override
@@ -166,6 +171,7 @@ checks:
   share: {phases: [contention], settle: 75s, within: 1, fraction: 0.95, mean_within: 0.5}
   starvation: {bound: 90s}
   guarantee_wait: {bound: 30s}
+  lent_wait: {bound: 70s}
   waits: {max: 6m, p95: 0s, per_workspace: {e: {max: 10m}}}
   failover_gap: 20s
   order: {fraction: 0.9, ties_fraction: 0.9}

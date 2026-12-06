@@ -90,3 +90,21 @@ Scenarios against the sandbox service: all pass at 77f7974
   tie in fair order that ignores weight (fix L1); the rest of a's and all of
   b's are entitlement jumps a pod cannot follow before its task ends, which
   the share check does not allow for (L2).
+
+## With guarantee lending (L1, L3 to L5; L2 not taken), 2026-12-07
+
+Written before the runs, from the design (`guarantee-lending.md`, L5):
+
+- **contention drains at 1050 to 1110 s against its 1127 s deadline.** c's
+  quota sets the floor: at 720 s c had 27 tasks (773 pod-s) left, which take
+  386 s on its 2 pods, so about 1106 s. With 9 or 10 pods free, b and e
+  finish earlier (2470 pod-s on 7 pods, 353 s, so about 1073 s). If the
+  drain misses with c at 2 running pods throughout, the deadline is wrong,
+  not the scheduler; the deadline stays as it is (8 min) and the numbers go
+  here.
+- **contention's share**: a within 1 pod in at least 95% of samples with
+  L1 (expected about 97%); b's four excursions are inherent without L2,
+  so b may still miss 95%.
+- **S3 passes**: g's burst runs 2 tasks within 20 s and the third within
+  30 s; x and y share 6 pods, not 5, while g is idle.
+- **S6 and real-small keep their verdicts** (no `lending_limit`).

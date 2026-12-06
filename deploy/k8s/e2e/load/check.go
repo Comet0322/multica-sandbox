@@ -121,7 +121,10 @@ func Check(h *History) Verdict {
 		add(checkStarvation(h, ent, b.Bound.S()))
 	}
 	if b := p.Checks.GuaranteeWait; b != nil {
-		add(checkGuaranteeWait(h, b.Bound.S()))
+		add(checkGuaranteeWait(h, b.Bound.S(), false))
+	}
+	if b := p.Checks.LentWait; b != nil {
+		add(checkGuaranteeWait(h, b.Bound.S(), true))
 	}
 	v.Waits = waitStats(h)
 	if w := p.Checks.Waits; w != nil {
@@ -256,15 +259,17 @@ func checkQuota(h *History) Criterion {
 }
 
 // checkGuaranteeKept: no workspace takes the pods kept for another's
-// guarantee, so at every sample the pods occupied plus every unmet
-// guarantee (scaled to the live pods, as documented) fit in the budget.
+// reserved part, so at every sample the pods occupied plus every unmet
+// reserved part (scaled to the live pods, as documented) fit in the budget.
+// With no lending limit, the reserved part is the whole guarantee.
 func checkGuaranteeKept(h *History) Criterion {
+	const name = "a reserved part never taken"
 	anyG := false
 	for _, w := range h.WS {
 		anyG = anyG || w.Guarantee > 0
 	}
 	if !anyG {
-		return Criterion{Name: "a guarantee never taken", Hard: true, Expected: "no workspace has a guarantee", Measured: "n/a", Pass: true, Info: true}
+		return Criterion{Name: name, Hard: true, Expected: "no workspace has a guarantee", Measured: "n/a", Pass: true, Info: true}
 	}
 	bad, n := 0, 0
 	worst := 0.0
@@ -274,10 +279,10 @@ func checkGuaranteeKept(h *History) Criterion {
 			continue
 		}
 		n++
-		g := Guarantees(s.Live, h.demands(&s))
+		r := Reserved(s.Live, h.demands(&s))
 		var used float64
 		for name, ws := range s.WS {
-			used += math.Max(float64(ws.Occ), math.Floor(g[name]))
+			used += math.Max(float64(ws.Occ), math.Floor(r[name]))
 		}
 		worst = max(worst, used)
 		if used > float64(h.P.Pods.Budget)+1e-9 {
@@ -287,8 +292,8 @@ func checkGuaranteeKept(h *History) Criterion {
 			}
 		}
 	}
-	return Criterion{Name: "a guarantee never taken", Hard: true,
-		Expected: fmt.Sprintf("occupied pods plus unmet guarantees <= %d at every sample", h.P.Pods.Budget),
+	return Criterion{Name: name, Hard: true,
+		Expected: fmt.Sprintf("occupied pods plus unmet reserved parts <= %d at every sample", h.P.Pods.Budget),
 		Measured: fmt.Sprintf("at most %.0f; %d of %d samples over%s", worst, bad, n, first), Pass: bad == 0}
 }
 
@@ -645,8 +650,11 @@ func checkStarvation(h *History, ent entitlement, bound float64) Criterion {
 }
 
 // checkGuaranteeWait: a task queued while its workspace, with the tasks
-// queued before it, is below its guarantee is claimed within the bound.
-func checkGuaranteeWait(h *History, bound float64) Criterion {
+// queued before it, is below its reserved part is claimed within the bound
+// (guarantee_wait). With lent set, it judges the tasks beyond the reserved
+// part but inside the guarantee instead (lent_wait): their pods may be
+// borrowed, and come back as the borrowers' tasks end.
+func checkGuaranteeWait(h *History, bound float64, lent bool) Criterion {
 	worst, n, over := 0.0, 0, 0
 	for _, w := range h.WS {
 		if w.Guarantee == 0 {
@@ -669,14 +677,16 @@ func checkGuaranteeWait(h *History, bound float64) Criterion {
 			if s == nil {
 				continue
 			}
-			g := Guarantees(h.P.Pods.Budget, h.demands(s))[w.Name]
+			ds := h.demands(s)
+			g, r := Guarantees(h.P.Pods.Budget, ds)[w.Name], Reserved(h.P.Pods.Budget, ds)[w.Name]
 			ahead := 0
 			for _, o := range mine[:i] {
 				if !(o.Claimed <= t.Created) {
 					ahead++
 				}
 			}
-			if float64(s.WS[w.Name].Occ+ahead) >= math.Floor(g) {
+			at := float64(s.WS[w.Name].Occ + ahead)
+			if inReserved := at < math.Floor(r); inReserved == lent || at >= math.Floor(g) {
 				continue
 			}
 			n++
@@ -690,8 +700,12 @@ func checkGuaranteeWait(h *History, bound float64) Criterion {
 			}
 		}
 	}
-	return Criterion{Name: "a guaranteed workspace gets its pods", Expected: fmt.Sprintf("a task within its workspace's guarantee claimed within %s", secs(bound)),
+	c := Criterion{Name: "a guaranteed workspace gets its pods", Expected: fmt.Sprintf("a task within its workspace's reserved part claimed within %s", secs(bound)),
 		Measured: fmt.Sprintf("%d such tasks, longest %s, %d over", n, secs(worst), over), Pass: over == 0}
+	if lent {
+		c.Name, c.Expected = "a lender gets its lent pods back", fmt.Sprintf("a task beyond its workspace's reserved part, within its guarantee, claimed within %s", secs(bound))
+	}
+	return c
 }
 
 func waitStats(h *History) []WaitStats {

@@ -2,19 +2,23 @@
 # killed at minute 8. The pods are saturated from minute 1 (about 1.3x what
 # ten pods run, before E's burst), so every share shows.
 #
-#   a  weight 2, guarantee 2, steady
+#   a  weight 2, guarantee 2 (lending 1: reserved 1), steady
 #   b  weight 1, steady, follow-ups on its issues, which a 2-minute hold
 #      keeps on their pod
 #   c  quota 2, heavy: more than two pods' worth
-#   d  guarantee 2, a trickle, then busy from minute 6
+#   d  guarantee 2 (lending 2: reserved 0), a trickle, then busy from
+#      minute 6
 #   e  weight 1, a burst of 50 at minute 5
 #
 # Bounds:
 #   share: within 1 pod of the calculator in 95% of samples, after 75 s
 #     (the longest task, 40 s, plus a pod's start, 5 s, plus ten ticks to
 #     refill ten pods, plus margin) from the contention's start;
-#   a guaranteed workspace's task claimed within 30 s (a pod start and two
-#     ticks, with margin);
+#   a guaranteed workspace's task inside its reserved part claimed within
+#     30 s (a pod start and two ticks, with margin);
+#   a lender's task beyond its reserved part, inside its guarantee, claimed
+#     within 70 s: the longest borrowed task (40 s), a pod start (5 s), two
+#     ticks, and the failover's gap (20 s);
 #   a workspace a pod under its entitlement claims within 90 s: the next
 #     pod release (40 s at most), two ticks, a pod start, and the failover's
 #     gap (up to 20 s, the 15 s lease and the takeover);
@@ -37,6 +41,7 @@ drain: 8m
 workspaces:
   - name: a
     guarantee: 2
+    lending_limit: 1
     weight: 2
     task: {uniform: [20s, 40s]}
     arrivals:
@@ -55,6 +60,7 @@ workspaces:
       - poisson: {per_minute: 5, from: 0s, until: 10m}
   - name: d
     guarantee: 2
+    lending_limit: 2
     task: {uniform: [20s, 40s]}
     arrivals:
       - poisson: {per_minute: 0.5, from: 0s, until: 6m}
@@ -70,6 +76,7 @@ phases:
 checks:
   share: {phases: [contention], settle: 75s, within: 1, fraction: 0.95, mean_within: 0.5}
   guarantee_wait: {bound: 30s}
+  lent_wait: {bound: 70s}
   starvation: {bound: 90s}
   waits:
     max: 6m

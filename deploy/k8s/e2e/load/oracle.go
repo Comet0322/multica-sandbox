@@ -6,28 +6,32 @@ import "math"
 // docs/DEPLOYMENT.md states ("Task dispatch and fair sharing"), apart from
 // internal/policy, so that the checker does not grade the policy by itself:
 //
-//   - a workspace's guarantee is kept for it, even when it has nothing to
-//     run; when the guarantees add up to more than the pods, each is scaled
-//     down in proportion;
+//   - a workspace's guarantee is kept for it while it has work queued; with
+//     nothing queued, only its reserved part (guarantee - lending_limit) is,
+//     and others may use the lent part; when the guarantees add up to more
+//     than the pods, each is scaled down in proportion, the lent part
+//     first;
 //   - the pods beyond the guarantees go by weight, among the workspaces that
 //     have work waiting (weighted water-filling), each capped by its quota
 //     and by what it could use (occupied plus queued);
 //   - nothing running is stopped: a workspace with nothing waiting keeps its
-//     running pods (and its guarantee); its held and idle pods may be
-//     deleted for the budget, so they are shared out.
+//     running pods (and its reserved part); its held and idle pods may be
+//     deleted for the budget, so they are shared out. A borrowed pod counts
+//     where the sample puts it, in the borrower's occupancy.
 //
 // Entitlements are fractional: pods are whole, so a workspace within one
 // pod of its entitlement is as close as whole pods allow.
 
 // Demand is one workspace's settings and state at a sample.
 type Demand struct {
-	Name      string
-	Guarantee int
-	Weight    int
-	Quota     int
-	Occupied  int
-	Running   int
-	Queued    int
+	Name         string
+	Guarantee    int
+	LendingLimit int
+	Weight       int
+	Quota        int
+	Occupied     int
+	Running      int
+	Queued       int
 }
 
 // Guarantees scales the guarantees to pods: unchanged while they fit,
@@ -48,14 +52,23 @@ func Guarantees(pods int, ds []Demand) map[string]float64 {
 	return out
 }
 
+// Reserved is each workspace's reserved part in effect: guarantee less
+// lending limit, at most its guarantee in effect (scaling takes the lent
+// part first).
+func Reserved(pods int, ds []Demand) map[string]float64 {
+	g := Guarantees(pods, ds)
+	out := map[string]float64{}
+	for _, d := range ds {
+		out[d.Name] = math.Min(float64(d.Guarantee-d.LendingLimit), g[d.Name])
+	}
+	return out
+}
+
 // Entitle is each workspace's entitlement out of budget pods.
 func Entitle(budget int, ds []Demand) map[string]float64 {
-	g := Guarantees(budget, ds)
+	g, r := Guarantees(budget, ds), Reserved(budget, ds)
 	out := map[string]float64{}
 	rest := float64(budget)
-	for _, d := range ds {
-		rest -= g[d.Name]
-	}
 	type claimant struct {
 		name   string
 		weight float64
@@ -64,12 +77,14 @@ func Entitle(budget int, ds []Demand) map[string]float64 {
 	var want []claimant
 	for _, d := range ds {
 		if d.Queued == 0 {
-			// It keeps its running pods; none of them is shared out.
-			out[d.Name] = math.Max(g[d.Name], float64(d.Running))
-			rest -= math.Max(0, float64(d.Running)-g[d.Name])
+			// It keeps its reserved part and its running pods; none of them
+			// is shared out.
+			out[d.Name] = math.Max(r[d.Name], float64(d.Running))
+			rest -= out[d.Name]
 			continue
 		}
 		out[d.Name] = g[d.Name]
+		rest -= g[d.Name]
 		limit := float64(d.Occupied + d.Queued)
 		if d.Quota > 0 {
 			limit = math.Min(limit, float64(d.Quota))
@@ -118,7 +133,7 @@ func (h *History) demands(s *Sample) []Demand {
 		if !ok {
 			continue // not served (yet)
 		}
-		ds = append(ds, Demand{Name: w.Name, Guarantee: w.Guarantee, Weight: w.Weight, Quota: h.P.QuotaOf(w),
+		ds = append(ds, Demand{Name: w.Name, Guarantee: w.Guarantee, LendingLimit: w.LendingLimit, Weight: w.Weight, Quota: h.P.QuotaOf(w),
 			Occupied: ws.Occ, Running: ws.Run, Queued: ws.Queued})
 	}
 	return ds

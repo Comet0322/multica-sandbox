@@ -63,11 +63,14 @@ type ManagerSpec struct {
 
 // WorkspaceSpec is one workspace, or with Copies several alike.
 type WorkspaceSpec struct {
-	Name        string    `yaml:"name"`
-	Guarantee   int       `yaml:"guarantee"`
-	Weight      int       `yaml:"weight"`
-	Quota       int       `yaml:"quota"`
-	HoldTimeout *Duration `yaml:"hold_timeout"`
+	Name      string `yaml:"name"`
+	Guarantee int    `yaml:"guarantee"`
+	// LendingLimit is the part of the guarantee others may borrow while the
+	// workspace has nothing queued (0 to Guarantee).
+	LendingLimit int       `yaml:"lending_limit"`
+	Weight       int       `yaml:"weight"`
+	Quota        int       `yaml:"quota"`
+	HoldTimeout  *Duration `yaml:"hold_timeout"`
 	// Task is the distribution of a task's run time.
 	Task     Dist    `yaml:"task"`
 	FailRate float64 `yaml:"fail_rate"`
@@ -146,15 +149,18 @@ type StepsSpec struct {
 // guarantee never taken, every task ended exactly once, no task stopped)
 // always apply with no tolerance.
 type Checks struct {
-	Share         *ShareCheck    `yaml:"share"`
-	Starvation    *Bound         `yaml:"starvation"`
-	GuaranteeWait *Bound         `yaml:"guarantee_wait"`
-	Waits         *WaitCheck     `yaml:"waits"`
-	FailoverGap   *Duration      `yaml:"failover_gap"`
-	Order         *OrderCheck    `yaml:"order"`
-	Priority      *PriorityCheck `yaml:"priority"`
-	HoldHits      *HoldCheck     `yaml:"hold_hits"`
-	Knee          *KneeCheck     `yaml:"knee"`
+	Share         *ShareCheck `yaml:"share"`
+	Starvation    *Bound      `yaml:"starvation"`
+	GuaranteeWait *Bound      `yaml:"guarantee_wait"`
+	// LentWait bounds the claim of a lender's task beyond its reserved part
+	// but inside its guarantee: the longest task, a pod start and two ticks.
+	LentWait    *Bound         `yaml:"lent_wait"`
+	Waits       *WaitCheck     `yaml:"waits"`
+	FailoverGap *Duration      `yaml:"failover_gap"`
+	Order       *OrderCheck    `yaml:"order"`
+	Priority    *PriorityCheck `yaml:"priority"`
+	HoldHits    *HoldCheck     `yaml:"hold_hits"`
+	Knee        *KneeCheck     `yaml:"knee"`
 }
 
 // ShareCheck compares each backlogged workspace's occupied pods with its
@@ -461,6 +467,12 @@ func (p *Profile) check() error {
 		if w.Guarantee < 0 || w.Weight < 1 || w.Quota < 0 || w.FailRate < 0 || w.FailRate > 1 {
 			return fmt.Errorf("%s: guarantee and quota >= 0, weight >= 1, fail_rate in [0, 1]", what)
 		}
+		if w.LendingLimit < 0 || w.LendingLimit > w.Guarantee {
+			return fmt.Errorf("%s: lending_limit from 0 to the guarantee", what)
+		}
+		if w.LendingLimit > 0 && p.Checks.GuaranteeWait != nil && p.Checks.LentWait == nil {
+			return fmt.Errorf("%s lends: checks.guarantee_wait needs checks.lent_wait", what)
+		}
 		if err := w.Task.check(what + ": task"); err != nil {
 			return err
 		}
@@ -587,6 +599,9 @@ func (p *Profile) Overrides(slug func(name string) string) string {
 	// entry once its slug exists.
 	for _, w := range p.Expanded() {
 		fmt.Fprintf(&b, "%s:\n  guarantee: %d\n  weight: %d\n", slug(w.Name), w.Guarantee, w.Weight)
+		if w.LendingLimit > 0 {
+			fmt.Fprintf(&b, "  lending_limit: %d\n", w.LendingLimit)
+		}
 		if w.Quota > 0 {
 			fmt.Fprintf(&b, "  quota: %d\n", w.Quota)
 		}

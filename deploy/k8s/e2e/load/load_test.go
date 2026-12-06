@@ -49,6 +49,29 @@ func TestEntitleScalesGuaranteesThatDoNotFit(t *testing.T) {
 	}
 }
 
+func TestEntitleLendsAnIdleGuaranteesLentPart(t *testing.T) {
+	e := Entitle(10, []Demand{
+		{Name: "lender", Guarantee: 2, LendingLimit: 1, Weight: 1},              // idle: keeps its reserved 1
+		{Name: "running", Guarantee: 2, LendingLimit: 2, Weight: 1, Running: 1}, // idle: keeps its running pod
+		{Name: "wants", Guarantee: 2, LendingLimit: 2, Weight: 1, Queued: 1},    // queued: its whole guarantee
+		{Name: "big", Weight: 1, Occupied: 4, Queued: 50},                       // takes the rest
+	})
+	want := map[string]float64{"lender": 1, "running": 1, "wants": 2, "big": 6}
+	for name, w := range want {
+		if !near(e[name], w) {
+			t.Errorf("%s: %v, want %v (all: %v)", name, e[name], w, e)
+		}
+	}
+}
+
+func TestReservedPartsScaleTheLentPartFirst(t *testing.T) {
+	r := Reserved(4, []Demand{{Name: "a", Guarantee: 4, LendingLimit: 3}, {Name: "b", Guarantee: 4, LendingLimit: 4}, {Name: "c", Guarantee: 4}})
+	g := Guarantees(4, []Demand{{Name: "a", Guarantee: 4}, {Name: "b", Guarantee: 4}, {Name: "c", Guarantee: 4}})
+	if !near(r["a"], 1) || !near(r["b"], 0) || !near(r["c"], g["c"]) {
+		t.Fatalf("reserved %v, want a 1, b 0, c its guarantee in effect %v", r, g["c"])
+	}
+}
+
 func TestJain(t *testing.T) {
 	if j := Jain([]float64{1, 1, 1, 1}); !near(j, 1) {
 		t.Errorf("equal: %v", j)
@@ -95,6 +118,9 @@ func TestProfileRefusesUnknownFieldsAndBadShapes(t *testing.T) {
 		"twodists.yaml":  "name: x\npods: {budget: 2}\nworkspaces: [{name: a, task: {fixed: 1s, exponential: 2s}}]\n",
 		"badphase.yaml":  "name: x\npods: {budget: 2}\nworkspaces: [{name: a, task: {fixed: 1s}}]\nchecks: {share: {phases: [nope]}}\n",
 		"failover1.yaml": "name: x\npods: {budget: 2}\nmanager: {replicas: 1, failover_at: 1m}\nworkspaces: [{name: a, task: {fixed: 1s}}]\n",
+		"overlent.yaml":  "name: x\npods: {budget: 2}\nworkspaces: [{name: a, guarantee: 1, lending_limit: 2, task: {fixed: 1s}}]\n",
+		"nolentwait.yaml": "name: x\npods: {budget: 2}\nworkspaces: [{name: a, guarantee: 1, lending_limit: 1, task: {fixed: 1s}}]\n" +
+			"checks: {guarantee_wait: {bound: 10s}}\n",
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -304,5 +330,62 @@ func TestStepsFindTheKnee(t *testing.T) {
 	steps[2].LittleOK = false
 	if k := findKnee(p, steps); k != nil {
 		t.Fatalf("a step failing Little's law counted: %+v", k)
+	}
+}
+
+// criterion finds a criterion of a verdict by name.
+func criterion(t *testing.T, v Verdict, name string) Criterion {
+	t.Helper()
+	for _, c := range v.Criteria {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no criterion %q in %+v", name, v.Criteria)
+	return Criterion{}
+}
+
+// a lends its guarantee of 1 while it has nothing queued, and b runs on
+// both pods: the reserved part (none) is not taken. Without the lending
+// limit, b took a's guarantee.
+func TestAReservedPartIsNeverTakenButALentPartMayBe(t *testing.T) {
+	borrowed := func(lending int) *History {
+		h := synthetic(t)
+		h.WS[0].Guarantee, h.WS[0].LendingLimit = 1, lending
+		for i := range h.Samples {
+			h.Samples[i].WS["a"] = WSample{}
+			h.Samples[i].WS["b"] = WSample{Occ: 2, Run: 2}
+		}
+		return h
+	}
+	if c := criterion(t, Check(borrowed(1)), "a reserved part never taken"); !c.Pass {
+		t.Errorf("a lent part used while its lender is idle failed: %s", c.Measured)
+	}
+	if c := criterion(t, Check(borrowed(0)), "a reserved part never taken"); c.Pass {
+		t.Errorf("a guarantee with nothing lent was taken and passed: %s", c.Measured)
+	}
+}
+
+// A lender's task beyond its reserved part but inside its guarantee is
+// judged by lent_wait; one inside the reserved part by guarantee_wait.
+func TestALentTaskIsJudgedByLentWait(t *testing.T) {
+	judged := func(lending int, lentWait time.Duration) Verdict {
+		h := synthetic(t)
+		h.WS[0].Guarantee, h.WS[0].LendingLimit = 1, lending
+		h.P.Checks.GuaranteeWait = &Bound{Bound: Duration(500 * time.Millisecond)}
+		h.P.Checks.LentWait = &Bound{Bound: Duration(lentWait)}
+		return Check(h)
+	}
+	if c := criterion(t, judged(1, 2*time.Second), "a lender gets its lent pods back"); !c.Pass || strings.HasPrefix(c.Measured, "0 such tasks") {
+		t.Errorf("a's tasks, claimed after 1 s, within a lent_wait of 2 s: %s", c.Measured)
+	}
+	if c := criterion(t, judged(1, 2*time.Second), "a guaranteed workspace gets its pods"); !c.Pass {
+		t.Errorf("no task of a is in its reserved part: %s", c.Measured)
+	}
+	if c := criterion(t, judged(1, 500*time.Millisecond), "a lender gets its lent pods back"); c.Pass {
+		t.Errorf("a lent task over lent_wait passed: %s", c.Measured)
+	}
+	if c := criterion(t, judged(0, 2*time.Second), "a guaranteed workspace gets its pods"); c.Pass {
+		t.Errorf("with nothing lent, a's tasks are in its reserved part and over guarantee_wait: %s", c.Measured)
 	}
 }
