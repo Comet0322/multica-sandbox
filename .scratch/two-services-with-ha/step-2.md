@@ -171,3 +171,20 @@ Loops: a forwarded request carries `Sandbox-Manager-Forwarded`; a replica that d
 - e2e `failover`, both modes, the proxy now routing to any Ready replica in turn: both Ready, the follower's forwarded count and its admin API answering the leader's inventory, then the leader killed and the rolling restart as before.
 - e2e `company`: both replicas Ready and both endpoints, `kubectl rollout status` finishing, the leader deleted during a task, a rollout restart with tasks queued.
 - `e2e.sh scenarios` in both modes.
+
+### Answer
+
+Done at `7ea547a`. Measured (evidence under `/tmp/verify-sandbox-manager/`):
+
+| What | Measured | Where |
+| --- | --- | --- |
+| Leader `kill -9`, the follower leading | 14.86 to 14.93 s (both modes) | `20261206T053525Z-failover` (kind), `20261206T053257Z-failover` (sandbox service) |
+| SIGTERM handover, on one host | 0.16 to 1.00 s | same |
+| Requests the follower served by forwarding before the kill | 6 to 7; the proxy sent the follower 96 of 228 connections | same |
+| In the cluster: `kubectl rollout status` at deploy | finished in 6.0 s, both pods Ready and both endpoints | `20261206T054552Z-company` |
+| In the cluster: leader pod deleted (`--grace-period=0 --force`) to the follower leading | 0.25 s (the kubelet still sends SIGTERM, so the leader releases) | same |
+| In the cluster: `kubectl rollout restart` with 4 tasks queued, 2 running | rollout status finished, Deployment 2/2 available (`NewReplicaSetAvailable`); old leader's release to the new leader serving 0.74 s; 6 of 6 tasks completed once | same |
+
+Also green at `7ea547a`: `e2e.sh scenarios` in both modes (`20261206T053743Z-scenarios`, `20261206T054227Z-scenarios`) and `go-checks.sh`.
+
+Not proven here: a follower forwarding the admin API in a cluster (it is loopback there, by design); a NetworkPolicy between the replicas; a PodDisruptionBudget (none added).
