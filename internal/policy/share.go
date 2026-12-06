@@ -13,9 +13,16 @@ import (
 // Each tenant has a guarantee and a weight (TenantSettings):
 //
 //   - The guarantee is kept for it. While the tenant occupies fewer pods
-//     than its guarantee, the rest is kept from other tenants, even when the
-//     tenant has nothing to run. The guarantees are scaled down in
-//     proportion when they add up to more than the budget.
+//     than its guarantee, the rest is kept from other tenants. The
+//     guarantees are scaled down in proportion when they add up to more
+//     than the budget.
+//   - Its lending limit is the part of the guarantee other tenants may
+//     borrow while the tenant wants no pod (see wants). The rest, the
+//     reserved part, is kept even while it has nothing to run; scaling takes
+//     the lent part first. A borrowed pod is the borrower's running pod:
+//     once the lender wants pods again, no other tenant takes a pod from its
+//     room, and the pod comes back when the borrower's task on it ends.
+//     Nothing is marked as lent: it is all counted at each decision.
 //   - The weight shares out the pods beyond the guarantees: the next claim
 //     goes to the tenant that would stand lowest beyond its guarantee per
 //     unit of weight once it took the pod (the D'Hondt rule, weighted
@@ -78,6 +85,48 @@ func (p *Policy) guarantees() map[string]int {
 	return out
 }
 
+// wants reports whether a tenant wants pods, or may: it has a queued task
+// that no claim in flight accounts for, a task waiting for a pod, or a
+// pending list not read (none yet, or the last read failed). Unknown counts
+// as wanting, so a policy lends nothing until it has read the lists.
+func (p *Policy) wants(tenant string) bool {
+	for _, ts := range p.waiting {
+		if ts.Tenant == tenant {
+			return true
+		}
+	}
+	read := false
+	for tg := range p.pending {
+		if tg.Tenant != tenant {
+			continue
+		}
+		read = true
+		if !p.probing(tg) {
+			return true
+		}
+	}
+	for tg := range p.unread {
+		if tg.Tenant == tenant {
+			return true
+		}
+	}
+	return !read
+}
+
+// keeps is the room kept for each tenant: its guarantee in effect while it
+// wants pods, else its reserved part, min(Guarantee - LendingLimit, g).
+func (p *Policy) keeps(g map[string]int) map[string]int {
+	out := map[string]int{}
+	for id, s := range p.tenants {
+		if p.wants(id) {
+			out[id] = g[id]
+		} else {
+			out[id] = min(s.Guarantee-s.LendingLimit, g[id])
+		}
+	}
+	return out
+}
+
 // share is a tenant's standing for fair sharing: its occupancy beyond its
 // guarantee, and its weight.
 type share struct {
@@ -97,16 +146,17 @@ func compareShares(a, b share) int {
 
 // mayTakePod reports whether a tenant may take one more pod that nobody
 // occupies: it is under its guarantee, or the pods nobody occupies still
-// cover what the other tenants' guarantees keep for them afterwards.
+// cover what is kept for the other tenants (keeps) afterwards.
 func (p *Policy) mayTakePod(tenant string) bool {
 	g := p.guarantees()
 	if p.occupiedPods(tenant) < g[tenant] {
 		return true
 	}
+	keep := p.keeps(g)
 	kept, taken := 0, 0
 	for id := range p.tenants {
 		if id != tenant {
-			kept += max(g[id]-p.occupiedPods(id), 0)
+			kept += max(keep[id]-p.occupiedPods(id), 0)
 		}
 	}
 	if kept == 0 {
@@ -160,12 +210,14 @@ type ShareInfo struct {
 }
 
 // Shares reports every served tenant's fair share. The target splits the
-// budget as the policy aims to: each tenant first gets its guarantee in
-// effect, and the rest goes by weight, one pod at a time, to the tenants that
-// have work (a task queued or a pod occupied), never past what that work can
-// use: its occupied pods plus its queued tasks.
+// budget as the policy aims to: each tenant first gets the room kept for it
+// (its guarantee in effect, or its reserved part while it wants no pod), and
+// the rest goes by weight, one pod at a time, to the tenants that have work
+// (a task queued or a pod occupied), never past what that work can use: its
+// occupied pods plus its queued tasks.
 func (p *Policy) Shares() []ShareInfo {
 	g := p.guarantees()
+	keep := p.keeps(g)
 	out := make([]ShareInfo, 0, len(p.tenants))
 	target := map[string]int{}
 	demand := map[string]int{}
@@ -182,8 +234,8 @@ func (p *Policy) Shares() []ShareInfo {
 		}
 		info.Queued = len(p.Queued(id))
 		demand[id] = info.Occupied + info.Queued
-		target[id] = g[id]
-		left -= g[id]
+		target[id] = keep[id]
+		left -= keep[id]
 		out = append(out, info)
 	}
 	for left > 0 {

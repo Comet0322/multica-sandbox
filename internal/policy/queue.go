@@ -41,12 +41,15 @@ func (p *Policy) PendingChanged(tenant string, kind Kind, tasks []Pending) {
 		}
 	}
 	p.pending[Target{tenant, kind}] = l
+	delete(p.unread, Target{tenant, kind})
 }
 
 // PendingUnknown forgets a pending list that could not be read. The target
-// is then claimed for in turn, as if no lists were read at all.
+// is then claimed for in turn, as if no lists were read at all, and its
+// tenant lends nothing until its list is read again.
 func (p *Policy) PendingUnknown(tenant string, kind Kind) {
 	delete(p.pending, Target{tenant, kind})
+	p.unread[Target{tenant, kind}] = true
 }
 
 // claimOrder lists the targets to try for a claim, best first. The targets

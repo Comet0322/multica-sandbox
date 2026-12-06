@@ -139,6 +139,11 @@ type TenantSettings struct {
 	Guarantee int
 	// Weight shares out the pods beyond the guarantees. Zero means one.
 	Weight int
+	// LendingLimit is the part of the guarantee other tenants may borrow
+	// while the tenant wants no pod, from 0 (the default: nothing is lent)
+	// to Guarantee. The rest, the reserved part, is never lent. A borrowed
+	// pod comes back when the borrower's task on it ends (see share.go).
+	LendingLimit int
 }
 
 // Task is what the policy knows of a claimed task.
@@ -192,12 +197,14 @@ type claimInFlight struct {
 
 // Policy is the policy's state. See the package comment.
 type Policy struct {
-	cfg      Config
-	pods     map[string]*podState
-	seq      uint64
-	tenants  map[string]TenantSettings
-	backoff  map[string]time.Time
-	pending  map[Target]*pendingList
+	cfg     Config
+	pods    map[string]*podState
+	seq     uint64
+	tenants map[string]TenantSettings
+	backoff map[string]time.Time
+	pending map[Target]*pendingList
+	// unread are the targets whose last pending list could not be read.
+	unread   map[Target]bool
 	tasks    map[string]*taskState
 	waiting  []*taskState
 	inFlight map[ClaimID]*claimInFlight
@@ -230,7 +237,7 @@ func New(cfg Config) (*Policy, error) {
 	}
 	return &Policy{
 		cfg: cfg, pods: map[string]*podState{}, tenants: map[string]TenantSettings{},
-		backoff: map[string]time.Time{}, pending: map[Target]*pendingList{}, tasks: map[string]*taskState{},
+		backoff: map[string]time.Time{}, pending: map[Target]*pendingList{}, unread: map[Target]bool{}, tasks: map[string]*taskState{},
 		inFlight: map[ClaimID]*claimInFlight{},
 	}, nil
 }
@@ -240,6 +247,9 @@ func New(cfg Config) (*Policy, error) {
 func (p *Policy) SetTenant(id string, s TenantSettings) error {
 	if s.Quota < 0 || s.Guarantee < 0 || s.Weight < 0 {
 		return fmt.Errorf("tenant %s: quota, guarantee and weight must not be negative", id)
+	}
+	if s.LendingLimit < 0 || s.LendingLimit > s.Guarantee {
+		return fmt.Errorf("tenant %s: lending limit %d must be from 0 to the guarantee, %d", id, s.LendingLimit, s.Guarantee)
 	}
 	if s.HoldTimeout != nil && *s.HoldTimeout < 0 {
 		return fmt.Errorf("tenant %s: hold timeout must not be negative", id)
@@ -257,6 +267,11 @@ func (p *Policy) RemoveTenant(id string) []Decision {
 	for tg := range p.pending {
 		if tg.Tenant == id {
 			delete(p.pending, tg)
+		}
+	}
+	for tg := range p.unread {
+		if tg.Tenant == id {
+			delete(p.unread, tg)
 		}
 	}
 	var ds []Decision
