@@ -1,0 +1,26 @@
+# The manager in kind from the company's base (deploy/company/base/manager),
+# for the e2e scenario company (company.sh): the same two replicas, kind's
+# image and addresses, in a namespace of its own. company.sh adds the run's
+# instance and name, and the Secret.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandbox-manager-company
+resources:
+  - ../../../company/base/manager
+images:
+  - {name: multica-sandbox-manager, newName: multica-sandbox-manager, newTag: dev}
+patches:
+  # The image is loaded into the node, never pulled.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: sandbox-manager}
+      spec:
+        template:
+          spec:
+            containers:
+              - {name: manager, imagePullPolicy: Never}
+configMapGenerator:
+  - name: sandbox-manager-settings
+    behavior: merge
+    envs: [manager.env]

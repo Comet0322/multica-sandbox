@@ -10,6 +10,7 @@ pods, the daemon, the backend and the Kubernetes API are real.
 | `smoke.sh` | One pool task and one clean task complete on real pods; no pod detail reaches Multica | under a minute |
 | `scenarios.sh` | Every scenario below | about 5 minutes |
 | `failover.sh` | Two replicas, one leading (see [Failover](#failover)) | about 4 minutes |
+| `company.sh` | The manager in the cluster from the company's base, against the sandbox service (see [Company](#company-the-manager-in-the-cluster)) | about 6 minutes |
 | `locked.sh` | A task in a locked sandbox (see [Locked sandbox](#locked-sandbox)); against the sandbox service only | about 3 minutes |
 | `locked-live.sh` | Opt-in, calls Anthropic: opencode and Claude Code in a locked sandbox on the real Haiku (see [A real model](#a-real-model)) | about 5 minutes |
 
@@ -48,7 +49,29 @@ ports and sends each new connection to the replica whose `/readyz` answered
 | One leader | From both replicas' logs, their leaderships (acquisition to release, step-down or last line) never overlap, every claim falls within its replica's leadership, and the proxy never saw two replicas Ready. The leaderships are in `state/leaderships`. |
 
 What it does not show: the in-cluster Service and kubelet probes (the proxy
-stands in for them), and a replica restarted by Kubernetes.
+stands in for them), and a replica restarted by Kubernetes. The scenario
+`company` shows both.
+
+## Company: the manager in the cluster
+
+`company.sh` runs the manager as the company deploys it: in the cluster,
+from `deploy/company/base/manager` through the kind overlay `company/`, two
+replicas in the namespace `sandbox-manager-company` behind their real
+Service and kubelet probes, with a bot account and a database of the run's
+own, taking pods from the sandbox service's runtime `multica-company` (the
+locked pod, whose template names that Service; `deploy/locked/README.md`).
+It needs the manager image (`docker build -f deploy/Dockerfile.manager -t
+multica-sandbox-manager:dev .`), loaded into kind by the run, and the
+settings of [Pods from the sandbox service](#pods-from-the-sandbox-service).
+While it runs, a port-forward to the leader's admin API holds the admin
+port, so no other run starts.
+
+| PASS | Proven by |
+| --- | --- |
+| company deploy | two replicas from the base; exactly one Ready, the only endpoint of the Service's EndpointSlice; no pod carries `app.kubernetes.io/managed-by=sandbox-manager` or a service account token |
+| company task | a task through Multica completes on a sandbox of the service, one run and one agent comment |
+| company failover | the leader's pod deleted with `--grace-period=0 --force` while a task runs: the gap from the delete to the EndpointSlice listing the new leader Ready, and the task completes, its completion relayed by the new leader |
+| company rollout | `kubectl rollout restart` with tasks waiting in Multica: the gap to a new leader, and every task completes, each run once |
 
 The fake agent (`deploy/fake/fake-claude`) stands in for a real CLI: it
 comments on its issue with the hostname, the files earlier tasks left on the
@@ -139,7 +162,7 @@ service's runtime holds the template and owns the pods.
 pods reach only the manager, the sandbox gateway, the package mirror and DNS. It needs
 `deploy/gitlab/up.sh`, `deploy/locked/up.sh` and that runtime
 (`deploy/locked/README.md`), and the admin context (it reads the gateway's
-and the package mirror's logs and the pods' specs, and sets the member's key in the gateway).
+and the package mirror's logs and the pods' specs, deletes a gateway replica, and writes the member's key in the key table as its administrator).
 
 A member who is not the runtime's owner joins the run's workspace, makes a
 project listing `sandbox-dev/app-a` (`github_repo`, `{"url":
@@ -149,8 +172,8 @@ none. Two more issues in the project go to real agent CLIs: an opencode
 agent, and a Claude Code agent (the fake execs `claude-real` for it,
 `SANDBOX_FAKE_EXEC`), both on the image's gateway wiring
 (`deploy/locked/README.md`, "The agent's credential") and LiteLLM's mock
-model `claude-haiku-5-5`. The member gets a LiteLLM virtual key, kept by the
-gateway. Each `PASS` is read from outside the pod:
+model `claude-haiku-5-5`. The member gets a LiteLLM virtual key, in the
+administrator's key table the gateway reads (`deploy/company/sql/llm-keys.sql`). Each `PASS` is read from outside the pod:
 
 | PASS | Proven by |
 | --- | --- |
@@ -172,6 +195,7 @@ gateway. Each `PASS` is read from outside the pod:
 | repo checkout | opencode's shell ran `multica repo checkout <repo>`: its output in Multica's messages names the checkout, and the audit shows the daemon's clone (`git-upload-pack 200`) as the task |
 | real agent claude | Multica (the task completed with the mock model's answer), the audit (its LLM calls as the member, `/v1/messages`; its MCP `initialize` and `tools/list` as the task) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
+| gateway replicas | the gateway runs two replicas from `deploy/company/base/gateway`; once a task runs, one replica is deleted (its log kept until it stops): every task still completes, and the audit has calls after the deletion, served by the other |
 | privacy | the virtual key is in none of the manager's logs, the gateway's log, the mirror's log or the comments |
 
 | Variable | Default | Meaning |

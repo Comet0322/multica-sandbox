@@ -53,6 +53,16 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   in kind: 15 s from killing the leader outright to the follower Ready,
   about a second for a stop (docs/DEPLOYMENT.md, "Two replicas, one
   leader"; scenario `failover`).
+- `deploy/company/`: what the company applies, a kustomize base and an
+  example overlay: the manager (two replicas, pods from the sandbox service,
+  `SANDBOX_MODELS` with Claude's three models) and the sandbox gateway (two
+  replicas, a PodDisruptionBudget), namespace-scoped objects only and no
+  service account token; the SQL of Multica's read-only role and of the
+  administrator's key table; for the sandbox service's operators, the
+  `multica-locked` runtime with Nexus allowed by `ipBlock` or, in the Istio
+  mesh, by hostname, and `check-nexus-egress.py`. Kind deploys the gateway
+  from the same base (`deploy/locked/up.sh`) and runs the manager from it in
+  the cluster (scenario `company`).
 - Pods from the sandbox service (`SANDBOX_SERVICE_URL`,
   `SANDBOX_SERVICE_KEY`, `SANDBOX_SERVICE_RUNTIME`,
   `SANDBOX_SERVICE_INSTANCE`) as an alternative to creating them from

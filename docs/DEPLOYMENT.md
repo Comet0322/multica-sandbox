@@ -203,6 +203,13 @@ kubectl apply -f deploy/k8s/manager.yaml -n <namespace>
 The manager's own pod must not carry the label
 `app.kubernetes.io/managed-by=sandbox-manager`, which marks its pods.
 
+With the pods from the sandbox service (`SANDBOX_SERVICE_URL`), the manager
+needs no Kubernetes rights at all. `deploy/company/` is that deployment as
+the company applies it: a kustomize base with the manager (two replicas, no
+service account token) and the sandbox gateway, an example overlay, the
+SQL, and the sandbox service's locked runtime for its operators
+([deploy/company/README.md](../deploy/company/README.md)).
+
 The manager can also run outside the cluster (as `deploy/k8s/dev/manager.sh`
 does) with `KUBECONFIG` set, as long as the pods can reach its pod listener at
 the template's `SANDBOX_MANAGER_URL`.
@@ -573,7 +580,13 @@ A rollout starts the new replicas beside the old ones and stops the old
 ones at once (`maxSurge` and `maxUnavailable` at 100%): a rollout that waited
 for a new replica to be Ready before stopping the leader would wait forever,
 since a follower never is. The old leader releases as it stops, and the first
-new replica to run takes over. Do not add a PodDisruptionBudget: with the
+new replica to run takes over. For the same reason `kubectl rollout status`
+never finishes on the manager's Deployment, which reads one of two replicas
+available and, past `progressDeadlineSeconds`, `ProgressDeadlineExceeded`:
+check its pods instead (both Running, one Ready). Measured in kind with the
+real Service (scenario `company`): the leader's pod deleted, even with
+`--grace-period=0 --force`, still gets SIGTERM from the kubelet and hands
+over in one to two seconds. Do not add a PodDisruptionBudget: with the
 follower never Ready, one with `minAvailable: 1` would block draining the
 leader's node.
 
