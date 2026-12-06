@@ -620,8 +620,8 @@ finished, every task completed once, and the new leader served about a
 second after the old one released; the leader's pod deleted, even with
 `--grace-period=0 --force`, still gets SIGTERM from the kubelet and hands
 over in one to two seconds. With both replicas Ready, a PodDisruptionBudget
-with `minAvailable: 1` would now keep a drain from stopping both at once;
-the manifests have none yet.
+with `minAvailable: 1` (in both manifests) keeps a drain from stopping both
+at once.
 
 ## Pod API authorization
 

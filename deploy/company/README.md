@@ -21,7 +21,7 @@ deploy/company/
 
 | Deployment | Replicas | What it needs | Rights in Kubernetes |
 | --- | --- | --- | --- |
-| `sandbox-manager` | 2, one leading; both Ready and behind the Service, the follower forwarding to the leader (`docs/DEPLOYMENT.md`, "Two replicas, one leader"); RollingUpdate 1/0; no PodDisruptionBudget yet | Multica's backend, the sandbox service's API, its Postgres database; each other on the pod port 8790 | none: no service account token |
+| `sandbox-manager` | 2, one leading; both Ready and behind the Service, the follower forwarding to the leader (`docs/DEPLOYMENT.md`, "Two replicas, one leader"); RollingUpdate 1/0; PodDisruptionBudget `minAvailable: 1` | Multica's backend, the sandbox service's API, its Postgres database; each other on the pod port 8790 | none: no service account token |
 | `multica-sandbox-gateway` | 2, stateless, either serves; RollingUpdate 1/0; PodDisruptionBudget `minAvailable: 1` | Multica's database (read-only), the key table (read-only), LiteLLM, GitLab | none: no service account token |
 
 The locked pods reach the manager at `http://sandbox-manager.<namespace>.svc:8080`
