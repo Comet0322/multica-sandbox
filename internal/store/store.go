@@ -2,6 +2,13 @@
 // core holds and the tasks it claimed, so a manager that restarts takes over
 // what the previous run left. It implements core.Store.
 //
+// It also holds the one leadership over the record, so that of several
+// replicas only one writes it: a replica acquires it as a new term, renews
+// it, and releases it, on Postgres's clock. Every write of the record checks,
+// in the statement that writes, that the store still holds the term it was
+// elected in; a store another replica took over from writes nothing and
+// returns core.ErrDeposed.
+//
 // A task's payload is kept encrypted with AES-256-GCM, the task ID as
 // additional data, and only while the task is placed or handed. One that
 // does not decrypt (the key changed) is loaded as none. A task's email is
@@ -19,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,15 +53,23 @@ type Config struct {
 	// PayloadKey is the AES-256 key, 32 bytes, that task payloads are
 	// encrypted with.
 	PayloadKey []byte
+	// Replica names the replica the store writes for in the leadership. Two
+	// live replicas must not share it: one that comes back under the name
+	// of one that died takes the leadership over at once.
+	Replica string
 	// Log is the store's logger. Nil means slog.Default().
 	Log *slog.Logger
 }
 
 // Store is the dispatch record in Postgres.
 type Store struct {
-	pool *pgxpool.Pool
-	aead cipher.AEAD
-	log  *slog.Logger
+	pool    *pgxpool.Pool
+	aead    cipher.AEAD
+	log     *slog.Logger
+	replica string
+	// term is the term of the leadership the store holds, 0 while it holds
+	// none. It writes only under it.
+	term atomic.Int64
 }
 
 var _ core.Store = (*Store)(nil)
@@ -63,6 +79,9 @@ var _ core.Store = (*Store)(nil)
 func Open(ctx context.Context, cfg Config) (*Store, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Replica == "" {
+		return nil, errors.New("the store needs the replica's name")
 	}
 	aead, err := newAEAD(cfg.PayloadKey)
 	if err != nil {
@@ -85,7 +104,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("migrate the database: %w", err)
 	}
-	return &Store{pool: pool, aead: aead, log: cfg.Log}, nil
+	return &Store{pool: pool, aead: aead, log: cfg.Log, replica: cfg.Replica}, nil
 }
 
 // migrate runs the migrations not yet applied, holding an advisory lock so
@@ -121,9 +140,17 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
+// fence selects the leader row while the store holds the leadership of its
+// term ($1 the replica, $2 the term), and locks it until the transaction
+// ends: an acquisition waits for a write in flight to commit, and a write
+// that waited for an acquisition finds the new term and writes nothing.
+const fence = `name = 'manager' AND holder = $1 AND generation = $2`
+
 const upsertPod = `
 INSERT INTO pods (id, state, phase, tenant, kind, key, since, until, created_at, ready_at, gone_at, gone_why)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+SELECT $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::timestamptz, $10::timestamptz,
+	$11::timestamptz, $12::timestamptz, $13::timestamptz, $14::text
+FROM leader WHERE ` + fence + ` FOR SHARE
 ON CONFLICT (id) DO UPDATE SET
 	state = excluded.state, phase = excluded.phase, tenant = excluded.tenant,
 	kind = excluded.kind, key = excluded.key, since = excluded.since,
@@ -133,7 +160,9 @@ ON CONFLICT (id) DO UPDATE SET
 
 const upsertTask = `
 INSERT INTO tasks (id, tenant, kind, key, pod, state, payload, claimed_at, started_at, ended_at, end_reason, fail_reason, fail_pending)
-VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13)
+SELECT $3::text, $4::text, $5::text, $6::text, nullif($7::text, ''), $8::text, $9::bytea, $10::timestamptz,
+	$11::timestamptz, $12::timestamptz, $13::text, $14::text, $15::boolean
+FROM leader WHERE ` + fence + ` FOR SHARE
 ON CONFLICT (id) DO UPDATE SET
 	tenant = excluded.tenant, kind = excluded.kind, key = excluded.key,
 	pod = excluded.pod, state = excluded.state, payload = excluded.payload,
@@ -142,23 +171,43 @@ ON CONFLICT (id) DO UPDATE SET
 	fail_reason = excluded.fail_reason, fail_pending = excluded.fail_pending`
 
 // Write saves the rows in one transaction, each replacing the row of the
-// same ID.
+// same ID, while the store holds the leadership. Once another replica took
+// it over, it writes nothing and returns core.ErrDeposed.
 func (s *Store) Write(ctx context.Context, pods []core.PodRow, tasks []core.TaskRow) error {
 	if len(pods)+len(tasks) == 0 {
 		return nil
 	}
+	term := s.term.Load()
+	if term == 0 {
+		return fmt.Errorf("write the dispatch record: not the leader: %w", core.ErrDeposed)
+	}
 	b := &pgx.Batch{}
 	for _, p := range pods {
-		b.Queue(upsertPod, p.ID, podState(p), p.Phase, p.Tenant, p.Kind, p.Key,
+		b.Queue(upsertPod, s.replica, term, p.ID, podState(p), p.Phase, p.Tenant, p.Kind, p.Key,
 			tz{&p.Since}, tz{&p.Until}, tz{&p.CreatedAt}, tz{&p.ReadyAt}, tz{&p.GoneAt}, p.GoneWhy)
 	}
 	for _, t := range tasks {
-		b.Queue(upsertTask, t.ID, t.Tenant, t.Kind, t.Key, t.PodID, t.State, sealPayload(s.aead, t),
+		b.Queue(upsertTask, s.replica, term, t.ID, t.Tenant, t.Kind, t.Key, t.PodID, t.State, sealPayload(s.aead, t),
 			tz{&t.ClaimedAt}, tz{&t.StartedAt}, tz{&t.EndedAt}, t.EndReason, t.FailReason, t.FailPending)
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return tx.SendBatch(ctx, b).Close()
+		br := tx.SendBatch(ctx, b)
+		defer br.Close()
+		for range b.Len() {
+			tag, err := br.Exec()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return core.ErrDeposed
+			}
+		}
+		return br.Close()
 	})
+	if errors.Is(err, core.ErrDeposed) {
+		s.term.CompareAndSwap(term, 0)
+		return fmt.Errorf("write the dispatch record: another replica leads: %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("write the dispatch record: %w", err)
 	}
@@ -230,14 +279,20 @@ func (s *Store) scanTask(row pgx.CollectableRow) (core.TaskRow, error) {
 }
 
 // Prune deletes the pods that went before before, and the tasks that ended
-// before before and whose failure report is not pending.
+// before before and whose failure report is not pending, while the store
+// holds the leadership.
 func (s *Store) Prune(ctx context.Context, before time.Time) (pods, tasks int64, err error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM pods WHERE state = 'gone' AND gone_at < $1`, before)
+	term := s.term.Load()
+	if term == 0 {
+		return 0, 0, fmt.Errorf("prune the dispatch record: not the leader: %w", core.ErrDeposed)
+	}
+	const fenced = ` AND EXISTS (SELECT FROM leader WHERE ` + fence + ` FOR SHARE)`
+	tag, err := s.pool.Exec(ctx, `DELETE FROM pods WHERE state = 'gone' AND gone_at < $3`+fenced, s.replica, term, before)
 	if err != nil {
 		return 0, 0, fmt.Errorf("prune the pods: %w", err)
 	}
 	pods = tag.RowsAffected()
-	tag, err = s.pool.Exec(ctx, `DELETE FROM tasks WHERE state = 'ended' AND NOT fail_pending AND ended_at < $1`, before)
+	tag, err = s.pool.Exec(ctx, `DELETE FROM tasks WHERE state = 'ended' AND NOT fail_pending AND ended_at < $3`+fenced, s.replica, term, before)
 	if err != nil {
 		return pods, 0, fmt.Errorf("prune the tasks: %w", err)
 	}
@@ -263,6 +318,57 @@ func (s *Store) PruneLoop(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// Acquire takes the leadership as a new term lasting ttl, when it is free,
+// expired, or held under this replica's name (a replica that came back after
+// it died); ok is false when another replica holds it. The store writes
+// under that term from then on.
+func (s *Store) Acquire(ctx context.Context, ttl time.Duration) (term int64, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+UPDATE leader SET holder = $1, generation = generation + 1, expires_at = now() + make_interval(secs => $2)
+WHERE name = 'manager' AND (expires_at <= now() OR holder = $1)
+RETURNING generation`, s.replica, ttl.Seconds()).Scan(&term)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("acquire the leadership: %w", err)
+	}
+	s.term.Store(term)
+	return term, true, nil
+}
+
+// Renew extends the leadership the store holds to ttl from now; false when
+// it holds none, or another replica took it over.
+func (s *Store) Renew(ctx context.Context, ttl time.Duration) (bool, error) {
+	term := s.term.Load()
+	if term == 0 {
+		return false, nil
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE leader SET expires_at = now() + make_interval(secs => $3) WHERE `+fence,
+		s.replica, term, ttl.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("renew the leadership: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		s.term.CompareAndSwap(term, 0)
+		return false, nil
+	}
+	return true, nil
+}
+
+// Release gives the leadership up, so another replica may take it at once.
+// The store writes nothing from then on.
+func (s *Store) Release(ctx context.Context) error {
+	term := s.term.Swap(0)
+	if term == 0 {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE leader SET expires_at = '-infinity' WHERE `+fence, s.replica, term); err != nil {
+		return fmt.Errorf("release the leadership: %w", err)
+	}
+	return nil
 }
 
 // tz is a time kept in a nullable timestamptz column: a zero time is NULL,

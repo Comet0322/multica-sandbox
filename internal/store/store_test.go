@@ -26,7 +26,7 @@ var key = bytes.Repeat([]byte{7}, 32)
 
 func TestOpenRefusesAKeyThatIsNot32Bytes(t *testing.T) {
 	for _, n := range []int{0, 16, 24, 33} {
-		_, err := store.Open(t.Context(), store.Config{URL: "postgres://u@127.0.0.1:1/db", PayloadKey: make([]byte, n)})
+		_, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: "postgres://u@127.0.0.1:1/db", PayloadKey: make([]byte, n)})
 		if err == nil {
 			t.Errorf("Open took a %d-byte key", n)
 		}
@@ -43,7 +43,7 @@ func TestOpenErrorsDoNotCarryThePassword(t *testing.T) {
 		"quoted":         "host=127.0.0.1 port=nope user=user password='" + marker + " x'",
 		"unknown scheme": "mysql://user:" + marker + "@127.0.0.1:1/db",
 	} {
-		_, err := store.Open(t.Context(), store.Config{URL: u, PayloadKey: key})
+		_, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: u, PayloadKey: key})
 		if err == nil {
 			t.Errorf("%s: Open succeeded", name)
 		} else if strings.Contains(err.Error(), marker) {
@@ -88,14 +88,26 @@ func newSchema(t *testing.T) (string, *pgx.Conn) {
 	return u.String(), conn
 }
 
+// open opens the store as replica-a, leading.
 func open(t *testing.T, u string) *store.Store {
 	t.Helper()
-	s, err := store.Open(t.Context(), store.Config{URL: u, PayloadKey: key})
+	s, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: u, PayloadKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
+	lead(t, s)
 	return s
+}
+
+// lead has the store take the leadership, which must be free.
+func lead(t *testing.T, s *store.Store) int64 {
+	t.Helper()
+	term, ok, err := s.Acquire(t.Context(), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("Acquire = %d, %v, %v; want the leadership", term, ok, err)
+	}
+	return term
 }
 
 // at is a time on the test's day, to the microsecond Postgres keeps.
@@ -176,7 +188,7 @@ func TestOpenMigrates(t *testing.T) {
 	errs := make([]error, 2)
 	for i := range errs {
 		wg.Go(func() {
-			s, err := store.Open(t.Context(), store.Config{URL: u, PayloadKey: key, Log: log})
+			s, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: u, PayloadKey: key, Log: log})
 			if err == nil {
 				s.Close()
 			}
@@ -195,11 +207,11 @@ func TestOpenMigrates(t *testing.T) {
 		t.Errorf("the migration was logged %d times, want once:\n%s", n, logs.String())
 	}
 	tables := ids(t, conn, `SELECT table_name::text FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY 1`)
-	if want := []string{"pods", "schema_version", "tasks"}; !reflect.DeepEqual(tables, want) {
+	if want := []string{"leader", "pods", "schema_version", "tasks"}; !reflect.DeepEqual(tables, want) {
 		t.Fatalf("tables = %v, want %v", tables, want)
 	}
-	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 1 {
-		t.Fatalf("schema version = %d, want 1", v)
+	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 2 {
+		t.Fatalf("schema version = %d, want 2", v)
 	}
 }
 
@@ -371,11 +383,12 @@ func TestPayloadIsDroppedOnceTheTaskRuns(t *testing.T) {
 func TestLoadDropsAPayloadThatDoesNotDecrypt(t *testing.T) {
 	u, conn := newSchema(t)
 	var logged bytes.Buffer
-	s, err := store.Open(t.Context(), store.Config{URL: u, PayloadKey: key, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	s, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: u, PayloadKey: key, Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
+	lead(t, s)
 	a := task("task-a", core.TaskPlaced, at(0))
 	a.Payload = json.RawMessage(`{"secret":"prompt"}`)
 	b := task("task-b", core.TaskPlaced, at(1))
@@ -459,11 +472,12 @@ func TestPrune(t *testing.T) {
 func TestPruneLoop(t *testing.T) {
 	u, conn := newSchema(t)
 	var logs bytes.Buffer
-	s, err := store.Open(t.Context(), store.Config{URL: u, PayloadKey: key, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	s, err := store.Open(t.Context(), store.Config{Replica: "replica-a", URL: u, PayloadKey: key, Log: slog.New(slog.NewTextHandler(&logs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	lead(t, s)
 	now := time.Now()
 	write(t, s, []core.PodRow{
 		{ID: "gone-old", Phase: policy.PhaseIdle, ReadyAt: now, GoneAt: now.Add(-store.Retention - time.Hour)},
