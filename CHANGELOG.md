@@ -134,6 +134,10 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   now waits for its start timeout; an image that can never be pulled as named
   (`ErrImageNeverPull`, `InvalidImageName`, a pull the runtime answered
   `code = NotFound`) still breaks the pods at once.
+- **With pods from the sandbox service, one failed listing stayed the pods'
+  problem.** The inventory and the dispatch page showed it until a new pod
+  got ready, which with every warm pod ready could be never; the next
+  listing that succeeds now clears it.
 
 ### Pins
 

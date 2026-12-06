@@ -19,6 +19,8 @@ type fakeService struct {
 	env     map[string]map[string]string
 	deleted []string
 	n       int
+	// listFails makes the listing answer 503.
+	listFails bool
 }
 
 func newFakeService(t *testing.T) (*fakeService, *httptest.Server) {
@@ -44,6 +46,8 @@ func newFakeService(t *testing.T) (*fakeService, *httptest.Server) {
 			f.env[id] = req.Env
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(f.boxes[id])
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes" && f.listFails:
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
 			items := []any{}
 			for _, b := range f.boxes {
@@ -137,6 +141,31 @@ func TestRemoteLifecycle(t *testing.T) {
 	}
 	if err := r.Delete(ctx, got, AuditLabel{Reason: "test"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A listing that failed is the service's problem only until one succeeds.
+func TestRemoteForgetsAListingThatFailed(t *testing.T) {
+	f, srv := newFakeService(t)
+	r := newRemote(t, srv.URL, nil)
+	ctx := context.Background()
+	r.tick(ctx)
+	for _, e := range f.env {
+		r.Authenticate(e[PodTicketEnv])
+	}
+	f.mu.Lock()
+	f.listFails = true
+	f.mu.Unlock()
+	r.tick(ctx)
+	if p := r.Inventory().Problem; p == "" {
+		t.Fatal("no problem shown while the listing fails")
+	}
+	f.mu.Lock()
+	f.listFails = false
+	f.mu.Unlock()
+	r.tick(ctx)
+	if p := r.Inventory().Problem; p != "" {
+		t.Fatalf("problem %q once the listing works again, want none", p)
 	}
 }
 

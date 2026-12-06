@@ -62,12 +62,15 @@ type RemoteService struct {
 	cfg RemoteConfig
 	log *slog.Logger
 
-	mu            sync.Mutex
-	pods          map[PodID]*remotePod
-	tickets       map[string]PodID
-	seq           uint64
-	wantUntil     time.Time
-	problem       string
+	mu        sync.Mutex
+	pods      map[PodID]*remotePod
+	tickets   map[string]PodID
+	seq       uint64
+	wantUntil time.Time
+	problem   string
+	// listProblem is the problem a failed listing set, which the next
+	// listing that succeeds clears.
+	listProblem   string
 	prunedTotal   int
 	failures      []Failure
 	failureCounts map[FailureKind]int
@@ -257,13 +260,17 @@ func (r *RemoteService) tick(ctx context.Context) {
 	if err != nil {
 		r.log.Warn("list sandboxes", "error", err.Error())
 		defer r.lock()()
-		r.problem = err.Error()
+		r.problem, r.listProblem = err.Error(), err.Error()
 		return
 	}
 	now := r.cfg.Now()
 	var lost []func()
 	var drop []PodID
 	unlock := r.lock()
+	if r.problem == r.listProblem {
+		r.problem = ""
+	}
+	r.listProblem = ""
 	for _, pd := range r.pods {
 		if pd.state == PodLost {
 			if now.Sub(pd.lostAt) > DefaultLostRetention {
