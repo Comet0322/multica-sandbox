@@ -491,10 +491,10 @@ privacy() {
 	done
 	grep -q 'sandbox-fake: agent ran in sandbox ' "$out" || fail "no agent comment names the neutral hostname"
 	grep -oE 'agent ran in [^ ]+' "$out" | sort -u | grep -vx 'agent ran in sandbox' && fail "an agent ran on another hostname"
-	secret=""
+	note=""
 	if [ -s "$state/mcp-secret" ]; then
 		grep -qF "$(cat "$state/mcp-secret")" "$out" && fail "Multica shows the MCP server's secret"
-		secret="; the MCP server's secret appears nowhere"
+		note="; the MCP server's secret appears nowhere"
 	fi
-	pass "privacy: none of $n pod names or $(echo "$ips" | grep -c .) pod IPs appear in $(wc -c <"$out") bytes of Multica's runtimes, issues, comments, task runs and messages; agents saw the hostname 'sandbox'$secret"
+	pass "privacy: none of $n pod names or $(echo "$ips" | grep -c .) pod IPs appear in $(wc -c <"$out") bytes of Multica's runtimes, issues, comments, task runs and messages; agents saw the hostname 'sandbox'$note"
 }
