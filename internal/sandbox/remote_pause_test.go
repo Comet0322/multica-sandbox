@@ -304,3 +304,69 @@ func TestRemoteRefusesAResumeWithNoRoomInTheBudget(t *testing.T) {
 		t.Fatalf("lost %v", lost.ids)
 	}
 }
+
+// clockedHeldPod is heldPod on a clock the test moves.
+func clockedHeldPod(t *testing.T, f *sandboxtest.Service, lost Notifier, now *time.Time) (*RemoteService, PodID) {
+	t.Helper()
+	r, err := NewRemote(RemoteConfig{URL: f.URL, ServiceTicket: sandboxtest.Key, Runtime: "multica", TicketKey: []byte("0123456789abcdef0123"),
+		WarmPods: 1, MaxPods: 3, StartTimeout: time.Minute, Notify: lost, Now: func() time.Time { return *now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r.tick(ctx)
+	r.Authenticate(f.Sandboxes()[0].Env[PodTicketEnv])
+	id, err := r.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, id
+}
+
+// A resume asked while the pause still runs counts its start timeout from
+// its own call to the service, not from when it was asked: a slow snapshot
+// does not lose the pod.
+func TestRemoteResumeTimesOutFromItsOwnCall(t *testing.T) {
+	f := sandboxtest.New(t)
+	now := time.Now()
+	lost := &lostRecorder{}
+	r, id := clockedHeldPod(t, f, lost, &now)
+	ctx := context.Background()
+	f.Hold(true, true)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(50 * time.Second) // the snapshot is slow
+	r.tick(ctx)
+	f.Settle()
+	f.Hold(false, true)
+	r.tick(ctx) // paused: the resume is called
+	now = now.Add(20 * time.Second)
+	r.tick(ctx) // the restore runs
+	if len(lost.ids) != 0 {
+		t.Fatalf("lost %v 20s into its resume", lost.ids)
+	}
+	f.Settle()
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("%s, want held", got)
+	}
+	// A resume that does not finish within the start timeout of its call
+	// is lost.
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	f.Hold(false, true)
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(61 * time.Second)
+	r.tick(ctx)
+	if len(lost.ids) != 1 || lost.ids[0] != id {
+		t.Fatalf("lost %v, want %s past its start timeout", lost.ids, id)
+	}
+}

@@ -103,9 +103,11 @@ type remotePod struct {
 	// gen is the sandbox's latest generation listed; serveGen is the first
 	// that may serve once resumed (set by a pause to the one after it).
 	gen, serveGen int
-	// askedAt is when the pause or resume under way was asked for, and
-	// calledAt when the service was last called for it: a listing within
-	// askAgain of the call may predate it, so it does not call again.
+	// askedAt is when the service was first called for the pause or resume
+	// under way (zero while a resume waits for the pause before it), and
+	// calledAt when it was last called: a listing within askAgain of the
+	// call may predate it, so it does not call again. A resume's start
+	// timeout counts from askedAt.
 	askedAt, calledAt time.Time
 }
 
@@ -511,8 +513,8 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			// A new incarnation runs, or the pause never happened and the
 			// one before still does: either way, files intact.
 			pd.state, pd.serveGen, pd.readyAt = PodHeld, pd.gen, now
-			r.log.Info("pod resumed", "pod", pd.id, "generation", pd.gen, "after", now.Sub(pd.askedAt).Round(time.Millisecond).String())
-		case now.Sub(pd.askedAt) > r.cfg.StartTimeout:
+			r.log.Info("pod resumed", "pod", pd.id, "generation", pd.gen)
+		case !pd.askedAt.IsZero() && now.Sub(pd.askedAt) > r.cfg.StartTimeout:
 			why := fmt.Sprintf("the sandbox did not resume within %s (sandbox %s)", r.cfg.StartTimeout, state)
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout, What: why, Advice: adviceStartCheck})
 			r.loseLocked(pd, why, now)
@@ -523,6 +525,9 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			r.loseLocked(pd, why, now)
 			return stepLose, why
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain:
+			if pd.askedAt.IsZero() {
+				pd.askedAt = now
+			}
 			pd.calledAt = now
 			return stepResume, ""
 		}
@@ -702,10 +707,10 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	}
 	// Resumed while still pausing, it keeps the room its pod still takes,
 	// and is resumed by the first listing that shows it paused: no resume
-	// was called yet.
-	pd.state, pd.askedAt, pd.calledAt = PodResuming, r.cfg.Now(), time.Time{}
+	// was called yet, so its start timeout has not begun.
+	pd.state, pd.askedAt, pd.calledAt = PodResuming, time.Time{}, time.Time{}
 	if !pausing {
-		pd.calledAt = pd.askedAt
+		pd.askedAt, pd.calledAt = r.cfg.Now(), r.cfg.Now()
 	}
 	unlock()
 	r.log.Info("pod resuming", "pod", id)
@@ -776,6 +781,9 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 			pd.state, pd.serveGen = PodPausing, pd.gen+1
 		case !running:
 			pd.state, pd.serveGen = PodResuming, pd.gen+1
+			if sb.Status.State != remoteResuming {
+				pd.askedAt = time.Time{} // no resume called yet
+			}
 		}
 		r.pods[PodID(id)] = pd
 		r.tickets[ticket] = PodID(id)
