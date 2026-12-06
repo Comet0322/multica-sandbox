@@ -12,7 +12,8 @@ next version it takes in keeps the Multica CLI and adds: high availability
 project within the member's own GitLab rights, an MCP for merge requests and
 CI), the platform's skills and MCP servers reaching the sandbox through the
 manager, and the models the agents may pick, written in the manager's
-settings. The version after it drops the Multica CLI (last section).
+settings. v0.2.0 puts the manager on the sandbox service's pause and
+resume; v0.3.0 drops the Multica CLI (last section).
 
 Already done on the stack (CHANGELOG.md, Unreleased): Multica v0.11.0, the
 dispatch record in Postgres (HA step 1), pods from the sandbox service, the
@@ -114,9 +115,18 @@ Replaced (operator, 2026-12-06): hardly anyone uses v0.0.1 and the sandbox servi
    a NetworkPolicy open on 443 with the sidecar as the only guard, failed
    open and was removed.
 
-## After v0.1.0: v0.2.0, without the Multica CLI
+## After v0.1.0
 
-Outline only; a plan of its own once v0.1.0 is in the company.
+### v0.2.0: the manager on the sandbox service it is built for
+
+Plan: `.scratch/v0.2.0-sandbox-service/plan.md` (operator, 2026-12-06). A
+key's sandbox is paused when its task ends and resumed for its next task, in
+place of holding a running pod; `paused_ttl`, `/v1/resolve`, the service's
+warm pools and per-runtime egress are used.
+
+### v0.3.0: without the Multica CLI
+
+Outline only; a plan of its own once v0.2.0 is in the company.
 `.scratch/without-multica-cli/research.md` is the starting point.
 
 1. An ACP prototype: a runner in the pod drives Claude Code
@@ -129,5 +139,3 @@ Outline only; a plan of its own once v0.1.0 is in the company.
    reaches the gateway through the runner.
 5. The models from LiteLLM (`/models` with the member's key) instead of
    `SANDBOX_MODELS`.
-6. To weigh: the sandbox service's pause and resume in place of holding a
-   pod for a key.
