@@ -46,14 +46,15 @@ func main() {
 		log.Printf("%s %s key in %s: sha256 %s", r.Method, r.URL.Path, header, id)
 		if req.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "event: key\ndata: {\"header\":%q,\"key_sha256\":%q}\n\n", header, id)
+			io.Copy(w, strings.NewReader(fmt.Sprintf("event: key\ndata: {\"header\":%q,\"key_sha256\":%q}\n\n", header, id)))
 			w.(http.Flusher).Flush()
 			time.Sleep(time.Second)
-			fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
+			io.Copy(w, strings.NewReader("event: message_stop\ndata: {}\n\n"))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"path": r.URL.Path, "model": req.Model, "header": header, "key_sha256": id})
 	})
-	log.Fatal(http.ListenAndServe(*listen, nil))
+	srv := &http.Server{Addr: *listen, ReadHeaderTimeout: 10 * time.Second}
+	log.Fatal(srv.ListenAndServe())
 }

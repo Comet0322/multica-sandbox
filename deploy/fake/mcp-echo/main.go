@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 type request struct {
@@ -117,7 +118,8 @@ func run() error {
 		addr = "127.0.0.1:8798"
 	}
 	log.Printf("mcp-echo listening on %s", addr)
-	return http.ListenAndServe(addr, handler(strings.TrimSpace(string(secret))))
+	srv := &http.Server{Addr: addr, Handler: handler(strings.TrimSpace(string(secret))), ReadHeaderTimeout: 10 * time.Second}
+	return srv.ListenAndServe()
 }
 
 func main() {

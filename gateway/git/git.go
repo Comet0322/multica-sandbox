@@ -271,7 +271,7 @@ func (p *proxy) audit(c call, status int) {
 func refuse(w http.ResponseWriter, status int, reason string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
-	fmt.Fprintf(w, "sandbox gateway: %s\n", reason)
+	io.Copy(w, strings.NewReader("sandbox gateway: "+reason+"\n"))
 }
 
 // challenge asks for the task token: git then asks its credential helper.
@@ -303,7 +303,7 @@ func reject(w http.ResponseWriter, caps map[string]bool, updates []policy.RefUpd
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	w.Write(body)
+	io.Copy(w, bytes.NewReader(body))
 }
 
 // sideBand is the data size of one side-band packet the client takes, or 0

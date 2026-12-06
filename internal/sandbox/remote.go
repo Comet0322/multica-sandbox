@@ -229,7 +229,7 @@ func (r *RemoteService) create(ctx context.Context) {
 
 func (r *RemoteService) lock() (unlock func()) {
 	r.mu.Lock()
-	return r.mu.Unlock
+	return func() { r.mu.Unlock() }
 }
 
 func (r *RemoteService) failLocked(f Failure) {
