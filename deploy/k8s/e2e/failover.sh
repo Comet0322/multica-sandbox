@@ -19,8 +19,9 @@
 #                    under 20 s), and the task completes and reaches Multica
 #                    once
 #   rolling restart  tasks queued and running; the leader stopped (SIGTERM)
-#                    and started again, then the other: no task fails, each
-#                    runs once
+#                    and started again, then the other: a call to the
+#                    stopping replica right after its stop is answered,
+#                    not refused; no task fails, each runs once
 #   one leader       from both replicas' logs: their leaderships never
 #                    overlap, every task claimed was claimed within its
 #                    replica's leadership, and the proxy sent connections to
@@ -190,10 +191,21 @@ for _ in 1 2; do
 	l=$(leader) || fail "no leader before the handover"
 	f=$(other "$l")
 	t0=$(date +%s.%N)
-	stop_replica "$l" TERM
+	kill -TERM "${pid[$l]}"
+	# Right after the stop, a call to the stopping replica, as a Service
+	# sends one until its endpoints update: answered (by the next leader),
+	# not refused.
+	curl -sS -o "$state/stopping-$l.json" -w '%{http_code}' --max-time 30 \
+		"http://127.0.0.1:${admp[$l]}/v1/inventory" >"$state/stopping-$l.code" 2>&1 &
+	probe=$!
 	h=$(gap_until_leads "$f" "$t0")
 	handovers+=("$h")
-	echo "replica $l stopped (SIGTERM); replica $f leading $h s later"
+	wait "$probe" || true
+	stop_replica "$l" TERM
+	code=$(cat "$state/stopping-$l.code")
+	[ "$code" = 200 ] && jq -e '.workspaces' "$state/stopping-$l.json" >/dev/null ||
+		fail "a call to replica $l right after its stop was answered '$code', want 200 and the inventory: $(head -c 300 "$state/stopping-$l.json" 2>/dev/null)"
+	echo "replica $l stopped (SIGTERM); replica $f leading $h s later; a call to $l right after the stop answered $code"
 	start_replica "$l"
 	sleep 5
 done
@@ -201,7 +213,7 @@ for i in "${issues[@]}"; do
 	wait_tasks "$i" 1 completed 240 >/dev/null
 	[ "$(runs "$i")" = "1 1" ] || fail "issue $i has $(runs "$i") task runs and agent comments, want 1 1"
 done
-pass "rolling restart: with tasks queued ($st), each replica stopped (SIGTERM) and started again in turn; handovers took ${handovers[*]} s; all ${#issues[@]} tasks completed, each run once"
+pass "rolling restart: with tasks queued ($st), each replica stopped (SIGTERM) and started again in turn; handovers took ${handovers[*]} s; a call to each stopping replica right after its stop was answered with the inventory, not refused; all ${#issues[@]} tasks completed, each run once"
 
 # --- one leader at a time ---------------------------------------------------------
 step "one leader at a time, from both replicas' logs"

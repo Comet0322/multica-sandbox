@@ -122,7 +122,7 @@ func servedBy(t *testing.T, up *fakeMultica, syncInterval time.Duration, hup cha
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveManager(ctx, log, pool, nopStore{}, podLn, adminLn, "localhost", hup) }()
+	go func() { done <- serveManager(ctx, log, pool, nopStore{}, podLn, adminLn, "localhost", hup, 0) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -197,5 +197,95 @@ func testKube() *sandbox.KubeConfig {
 	return &sandbox.KubeConfig{
 		Client: fake.NewSimpleClientset(), Namespace: "sandbox-test",
 		Template: &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "daemon", Image: "pod:1"}}}},
+	}
+}
+
+// handedOver is a leadership this replica gets at once and another
+// replica, reached at next, leads once this one releases it.
+type handedOver struct {
+	nopStore
+	next string
+}
+
+func (h handedOver) Leader(context.Context) (string, map[string]string, error) {
+	return "replica-b", map[string]string{manager.ListenerPods: h.next, manager.ListenerAdmin: h.next}, nil
+}
+
+// Stopped (SIGTERM), the replica hands the leadership over at once and is
+// no longer Ready, but keeps its listeners open for the drain, counted from
+// the stop: a Service still sends it connections until its endpoints
+// update, and a call sent right after the stop is answered, by the next
+// leader. Then it closes them and returns.
+func TestAStoppedReplicaServesUntilTheDrainEnds(t *testing.T) {
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "the next leader")
+	}))
+	t.Cleanup(next.Close)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	up := newFakeMultica(t, testWorkspaceA)
+	db := handedOver{next: next.Listener.Addr().String()}
+	pool, err := manager.New(manager.Config{MulticaURL: up.URL, PAT: "mul_pat_pool", SyncInterval: time.Hour, Kube: testKube(), Store: db}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods := "http://" + podLn.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const drain = time.Second
+	done := make(chan error, 1)
+	go func() { done <- serveManager(ctx, log, pool, db, podLn, adminLn, "localhost", make(chan os.Signal), drain) }()
+	eventually(t, "the replica to lead", func() bool {
+		resp, err := http.Get(pods + "/readyz")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
+
+	stopped := time.Now()
+	cancel()
+	get := func(path string) (int, string, error) {
+		resp, err := http.Get(pods + path)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body), nil
+	}
+	if s, b, err := get("/api/issues/i1/comments"); err != nil || s != http.StatusOK || b != "the next leader" {
+		t.Fatalf("a call right after the stop = %d %q %v, want the next leader's answer", s, b, err)
+	}
+	eventually(t, "the replica to be unready", func() bool { s, _, err := get("/readyz"); return err == nil && s == http.StatusServiceUnavailable })
+	select {
+	case err := <-done:
+		t.Fatalf("serveManager returned %v %s after the stop, want it to serve for the %s drain", err, time.Since(stopped), drain)
+	case <-time.After(drain / 2):
+	}
+	if s, b, err := get("/api/daemon/heartbeat"); err != nil || s != http.StatusOK || b != "the next leader" {
+		t.Fatalf("a call during the drain = %d %q %v, want the next leader's answer", s, b, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveManager did not return after the drain")
+	}
+	if took := time.Since(stopped); took < drain {
+		t.Fatalf("serveManager returned %s after the stop, want after the %s drain", took, drain)
+	}
+	if _, _, err := get("/healthz"); err == nil {
+		t.Fatal("the pod listener still answers after serveManager returned")
 	}
 }

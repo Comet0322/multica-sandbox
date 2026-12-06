@@ -123,6 +123,9 @@ type leaderRig struct {
 	running  chan context.Context
 	stop     context.CancelFunc
 	result   chan error
+	// flushing, when set before the stop, holds the step-down's flush
+	// until it is closed.
+	flushing chan struct{}
 }
 
 const (
@@ -165,6 +168,9 @@ func newLeaderRig(t *testing.T, addresses map[string]string) *leaderRig {
 			Deposed: r.deposed,
 			Stop: func(context.Context) error {
 				r.elector.record("flush")
+				if r.flushing != nil {
+					<-r.flushing
+				}
 				return nil
 			},
 		})

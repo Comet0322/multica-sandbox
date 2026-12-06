@@ -2,11 +2,14 @@ package manager_test
 
 import (
 	"bufio"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -240,5 +243,91 @@ func TestTheLeaderRecordsItsAddresses(t *testing.T) {
 	defer r.elector.mu.Unlock()
 	if got := r.elector.recorded; len(got) != 2 || got[manager.ListenerPods] != "10.0.0.5:8790" || got[manager.ListenerAdmin] != "127.0.0.1:8791" {
 		t.Fatalf("recorded %v, want %v", got, addrs)
+	}
+}
+
+// drain has the stopped replica serve what it is still sent, as it does
+// until its listeners close, for the rest of the test.
+func (r *leaderRig) drain() {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.t.Cleanup(cancel)
+	go r.replica.Drain(ctx)
+}
+
+// A stopped leader is not Ready at once, so the Service stops sending it
+// connections, but what it is still sent until then is served: a call that
+// comes while it steps down waits, and is forwarded to the next leader once
+// that one leads, as is a call that comes after it stepped down. A pod's
+// agent does not send its comment again.
+func TestAStoppedLeaderForwardsWhatItIsStillSentToTheNextLeader(t *testing.T) {
+	next := newFakeLeader(t)
+	r := newLeaderRig(t, map[string]string{manager.ListenerPods: "127.0.0.1:1"})
+	r.leading()
+	r.flushing = make(chan struct{})
+	r.stop()
+	eventually(t, "the leader to step down", func() bool { return slices.Contains(r.elector.seen(), "flush") })
+	if s, b := r.readiness(); s != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz = %d %v while stepping down, want 503", s, b)
+	}
+	served := make(chan string, 1)
+	go func() {
+		s, b := r.call(http.MethodPost, "/api/issues/i1/comments", "the agent's comment", nil)
+		served <- fmt.Sprintf("%d %s", s, b)
+	}()
+	select {
+	case b := <-served:
+		t.Fatalf("a call while the leader steps down was answered %q, want it to wait", b)
+	case <-time.After(testTTL / 2):
+	}
+	close(r.flushing)
+	if err := r.lead(); err != nil {
+		t.Fatalf("Lead = %v", err)
+	}
+	r.drain()
+	r.elector.setLeader("replica-b", map[string]string{manager.ListenerPods: next.addr()})
+	if b := <-served; b != "200 leader: the agent's comment" {
+		t.Fatalf("the call sent while stepping down = %q, want the next leader's answer", b)
+	}
+	if s, b := r.call(http.MethodPost, "/api/daemon/heartbeat", "after", nil); s != http.StatusOK || b != "leader: after" {
+		t.Fatalf("a call after stepping down = %d %q, want the next leader's answer", s, b)
+	}
+	if s, b := r.readiness(); s != http.StatusServiceUnavailable || b["status"] != "stopping" {
+		t.Fatalf("/readyz = %d %v once stopped, want 503 stopping", s, b)
+	}
+}
+
+// A stopped follower is not Ready, and forwards what it is still sent to
+// the leader; it never takes over, and answers a forwarded request as a
+// replica that does not lead.
+func TestAStoppedFollowerForwardsWhatItIsStillSent(t *testing.T) {
+	leader := newFakeLeader(t)
+	r := following(t, leader.addr())
+	r.stop()
+	if err := r.lead(); err != nil {
+		t.Fatalf("Lead = %v", err)
+	}
+	r.drain()
+	if s, b := r.readiness(); s != http.StatusServiceUnavailable || b["status"] != "stopping" {
+		t.Fatalf("/readyz = %d %v once stopped, want 503 stopping", s, b)
+	}
+	if s, b := r.call(http.MethodPost, "/api/daemon/heartbeat", "pod-7", nil); s != http.StatusOK || b != "leader: pod-7" {
+		t.Fatalf("a call to the stopped follower = %d %q, want the leader's answer", s, b)
+	}
+	resp, err := http.DefaultClient.Do(func() *http.Request {
+		req, _ := http.NewRequest(http.MethodPost, r.server.URL+"/api/daemon/heartbeat", strings.NewReader("{}"))
+		req.Header.Set("Sandbox-Manager-Forwarded", "1")
+		return req
+	}())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Sandbox-Manager-Not-Leader") == "" {
+		t.Fatalf("a forwarded request at a stopped follower = %d %v, want 503 marked not leader", resp.StatusCode, resp.Header)
+	}
+	r.elector.setFree()
+	time.Sleep(testTTL / 2)
+	if got := r.elector.seen(); len(got) != 0 {
+		t.Fatalf("a stopped follower did %v", got)
 	}
 }
