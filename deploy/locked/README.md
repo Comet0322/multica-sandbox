@@ -43,8 +43,10 @@ PyPI.
 
 ### What the company's Nexus needs
 
-The company's pods use Nexus where kind uses Verdaccio. Nexus needs, for each
-package ecosystem the agents use:
+The company's pods use Nexus where kind uses Verdaccio. The company's Nexus is
+one site serving every language, one repository per ecosystem under
+`https://<nexus>/repository/<name>/`, so a locked pod reaches one host for
+all its packages. Nexus needs, for each package ecosystem the agents use:
 
 - **npm**: an npm *proxy* repository of `https://registry.npmjs.org` (or a
   *group* repository whose members are proxy repositories only, never a
@@ -63,9 +65,14 @@ package ecosystem the agents use:
   privilege on any repository, so a publish is refused (401 or 403) even where
   a repository would take uploads. A proxy repository takes none at all
   (inferred from Nexus's documentation; kind runs Verdaccio, not Nexus).
-- The pods reach Nexus by network: its address and port in the runtime's
-  `RUNTIME_EGRESS` (an `ipBlock` or a namespace and pod selector), nothing
-  else for packages.
+- The pods reach Nexus by network, that one host and nothing else for
+  packages. Nexus is outside the cluster, and a NetworkPolicy names no DNS
+  name: the runtime's `RUNTIME_EGRESS` gets Nexus's address as an `ipBlock`
+  (its IPs, or the load balancer's, with the port). If those addresses
+  change, allow it by hostname instead with an Istio `ServiceEntry` for the
+  Nexus host and the namespace's `Sidecar` in `REGISTRY_ONLY` (the sandbox
+  service's `deploy/examples/istio.yaml` shows the shape); both are
+  namespace-scoped.
 
 The URLs go in the locked runtime's pod template, the same two lines in kind
 (`sandbox-service.patch`, `multica-locked-pod.yaml.in`) with Verdaccio's:
