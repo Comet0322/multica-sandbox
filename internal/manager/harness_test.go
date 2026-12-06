@@ -1,9 +1,9 @@
 package manager_test
 
-// The task-lifecycle harness: a fake Multica server, a fake Kubernetes API
-// the manager creates its pods in, simulated daemons that present the pod
-// token the manager put in their pod's environment, and the manager under
-// test, all inside one test process. Every simulated pod reaches the manager
+// The task-lifecycle harness: a fake Multica server, a fake of the
+// sandbox service the manager takes its pods from, simulated daemons that
+// present the pod token the service put in their pod's environment, and the
+// manager under test, all inside one test process. Every simulated pod reaches the manager
 // from the same loopback address: only the token tells them apart.
 
 import (
@@ -20,9 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/client-go/kubernetes/fake"
-
 	"sandbox-manager/internal/manager"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 const (
@@ -265,11 +264,13 @@ type harness struct {
 	logs *syncBuffer
 	// audit captures the manager's audit log.
 	audit *syncBuffer
-	// kube is the Kubernetes API the manager creates its pods in, and stop
-	// ends the manager as the command does, writing its dispatch record.
-	kube *fake.Clientset
-	stop func()
-	// adopted are the pods a simulated daemon plays, by name.
+	// svc is the sandbox service the manager takes its pods from, clock the
+	// manager's clock, and stop ends the manager as the command does,
+	// writing its dispatch record.
+	svc   *sandboxtest.Service
+	clock *testClock
+	stop  func()
+	// adopted are the pods a simulated daemon plays, by ID.
 	adoptMu sync.Mutex
 	adopted map[string]bool
 }
@@ -297,7 +298,7 @@ func (b *syncBuffer) String() string {
 // pool kind with no hold.
 func newHarness(t *testing.T, expectedSize int, opts ...func(*manager.Config)) *harness {
 	t.Helper()
-	return newKubeWorld(t).manager(expectedSize, max(expectedSize, 1), opts...)
+	return newServiceWorld(t).manager(expectedSize, max(expectedSize, 1), opts...)
 }
 
 // inventory queries the manager's read-only inventory endpoint.
@@ -323,27 +324,36 @@ func (h *harness) inventory() manager.Inventory {
 type simPod struct {
 	h    *harness
 	name string
-	// id is the pod's name in Kubernetes, token its pod token.
+	// id is the pod's ID, its sandbox's in the service, ticket its pod token.
 	id, ticket string
 	client     *http.Client
 }
 
 // newPod plays the daemon of the next warm pod the manager created that no
 // simulated daemon plays yet; name is the daemon's own name, which the
-// manager never shows.
+// manager never shows. The service lists a sandbox before the manager has
+// recorded its create, and the manager refuses the token of a pod it does
+// not know yet, so the pod is taken once the inventory shows it.
 func (h *harness) newPod(name string) *simPod {
 	h.t.Helper()
 	var p *simPod
 	eventually(h.t, "a new pod", func() bool {
-		for _, pd := range h.kubePods() {
+		known := map[string]bool{}
+		for _, pd := range h.inventory().Pods {
+			known[pd.ID] = true
+		}
+		for _, sb := range h.svc.Sandboxes() {
+			if !known[sb.ID] {
+				continue
+			}
 			h.adoptMu.Lock()
-			taken := h.adopted[pd.Name]
+			taken := h.adopted[sb.ID]
 			if !taken {
-				h.adopted[pd.Name] = true
+				h.adopted[sb.ID] = true
 			}
 			h.adoptMu.Unlock()
 			if !taken {
-				p = h.adopt(pd)
+				p = h.adopt(sb)
 				p.name = name
 				return true
 			}
@@ -591,13 +601,16 @@ func (c *testClock) advance(d time.Duration) {
 	c.off += d
 }
 
-// withClock gives the pool a clock the test can move. The harness pools are
-// quiet until the first request, so the swap cannot race anything.
+// withClock returns the pool's clock, which the test can move. The harness
+// of a hand-made sandbox service has none yet; its pool is quiet until the
+// first request, so the swap cannot race anything.
 func (h *harness) withClock() *testClock {
 	h.t.Helper()
-	c := &testClock{}
-	h.pool.SetNow(c.now)
-	return c
+	if h.clock == nil {
+		h.clock = &testClock{}
+		h.pool.SetNow(h.clock.now)
+	}
+	return h.clock
 }
 
 // leaseOne starts the pod and hands it task id.

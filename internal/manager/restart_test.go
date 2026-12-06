@@ -17,7 +17,7 @@ import (
 // held pod takes its key's next task, and the idle pod is kept. The warm pod
 // is not in the record and is deleted; a new one takes its place.
 func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
-	w := newKubeWorld(t)
+	w := newServiceWorld(t)
 	hold := func(c *manager.Config) { c.HoldTimeout = 10 * time.Minute }
 	h1 := w.manager(4, 4, hold)
 	pods := h1.startedPods(4)
@@ -52,7 +52,7 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	for _, p := range pods {
 		p.h = h2
 	}
-	if h2.kubeHas(warm.id) {
+	if h2.svc.Has(warm.id) {
 		t.Fatalf("the warm pod %s, not in the record, was kept", warm.id)
 	}
 	// The running pod's daemon registered with the manager that stopped; its
@@ -93,7 +93,7 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	if got := h2.runTask("t5", pods); got != idle {
 		t.Fatalf("t5 went to %s, want the idle pod %s", got.id, idle.id)
 	}
-	if n := len(h2.kubePods()); n > 4 {
+	if n := len(h2.svc.Sandboxes()); n > 4 {
 		t.Fatalf("pods after the restart = %d, want at most the budget of 4", n)
 	}
 }
@@ -108,7 +108,7 @@ func TestARestartedManagerHandsATaskNotStartedAgain(t *testing.T) {
 			name = "handed"
 		}
 		t.Run(name, func(t *testing.T) {
-			w := newKubeWorld(t)
+			w := newServiceWorld(t)
 			h1 := w.manager(1, 2)
 			pods := h1.startedPods(1)
 			w.upstream.enqueueIssue("t1", "issue-1")
@@ -169,7 +169,7 @@ func TestARestartedManagerHandsATaskNotStartedAgain(t *testing.T) {
 // a runtime it names; the task is handed once the daemon claims for its
 // runtime again, and runs.
 func TestARestartedManagerHandsATaskOnlyForARuntimeTheDaemonClaimsFor(t *testing.T) {
-	w := newKubeWorld(t)
+	w := newServiceWorld(t)
 	h1 := w.manager(1, 2)
 	pods := h1.startedPods(1)
 	w.upstream.enqueueIssue("t1", "issue-1")
@@ -206,7 +206,7 @@ func TestARestartedManagerHandsATaskOnlyForARuntimeTheDaemonClaimsFor(t *testing
 // more is claimed, and /readyz and the inventory say why; once it can, the
 // manager carries on.
 func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
-	w := newKubeWorld(t)
+	w := newServiceWorld(t)
 	h := w.manager(1, 1)
 	pods := h.startedPods(1)
 	w.store.failWith(errors.New("connection refused"))

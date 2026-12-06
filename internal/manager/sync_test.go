@@ -15,8 +15,7 @@ import (
 
 	"sandbox-manager/internal/manager"
 	"sandbox-manager/internal/multica"
-
-	"k8s.io/client-go/kubernetes/fake"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 const patPool = "mul_pat_pool_account"
@@ -199,7 +198,7 @@ func newSyncHarness(t *testing.T, up *syncMultica, mutate ...func(*manager.Confi
 		m(&cfg)
 	}
 	// The test runs the first Sync itself.
-	return startManager(t, fake.NewSimpleClientset(), cfg, botPods, botPods, func(context.Context, *manager.Manager) error { return nil })
+	return startManager(t, sandboxtest.New(t), cfg, botPods, botPods, func(context.Context, *manager.Manager) error { return nil })
 }
 
 func TestSyncServesTheAccountsWorkspaces(t *testing.T) {
@@ -334,7 +333,7 @@ func TestPoolRunsOnlyUnderTheBotAccount(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bot account") {
 		t.Fatalf("a pool without the bot account's ticket: want an error naming it, got %v", err)
 	}
-	if _, err := manager.New(manager.Config{MulticaURL: "http://127.0.0.1:1", PAT: patPool, Kube: testKube(), Store: newMemStore()}, nil); err != nil {
+	if _, err := manager.New(manager.Config{MulticaURL: "http://127.0.0.1:1", PAT: patPool, Remote: testRemote(), TicketKey: harnessTicketKey, Store: newMemStore()}, nil); err != nil {
 		t.Fatalf("the bot account's ticket alone must be valid: %v", err)
 	}
 }

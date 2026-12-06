@@ -11,7 +11,7 @@ import (
 
 // memStore keeps the dispatch record in memory as the Postgres store does:
 // the latest row of each ID, a payload only while its task is placed or
-// handed, no email. A kubeWorld keeps one across the managers it starts.
+// handed, no email. A serviceWorld keeps one across the managers it starts.
 type memStore struct {
 	mu    sync.Mutex
 	pods  map[string]core.PodRow

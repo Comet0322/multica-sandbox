@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"sandbox-manager/internal/manager"
-
-	"k8s.io/client-go/kubernetes/fake"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 const (
@@ -278,7 +277,7 @@ func newBotHarness(t *testing.T, up *multiMultica, workspaces []manager.Workspac
 	if len(cfg.Runtimes) == 0 {
 		clean(&cfg)
 	}
-	return startManager(t, fake.NewSimpleClientset(), cfg, botPods, botPods, func(ctx context.Context, m *manager.Manager) error {
+	return startManager(t, sandboxtest.New(t), cfg, botPods, botPods, func(ctx context.Context, m *manager.Manager) error {
 		_, err := m.Reload(ctx, workspaces)
 		return err
 	})
@@ -428,7 +427,7 @@ func TestAPodLentToAIsNeverLentToB(t *testing.T) {
 	// B's queue is not touched before a new pod is ready.
 	up.enqueue(b, "tb")
 	before := up.claimCount(b)
-	eventually(t, "A's pod deleted", func() bool { return !h.kubeHas(pod.id) })
+	eventually(t, "A's pod deleted", func() bool { return !h.svc.Has(pod.id) })
 	if code := pod.heartbeat(); code != http.StatusUnauthorized {
 		t.Fatalf("the deleted pod's daemon still reaches the manager: %d", code)
 	}
@@ -583,7 +582,7 @@ func TestPoolRejectsBadWorkspaceEntries(t *testing.T) {
 		"negative quota": {{WorkspaceID: wsA, Quota: -1}},
 	}
 	up := newMultiMultica(t, &fakeWorkspace{id: wsA})
-	pool, err := manager.New(manager.Config{MulticaURL: up.URL, PAT: patPool, Kube: testKube(), Store: newMemStore()}, nil)
+	pool, err := manager.New(manager.Config{MulticaURL: up.URL, PAT: patPool, Remote: testRemote(), TicketKey: harnessTicketKey, Store: newMemStore()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

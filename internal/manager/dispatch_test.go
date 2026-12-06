@@ -1,23 +1,19 @@
 package manager_test
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	k8stesting "k8s.io/client-go/testing"
-
 	"sandbox-manager/internal/manager"
 )
+
+// oomMessage is what the service says of a sandbox whose pod it lost to the
+// memory limit.
+const oomMessage = "the sandbox's pod ran out of memory (limit 1Gi)"
 
 func (h *harness) dispatchView() manager.DispatchView {
 	h.t.Helper()
@@ -76,14 +72,7 @@ func TestDispatchViewShowsTargetAndActualPods(t *testing.T) {
 // reason, and why pods cannot be created.
 func TestDispatchViewShowsEveryPodPhaseAndCreationFailures(t *testing.T) {
 	t.Parallel()
-	w := newKubeWorld(t)
-	var full atomic.Bool
-	w.client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if full.Load() {
-			return true, nil, errors.New("0/1 nodes are available: 1 Insufficient memory")
-		}
-		return false, nil, nil
-	})
+	w := newServiceWorld(t)
 	h := w.manager(6, 6, holding(time.Hour))
 	pods := h.startedPods(5) // the sixth never calls in: starting
 
@@ -98,14 +87,11 @@ func TestDispatchViewShowsEveryPodPhaseAndCreationFailures(t *testing.T) {
 	idle := h.runTask("t3", pods)
 	idle.report("t3", "complete")
 
-	// The node has no room for the pod that would replace the failed one.
-	full.Store(true)
-	h.setPodStatus(doomed.id, corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: "daemon", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}},
-	}}})
+	// The service cannot create the pod that would replace the failed one.
+	w.svc.FailCreates(true)
+	h.losePod(doomed, oomMessage)
 	eventually(t, "t4 failed", func() bool { _, ok := h.upstream.failureOf("t4"); return ok })
-	if why, _ := h.upstream.failureOf("t4"); why != "the pod running this task was lost: the pod ran out of memory (limit 1Gi). "+
-		"Split the task into smaller steps, or ask an administrator to raise the pod's memory limit" {
+	if why, _ := h.upstream.failureOf("t4"); why != "the pod running this task was lost: "+oomMessage {
 		t.Fatalf("t4 failed with %q", why)
 	}
 	eventually(t, "the creation failure shown", func() bool { return h.dispatchView().Pool.Problem != "" })
@@ -123,19 +109,23 @@ func TestDispatchViewShowsEveryPodPhaseAndCreationFailures(t *testing.T) {
 	if p := phase[held.id]; p.Key != "issue:issue-2" || p.HoldRemainingSeconds <= 0 || p.TaskID != "" {
 		t.Errorf("the held pod %+v, want its key and its hold's countdown", p)
 	}
-	if p := phase[doomed.id]; !strings.Contains(p.Reason, "out of memory") {
+	if p := phase[doomed.id]; p.Reason != oomMessage {
 		t.Errorf("the failed pod %+v, want its reason", p)
 	}
 	if v.Pool.Running != 1 || v.Pool.Held != 1 || v.Pool.Idle != 1 || v.Pool.Failed != 1 || v.Pool.Warm != 1 || v.Pool.Starting != 1 {
 		t.Errorf("pool %+v, want one pod in each phase", v.Pool)
 	}
-	if !strings.Contains(v.Pool.Problem, "Insufficient memory") {
+	if !strings.Contains(v.Pool.Problem, "record the sandbox failed") {
 		t.Errorf("problem %q, want the creation failure's reason", v.Pool.Problem)
 	}
-	// Newest first: the creation that found no room, then the pod's loss.
-	if f := v.Pool.Failures; len(f) != 2 || f[0].Phase != "create" || f[1].Kind != "oom" || f[1].Phase != "run" ||
-		f[1].Pod != doomed.id || !strings.Contains(f[1].Advice, "Split the task") || v.Pool.FailureCounts["oom"] != 1 {
-		t.Errorf("failures %+v, counts %v; want the creation failure, then the pod's out-of-memory loss", f, v.Pool.FailureCounts)
+	// Newest first: the creations the service refused (it is asked again at
+	// every poll), then the pod's loss.
+	f := v.Pool.Failures
+	if len(f) < 2 || f[0].Phase != "create" || f[0].Kind != "api" {
+		t.Fatalf("failures %+v, want the creation failures first", f)
+	}
+	if loss := f[len(f)-1]; loss.Kind != "deleted" || loss.Phase != "run" || loss.Pod != doomed.id || loss.What != oomMessage || v.Pool.FailureCounts["deleted"] != 1 {
+		t.Errorf("failures %+v, counts %v; want the pod's loss last", f, v.Pool.FailureCounts)
 	}
 	if v.Pool.Broken != "" {
 		t.Errorf("broken %q with pods starting", v.Pool.Broken)
@@ -221,18 +211,5 @@ func TestDispatchViewListsEachWorkspacesTasks(t *testing.T) {
 	}
 	if s := states["t3"]; s.State == "" || s.State == manager.TaskEnded {
 		t.Fatalf("t3 %+v, want it waiting or under way", s)
-	}
-}
-
-// setPodStatus sets a pod's status in Kubernetes, as the kubelet would.
-func (h *harness) setPodStatus(name string, st corev1.PodStatus) {
-	h.t.Helper()
-	pd, err := h.kube.CoreV1().Pods(kubeNS).Get(context.Background(), name, metav1.GetOptions{})
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	pd.Status = st
-	if _, err := h.kube.CoreV1().Pods(kubeNS).UpdateStatus(context.Background(), pd, metav1.UpdateOptions{}); err != nil {
-		h.t.Fatal(err)
 	}
 }

@@ -67,7 +67,7 @@ func TestLostPodEndsItsLeases(t *testing.T) {
 		}
 	}
 	// It is deleted, and its token no longer works.
-	eventually(t, "the lost pod deleted", func() bool { return !h.kubeHas(pod.id) })
+	eventually(t, "the lost pod deleted", func() bool { return !h.svc.Has(pod.id) })
 	if code := pod.heartbeat(); code != http.StatusUnauthorized {
 		t.Fatalf("heartbeat of a lost pod: %d, want 401", code)
 	}

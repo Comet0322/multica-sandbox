@@ -47,7 +47,7 @@ func TestACleanPodIsDeletedWhenItsHoldRunsOut(t *testing.T) {
 
 	time.Sleep(300 * time.Millisecond)
 	h.inventory()
-	eventually(t, "the clean pod deleted", func() bool { return !h.kubeHas(a.id) })
+	eventually(t, "the clean pod deleted", func() bool { return !h.svc.Has(a.id) })
 	if !deletedFor(h, a.id, "hold expired") {
 		t.Fatalf("the deletion is not in the audit log: %+v", h.auditRecords())
 	}

@@ -1,14 +1,11 @@
 package manager_test
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sandbox-manager/internal/manager"
 )
@@ -116,9 +113,7 @@ func TestATaskWithheldFromAPodIsNotFailedWithIt(t *testing.T) {
 	if got := a.pollFor("runtime-b"); len(got) != 0 {
 		t.Fatalf("a claim for runtime-b alone got %v, want nothing: t1 is runtime-a's", got)
 	}
-	if err := h.kube.CoreV1().Pods(kubeNS).Delete(context.Background(), a.id, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	h.losePod(a, "the sandbox was deleted")
 	b := h.newPod("pool-1")
 	b.start()
 	var got []string

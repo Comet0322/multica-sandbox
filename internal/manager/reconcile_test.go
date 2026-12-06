@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"sandbox-manager/internal/manager"
 )
 
@@ -422,15 +420,11 @@ func TestTaskIsQueuedForRetryOnce(t *testing.T) {
 // daemonExited is why a pod whose daemon container exited was lost.
 const daemonExited = "the pod's daemon container exited with code 1 (Error). Run the task again; if it keeps happening, tell an administrator"
 
-var exitedStatus = corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-	Name: "daemon", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}},
-}}}
-
-// loseDaemon has the pod's daemon container exit, as Kubernetes reports it,
+// loseDaemon has the service lose the pod, with daemonExited as its message,
 // and waits until the manager tried to fail the pod's task upstream.
 func (h *harness) loseDaemon(p *simPod, task string) {
 	h.t.Helper()
-	h.setPodStatus(p.id, exitedStatus)
+	h.losePod(p, daemonExited)
 	eventually(h.t, "the task failed upstream", func() bool {
 		return h.upstream.callCount("POST /api/daemon/tasks/"+task+"/fail") > 0
 	})

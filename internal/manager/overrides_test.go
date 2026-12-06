@@ -11,8 +11,7 @@ import (
 
 	"sandbox-manager/internal/manager"
 	"sandbox-manager/internal/policy"
-
-	"k8s.io/client-go/kubernetes/fake"
+	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
 // overridesFile stands in for the operator's overrides file; the pool reads
@@ -51,7 +50,7 @@ func newOverrideHarness(t *testing.T, up *multiMultica, file *overridesFile, cfg
 	if len(cfg.Runtimes) == 0 {
 		clean(&cfg)
 	}
-	return startManager(t, fake.NewSimpleClientset(), cfg, botPods, botPods, func(ctx context.Context, m *manager.Manager) error {
+	return startManager(t, sandboxtest.New(t), cfg, botPods, botPods, func(ctx context.Context, m *manager.Manager) error {
 		_, err := m.Sync(ctx)
 		return err
 	})
