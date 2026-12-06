@@ -83,5 +83,25 @@ func TestAPodStartingCountsForTheTenantItsRoomWasMadeFor(t *testing.T) {
 					{do: requestKinds(full(6), poolOnly, nil, "a", "b", "e"), want: []string{"delete p4 (idle, its room taken for queued work)"}},
 				}),
 		},
+		{
+			// Contention, 381 and 407 s: c's and e's idle pods were deleted for
+			// b while pods started for no one were on their way.
+			name:  "a pod starting for no one is the first claimant's: no idle pod goes for it",
+			cfg:   budget(3),
+			setup: setup(tenant("b", plain), tenant("e", plain), pods("p1", "p2", "p3")),
+			steps: steps(
+				runs(1, "p1", poolTask("e1", "e", ""), "p1"),
+				runs(2, "p2", poolTask("e2", "e", ""), "p2"),
+				runs(3, "p3", poolTask("b1", "b", "issue:1"), "p3"),
+				[]step{
+					{do: ended("b1"), want: []string{"end-lease b1 (done)", "pause p3 after b1"}},
+					{do: ended("e1"), want: []string{"end-lease e1 (done)"}},
+					{do: pending("b", policy.KindPool, queued("b2", 0, time.Minute), queued("b3", 0, time.Minute))},
+					{do: pending("e", policy.KindPool, queued("e3", 0, 0))},
+					// b at 0 is first; the pod starting in p3's room will be its,
+					// though it does not cover all the work in sight.
+					{do: requestKinds(pool{live: 3, starting: 1, noCapacity: true}, poolOnly, nil, "b", "e"), want: []string{"claim e/pool id=4 pod=p1"}},
+				}),
+		},
 	})
 }

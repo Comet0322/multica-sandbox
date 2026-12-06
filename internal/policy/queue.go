@@ -231,8 +231,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 
 // roomFor deletes an idle pod to make room for a target that may take a
 // pod and has none: when the budget is full, the target has a queued task
-// no claim in flight accounts for, and the pods starting do not cover the
-// work in sight. The idle pod goes of a tenant with nothing queued first,
+// no claim in flight accounts for, the pods starting do not cover the work
+// in sight, and each of them was started in room made for a tenant (a pod
+// starting for no one reaches the target, first in order, sooner than a pod
+// started now). The idle pod goes of a tenant with nothing queued first,
 // then of the tenant that stands highest (fair order's last), then the one
 // idle longest. The pod that starts in its room counts for the target's
 // tenant. Nil when nothing is to go.
@@ -241,7 +243,7 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 	if p.cfg.MaxPods == 0 {
 		full = req.NoCapacity
 	}
-	if !full || p.probing(tg) || p.pending[tg] == nil || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
+	if !full || p.probing(tg) || p.pending[tg] == nil || req.Starting > len(p.startingFor) || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
 		return nil
 	}
 	g := p.guarantees()
