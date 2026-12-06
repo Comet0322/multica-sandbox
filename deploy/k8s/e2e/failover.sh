@@ -4,23 +4,27 @@
 # README.md). Both replicas run on this host, each on ports of its own,
 # behind deploy/fake/service-proxy: it stands in for the manager's Service,
 # sending the pods' daemons, the agents' relays and the admin API to the
-# Ready replica only.
+# Ready replicas in turn. Both are Ready: the follower forwards to the
+# leader.
 #
 #   baseline         one replica, killed (kill -9) with a task running and
 #                    started again at once under its name: the gap from the
-#                    kill to Ready
-#   failover         two replicas; the leader killed (kill -9) with a task
-#                    running: the follower takes over, the gap from the kill
-#                    to the new leader Ready is printed next to the baseline
-#                    (target under 20 s), and the task completes and reaches
-#                    Multica once
+#                    kill to its leading again
+#   failover         two replicas, both Ready; the follower serves what it
+#                    gets by forwarding to the leader (its /readyz counts
+#                    them, its admin API answers the leader's inventory);
+#                    the leader killed (kill -9) with a task running: the
+#                    follower takes over, the gap from the kill to the new
+#                    leader leading is printed next to the baseline (target
+#                    under 20 s), and the task completes and reaches Multica
+#                    once
 #   rolling restart  tasks queued and running; the leader stopped (SIGTERM)
 #                    and started again, then the other: no task fails, each
 #                    runs once
 #   one leader       from both replicas' logs: their leaderships never
 #                    overlap, every task claimed was claimed within its
-#                    replica's leadership, and the proxy never saw two
-#                    replicas Ready
+#                    replica's leadership, and the proxy sent connections to
+#                    both replicas
 #
 #   deploy/k8s/e2e/failover.sh
 set -euo pipefail
@@ -55,28 +59,32 @@ stop_replica() {
 	unset "pid[$1]"
 }
 is_ready() { curl -fsS -o /dev/null "http://127.0.0.1:${podp[$1]}/readyz" 2>/dev/null; }
+# readyz NAME: the replica's /readyz body; a leader's says ok or degraded,
+# a follower's follower, with its leader and how many requests it forwarded.
+readyz() { curl -fsS "http://127.0.0.1:${podp[$1]}/readyz" 2>/dev/null; }
+leads() { readyz "$1" | jq -e '.status == "ok" or .status == "degraded"' >/dev/null 2>&1; }
 other() { [ "$1" = a ] && echo b || echo a; }
-# leader: the one Ready replica; fails unless exactly one is.
+# leader: the one leading replica; fails unless exactly one leads.
 leader() {
 	local n found=""
 	for n in a b; do
-		if [ -n "${pid[$n]:-}" ] && is_ready "$n"; then
-			[ -z "$found" ] || fail "replicas $found and $n are both Ready"
+		if [ -n "${pid[$n]:-}" ] && leads "$n"; then
+			[ -z "$found" ] || fail "replicas $found and $n both lead"
 			found=$n
 		fi
 	done
 	[ -n "$found" ] || return 1
 	echo "$found"
 }
-# gap_until_ready NAME T0: seconds from T0 until the replica is Ready,
-# polled every 50 ms for at most 60 s.
-gap_until_ready() {
+# gap_until_leads NAME T0: seconds from T0 until the replica leads, polled
+# every 50 ms for at most 60 s.
+gap_until_leads() {
 	local i
 	for i in $(seq 1200); do
-		is_ready "$1" && break
+		leads "$1" && break
 		sleep 0.05
 	done
-	is_ready "$1" || fail "replica $1 not Ready 60 s after $2"
+	leads "$1" || fail "replica $1 does not lead 60 s after $2"
 	echo "$(date +%s.%N) - $2" | bc | xargs printf '%.2f'
 }
 # runs ISSUE: the issue's task runs and the fake agent's comments, "R C".
@@ -116,7 +124,7 @@ proxy=$!
 # --- baseline ------------------------------------------------------------------
 step "baseline: one replica, killed with a task running and started again"
 start_replica a
-wait_for "replica a to lead" 30 is_ready a
+wait_for "replica a to lead" 30 leads a
 watch_pods &
 watcher=$!
 slow=$(make_agent slow "$(runtime pool)" '{"SANDBOX_FAKE_SLEEP":"45"}')
@@ -127,26 +135,34 @@ sleep 3
 t0=$(date +%s.%N)
 stop_replica a KILL
 start_replica a
-baseline=$(gap_until_ready a "$t0")
+baseline=$(gap_until_leads a "$t0")
 wait_tasks "$i0" 1 completed 120 >/dev/null
-echo "baseline: replica a killed and started again: Ready after $baseline s"
-pass "baseline: one replica killed with task $t0task running and started again under its name was Ready again after $baseline s; the task completed"
+echo "baseline: replica a killed and started again: leading after $baseline s"
+pass "baseline: one replica killed with task $t0task running and started again under its name led again after $baseline s; the task completed"
 
 # --- failover ------------------------------------------------------------------
-step "failover: kill the leader with a task running"
+step "failover: both replicas Ready, the follower forwarding; kill the leader with a task running"
 start_replica b
+wait_for "the follower b to be Ready" 30 is_ready b
 sleep 3
 [ "$(leader)" = a ] || fail "replica a should lead, $(leader || echo none) does"
-is_ready b && fail "the follower b is Ready"
-curl -sS "http://127.0.0.1:${podp[b]}/readyz" | grep -q follower || fail "the follower's /readyz does not say it follows"
+readyz b | jq -e --arg a "e2e-$run-a" '.status == "follower" and .leader == $a' >/dev/null ||
+	fail "the follower's /readyz does not name the leader: $(readyz b)"
+# The follower's admin API answers with the leader's inventory.
+inv_a=$(curl -fsS "http://127.0.0.1:${admp[a]}/v1/inventory" | jq -c '[.workspaces[].workspace_id]')
+inv_b=$(curl -fsS "http://127.0.0.1:${admp[b]}/v1/inventory" | jq -c '[.workspaces[].workspace_id]') ||
+	fail "the follower's admin API did not answer"
+[ "$inv_a" = "$inv_b" ] || fail "the follower's inventory $inv_b is not the leader's $inv_a"
 i1=$(new_issue "failover" "$slow")
 t1task=$(wait_tasks "$i1" 1 running 120)
 sleep 5
+fwd=$(readyz b | jq -r .forwarded)
+[ "${fwd:-0}" -gt 1 ] || fail "the follower forwarded $fwd requests, want the pods' calls the proxy sent it"
 t0=$(date +%s.%N)
 stop_replica a KILL
-echo "replica a (the leader) killed with task $t1task running"
-gap=$(gap_until_ready b "$t0")
-echo "failover: replica b Ready $gap s after the leader was killed (baseline $baseline s)"
+echo "replica a (the leader) killed with task $t1task running; the follower had forwarded $fwd requests"
+gap=$(gap_until_leads b "$t0")
+echo "failover: replica b leading $gap s after the leader was killed (baseline $baseline s)"
 start_replica a
 sleep 3
 [ "$(leader)" = b ] || fail "replica b should lead after the failover"
@@ -155,7 +171,7 @@ reason=$(leases | jq -r --arg t "$t1task" '[.[] | select(.task_id == $t)][0].end
 [ "$reason" = "pod reported complete" ] || fail "task $t1task's lease ended '$reason', want its completion relayed by the new leader"
 [ "$(runs "$i1")" = "1 1" ] || fail "the issue has $(runs "$i1") task runs and agent comments, want 1 1"
 (($(echo "$gap < 20" | bc))) || fail "the failover took $gap s, want under 20 s"
-pass "failover: the leader killed (kill -9) with task $t1task running; the follower was Ready $gap s later (baseline $baseline s, target 20 s); the task completed, its completion relayed by the new leader, one task run and one agent comment in Multica"
+pass "failover: both replicas Ready; the follower served $fwd requests by forwarding them to the leader, and its admin API the leader's inventory; the leader killed (kill -9) with task $t1task running; the follower led $gap s later (baseline $baseline s, target 20 s); the task completed, its completion relayed by the new leader, one task run and one agent comment in Multica"
 
 # --- rolling restart -----------------------------------------------------------
 step "rolling restart with tasks queued"
@@ -175,9 +191,9 @@ for _ in 1 2; do
 	f=$(other "$l")
 	t0=$(date +%s.%N)
 	stop_replica "$l" TERM
-	h=$(gap_until_ready "$f" "$t0")
+	h=$(gap_until_leads "$f" "$t0")
 	handovers+=("$h")
-	echo "replica $l stopped (SIGTERM); replica $f Ready $h s later"
+	echo "replica $l stopped (SIGTERM); replica $f leading $h s later"
 	start_replica "$l"
 	sleep 5
 done
@@ -217,10 +233,11 @@ grep '^lead ' "$state/leaderships" | sort -k3,3g | awk '
 	END { exit bad }' || fail "two leaderships overlapped: $state/leaderships"
 outside=$(awk '$1 == "claim" && $4 != 1' "$state/leaderships")
 [ -z "$outside" ] || fail "tasks claimed outside their replica's leadership: $outside"
-grep -q 'two replicas ready' "$state/service-proxy.log" && fail "the proxy saw two replicas Ready: $state/service-proxy.log"
+conns=$(grep -o 'connections a=[0-9]* b=[0-9]*' "$state/service-proxy.log" | tail -n1)
+[[ $conns =~ a=([1-9][0-9]*)\ b=([1-9][0-9]*) ]] || fail "the proxy did not send connections to both replicas: '$conns' ($state/service-proxy.log)"
 nl=$(grep -c '^lead ' "$state/leaderships")
 nc=$(grep -c '^claim ' "$state/leaderships")
-pass "one leader: $nl leaderships across both replicas' logs never overlapped; all $nc claims fell within their replica's leadership; the proxy never saw two replicas Ready"
+pass "one leader: $nl leaderships across both replicas' logs never overlapped; all $nc claims fell within their replica's leadership; the proxy sent connections to both Ready replicas ($conns)"
 
 step "failover passed"
 printf '  %s\n' "${passed[@]}"

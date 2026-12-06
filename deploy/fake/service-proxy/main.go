@@ -2,8 +2,10 @@
 // the end-to-end scenario failover (deploy/k8s/e2e), where the manager's
 // replicas run on this host. Like a Service without publishNotReadyAddresses,
 // it sends each new TCP connection to a replica that is Ready (its /readyz
-// answers 200, probed every second) and refuses it while none is; a
-// connection already made stays with its replica until either end closes it.
+// answers 200, probed every second), in turn, and refuses it while none is;
+// a connection already made stays with its replica until either end closes
+// it. The follower is Ready too and forwards to the leader, so each replica
+// gets its share.
 //
 //	service-proxy LISTEN=PORT-NAME... -- REPLICA=POD-ADDR,ADMIN-ADDR...
 //
@@ -12,8 +14,8 @@
 //	service-proxy 0.0.0.0:8796=pods 127.0.0.1:8797=admin -- \
 //	    a=127.0.0.1:8801,127.0.0.1:8803 b=127.0.0.1:8802,127.0.0.1:8804
 //
-// It logs every change of the Ready replicas, and "two replicas ready" when
-// more than one is, which the scenario counts as a failure.
+// It logs every change of the Ready replicas and, when stopped (SIGTERM),
+// how many connections it sent to each: "connections a=N b=M".
 package main
 
 import (
@@ -23,9 +25,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -39,6 +43,10 @@ type proxy struct {
 	replicas []replica
 	mu       sync.Mutex
 	ready    []string
+	// next is the turn among the Ready replicas, and sent how many
+	// connections each was sent, by name.
+	next int
+	sent map[string]int
 }
 
 func main() {
@@ -46,7 +54,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("service-proxy: %v", err)
 	}
-	p := &proxy{replicas: replicas}
+	p := &proxy{replicas: replicas, sent: map[string]int{}}
 	for addr, port := range listens {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
@@ -55,7 +63,17 @@ func main() {
 		go p.serve(ln, port)
 	}
 	log.Printf("service-proxy: listening on %v", listens)
-	p.probe(time.Second)
+	go p.probe(time.Second)
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	<-stop
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var counts []string
+	for _, r := range p.replicas {
+		counts = append(counts, fmt.Sprintf("%s=%d", r.name, p.sent[r.name]))
+	}
+	log.Printf("service-proxy: connections %s", strings.Join(counts, " "))
 }
 
 // parseArgs reads LISTEN=PORT-NAME pairs, then "--", then
@@ -105,9 +123,6 @@ func (p *proxy) probe(period time.Duration) {
 		p.mu.Lock()
 		if !slices.Equal(ready, p.ready) {
 			log.Printf("service-proxy: ready replicas %v (were %v)", ready, p.ready)
-			if len(ready) > 1 {
-				log.Printf("service-proxy: two replicas ready: %v", ready)
-			}
 		}
 		p.ready = ready
 		p.mu.Unlock()
@@ -115,15 +130,19 @@ func (p *proxy) probe(period time.Duration) {
 	}
 }
 
-// target is the address of a Ready replica's port, empty while none is.
+// target is the address of the next Ready replica's port, in turn, empty
+// while none is.
 func (p *proxy) target(port string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.ready) == 0 {
 		return ""
 	}
+	name := p.ready[p.next%len(p.ready)]
+	p.next++
 	for _, r := range p.replicas {
-		if r.name == p.ready[0] {
+		if r.name == name {
+			p.sent[name]++
 			return r.addr[port]
 		}
 	}

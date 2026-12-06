@@ -5,16 +5,18 @@
 # taking pods from the sandbox service (runtime multica-company: the locked
 # pod, whose template names that Service). Remote mode only.
 #
-#   deploy       the base's two replicas run; exactly one is Ready (the
-#                leader), and neither pod carries the managed-by label or a
-#                service account token
+#   deploy       the base's two replicas run, both Ready and both endpoints
+#                of the Service, one leading and the other following it
+#                (their /readyz, through the API server); kubectl rollout
+#                status finishes; neither pod carries the managed-by label
+#                or a service account token
 #   task         one task through Multica completes on a sandbox-service pod
 #   failover     the leader's pod deleted (--grace-period=0 --force) with a
-#                task running: the gap from the delete to the Service's
-#                EndpointSlice listing the new leader Ready; the task
-#                completes, one run, one agent comment
-#   rollout      kubectl rollout restart with tasks queued and running: none
-#                fails, each runs once; the gap to the new leader Ready
+#                task running: the gap from the delete to the follower
+#                leading; the task completes, one run, one agent comment
+#   rollout      kubectl rollout restart with tasks queued and running:
+#                kubectl rollout status finishes; none fails, each runs
+#                once; the gap to the new leader leading
 #
 # Needs the manager image (docker build -f deploy/Dockerfile.manager -t
 # multica-sandbox-manager:dev .; this script loads it into kind) and the
@@ -44,27 +46,38 @@ endpoints() {
 	ck get endpointslices -l kubernetes.io/service-name=sandbox-manager -o json |
 		jq -r '[.items[].endpoints[]? | select(.conditions.ready == true) | .targetRef.name] | sort | join(" ")'
 }
-# leader: the one Ready pod; fails unless exactly one is.
+# readyz POD: the pod's /readyz, through the API server; a leader's says ok
+# or degraded, a follower's follower and its leader.
+readyz() { adminctl --context "$admin" get --raw "/api/v1/namespaces/$cns/pods/$1:8790/proxy/readyz" 2>/dev/null; }
+# leaders: the manager pods that lead, by name.
+leaders() {
+	local p
+	for p in $(ck get pods -l "$SEL" -o json | jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'); do
+		readyz "$p" | jq -e '.status == "ok" or .status == "degraded"' >/dev/null 2>&1 && echo "$p"
+	done
+	return 0
+}
+# leader: the one pod that leads; fails unless exactly one does.
 leader() {
 	local r
-	r=$(ready_pods)
-	[ "$(grep -c . <<<"$r")" = 1 ] || fail "want one Ready manager pod (the leader), have: ${r:-none}"
+	r=$(leaders)
+	[ "$(grep -c . <<<"$r")" = 1 ] || fail "want one manager pod leading, have: ${r:-none}"
 	echo "$r"
 }
-# gap_to_new_leader OLD T0: seconds from T0 until the Service lists one Ready
-# endpoint other than OLD, polled as fast as kubectl answers, for 60 s.
+# gap_to_new_leader OLD T0: seconds from T0 until a pod other than OLD
+# leads, polled as fast as kubectl answers, for 120 s.
 gap_to_new_leader() {
-	local e end
-	end=$(($(date +%s) + 60))
+	local l end
+	end=$(($(date +%s) + 120))
 	while [ "$(date +%s)" -lt "$end" ]; do
-		e=$(endpoints)
-		if [ -n "$e" ] && [ "$e" != "$1" ] && [[ $e != *"$1"* ]]; then
+		l=$(leaders | grep -vx "$1" | head -n1 || true)
+		if [ -n "$l" ]; then
 			echo "$(date +%s.%N) - $2" | bc | xargs printf '%.2f'
 			return 0
 		fi
 		sleep 0.1
 	done
-	fail "the Service lists no new leader 60 s after $2 (endpoints: ${e:-none})"
+	fail "no new leader 120 s after $2"
 }
 # forward_admin: the admin API of the leader on $ADMIN, through a
 # port-forward (the admin listener is the pod's loopback).
@@ -149,14 +162,18 @@ configMapGenerator:
 EOF
 kubectl kustomize "$state/overlay" >"$state/rendered.yaml"
 ck apply -f "$state/rendered.yaml" >/dev/null
-# Not kubectl rollout status: it waits for every replica to be available,
-# and the follower is never Ready.
-two_running() { [ "$(ck get pods -l "$SEL" --field-selector=status.phase=Running -o name | grep -c .)" = 2 ]; }
-# rolled: the Deployment's two replicas are both of its current template.
-rolled() { ck get deployment sandbox-manager -o json | jq -e '.status.updatedReplicas == 2 and .status.replicas == 2' >/dev/null; }
-one_ready() { [ "$(ready_pods | grep -c .)" = 1 ]; }
-wait_for "two manager pods running" 120 two_running
-wait_for "one manager pod Ready" 60 one_ready
+two_ready() { [ "$(ready_pods | grep -c .)" = 2 ]; }
+# rollout_status: kubectl rollout status of the manager, its last line, and
+# how long it took; fails unless it finishes.
+rollout_status() {
+	local t0 out
+	t0=$(date +%s.%N)
+	out=$(ck rollout status deployment/sandbox-manager --timeout="$1" 2>&1) ||
+		fail "kubectl rollout status did not finish in $1: $(tail -n1 <<<"$out")"
+	echo "'$(tail -n1 <<<"$out")' after $(echo "$(date +%s.%N) - $t0" | bc | xargs printf '%.1f') s"
+}
+rs=$(rollout_status 180s)
+wait_for "two manager pods Ready" 60 two_ready
 sleep 3
 keep_logs
 l=$(leader)
@@ -165,9 +182,12 @@ pods=$(ck get pods -l "$SEL" -o jsonpath='{.items[*].metadata.name}')
 labels=$(ck get pods -l "$SEL" -o json | jq -c '[.items[].metadata.labels | del(.["pod-template-hash"])] | unique')
 tokens=$(ck get pods -l "$SEL" -o json | jq -r '[.items[] | .spec.automountServiceAccountToken] | unique | join(",")')
 [ "$tokens" = false ] || fail "the manager pods mount a service account token ($tokens)"
-[ "$(endpoints)" = "$l" ] || fail "the Service lists '$(endpoints)', want the leader $l alone"
+both=$(tr ' ' '\n' <<<"$pods" | sort | paste -sd' ')
+[ "$(endpoints)" = "$both" ] || fail "the Service lists '$(endpoints)', want both replicas: $both"
 follower=$(tr ' ' '\n' <<<"$pods" | grep -vx "$l")
-pass "company deploy: deploy/company/base/manager runs two replicas in $cns ($pods); one Ready, the leader $l, the only endpoint of the Service; the follower $follower not Ready; pod labels $labels (no managed-by); no service account token"
+readyz "$follower" | jq -e --arg l "$l" '.status == "follower" and .leader == $l' >/dev/null ||
+	fail "the follower $follower's /readyz does not name the leader $l: $(readyz "$follower")"
+pass "company deploy: deploy/company/base/manager runs two replicas in $cns ($pods), both Ready and both endpoints of the Service; $l leads and $follower follows it; kubectl rollout status finished: $rs; pod labels $labels (no managed-by); no service account token"
 
 step "task: one task through Multica on a sandbox-service pod"
 forward_admin
@@ -193,8 +213,9 @@ t0=$(date +%s.%N)
 ck delete pod "$l" --grace-period=0 --force >/dev/null 2>&1
 echo "deleted the leader $l (--grace-period=0 --force) with task $t1task running"
 gap=$(gap_to_new_leader "$l" "$t0")
-nl=$(endpoints)
-echo "failover: the Service listed $nl Ready $gap s after the delete"
+nl=$(leader)
+echo "failover: $nl led $gap s after the delete"
+wait_for "two manager pods Ready" 120 two_ready
 forward_admin
 keep_logs
 wait_tasks "$i1" 1 completed 180 >/dev/null
@@ -202,7 +223,7 @@ reason=$(leases | jq -r --arg t "$t1task" '[.[] | select(.task_id == $t)][0].end
 [ "$reason" = "pod reported complete" ] || fail "task $t1task's lease ended '$reason', want its completion relayed by the new leader"
 [ "$(runs "$i1")" = "1 1" ] || fail "the failover issue has $(runs "$i1") task runs and agent comments, want 1 1"
 how=$(grep -h -o '"msg":"\(leadership released\|stepped down\)"' "$state/manager-$l.log" | head -n1 || true)
-pass "company failover: the leader $l deleted (--grace-period=0 --force) with task $t1task running; the Service's EndpointSlice listed the new leader $nl Ready $gap s later; the old leader's log ends ${how:-without a release (killed)}; the task completed, its completion relayed by the new leader; one run, one agent comment"
+pass "company failover: the leader $l deleted (--grace-period=0 --force) with task $t1task running; the follower $nl led $gap s later, and its replacement was Ready beside it; the old leader's log ends ${how:-without a release (killed)}; the task completed, its completion relayed by the new leader; one run, one agent comment"
 
 step "rollout: kubectl rollout restart with tasks queued"
 issues=()
@@ -218,21 +239,30 @@ l=$(leader)
 t0=$(date +%s.%N)
 ck rollout restart deployment/sandbox-manager >/dev/null
 rgap=$(gap_to_new_leader "$l" "$t0")
-wait_for "the rollout's two new replicas" 180 rolled
-wait_for "two new manager pods running" 120 two_running
-wait_for "one manager pod Ready" 60 one_ready
-# What kubectl and the Deployment's status say of it: one of two available.
-rs=$(ck rollout status deployment/sandbox-manager --timeout=5s 2>&1 | tail -n1 || true)
+rs=$(rollout_status 300s)
+wait_for "two manager pods Ready" 60 two_ready
 ds=$(ck get deployment sandbox-manager -o json | jq -c '{replicas: .status.replicas, updated: .status.updatedReplicas, ready: .status.readyReplicas, available: .status.availableReplicas, progressing: ([.status.conditions[] | select(.type == "Progressing") | .reason][0])}')
 echo "kubectl rollout status: $rs; Deployment status: $ds"
+jq -e '.updated == 2 and .ready == 2 and .available == 2 and .progressing == "NewReplicaSetAvailable"' <<<"$ds" >/dev/null ||
+	fail "the Deployment's status after the rollout is $ds, want both replicas updated and available"
 keep_logs
+nl=$(leader)
+# The handover, from the leaders' own logs: the old leader's release to the
+# new leader serving.
+at() { jq -r --arg m "$2" 'fromjson? // empty | select(.msg == $m) | .time' "$state/manager-$1.log" 2>/dev/null | tail -n1; }
+released=$(at "$l" "leadership released")
+serving=$(at "$nl" "leading: serving")
+handover="unknown"
+[ -n "$released" ] && [ -n "$serving" ] &&
+	handover=$(echo "$(date -d "$serving" +%s.%N) - $(date -d "$released" +%s.%N)" | bc | xargs printf '%.2f')
 forward_admin
 for i in "${issues[@]}"; do
 	wait_tasks "$i" 1 completed 300 >/dev/null
 	[ "$(runs "$i")" = "1 1" ] || fail "issue $i has $(runs "$i") task runs and agent comments, want 1 1"
 done
 failed=$(for i in "${issues[@]}"; do tasks "$i"; done | jq -s '[.[] | select(.status != "completed")] | length')
-pass "company rollout: kubectl rollout restart with tasks waiting ($st); the Service listed a new leader $rgap s after the restart; both replicas replaced, one Ready (Deployment status $ds; kubectl rollout status never finishes: '$rs'); all ${#issues[@]} tasks completed, each run once, $failed failed"
+[ "$failed" = 0 ] || fail "$failed of the rollout's tasks did not complete"
+pass "company rollout: kubectl rollout restart with tasks waiting ($st); kubectl rollout status finished: $rs; both replicas replaced and Ready (Deployment status $ds); the new leader $nl led $rgap s after the restart, $handover s after the old leader $l released; all ${#issues[@]} tasks completed, each run once, $failed failed"
 
 step "company passed"
 printf '  %s\n' "${passed[@]}"
