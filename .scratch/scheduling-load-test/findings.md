@@ -1,5 +1,5 @@
 Type: findings
-Status: open (2026-12-06), from the load runs on `load-test` (0077f97, the scheduler of ca48e76)
+Status: open (2026-12-07): contention's drain (the profile's load against the guarantee rule) and its share for a and b; the rest settled on `v0.2.0-sandbox-service` at 77f7974
 
 # Scheduling under load: what the runs found
 
@@ -33,3 +33,55 @@ Held pods are deleted for the budget (92 times in S6) rather than serving queued
 - Finding 2: gone. Nothing is deleted for the budget; follow-ups resume their pod.
 - New: with idle pods paused, a pool task with no key ends in a pause and the next task needs a fresh pod (contention: 270 pauses, 280 creates), where v0.1.0 reused the running idle pod; resuming an idle pod first cost every task a resume (S3: 118 of 129) until warm pods came first (`fix(policy): a warm pod before an idle one`).
 - New, open: real-small overran the budget by one running pod. Suspect: the policy decides a pause or resume under its lock and the pool's state changes only when the call is made, so the pool's warm top-up can create a pod in between. Not proven.
+
+## On v0.2.0 after the fixes (77f7974), 2026-12-07
+
+| Profile | Before (b0a3f8c) | After (77f7974) | Evidence |
+| --- | --- | --- | --- |
+| S3 | FAIL share: g 36% within (11 samples), x 94%, y 86% | PASS: x 100%, y 100%; g 100% over 8 samples (under the checker's floor of 10) | `20261206T164140Z-load-s3-guarantee` |
+| S6 | PASS; 13 of 16 follow-ups on their held pod | PASS; 15 of 18; p95 waits a 67 s, b 3.3 min, c 2.6 min | `20261206T165030Z-load-s6-holds` |
+| contention | FAIL drain, share, waits; 270 completed; pods busy 77% (min 1-10) | FAIL drain, share (a 94%, b 92%), waits; 282 completed; pods busy 84% | `20261206T165751Z-load-contention` |
+| real-small | FAIL: 5 live pods against 4 for 50 s; guarantee check | PASS: at most 4 live; failover 15 s | `20261206T171744Z-load-real-small` |
+
+Scenarios against the sandbox service: all pass at 77f7974
+(`20261206T163842Z-scenarios`).
+
+- **Budget overshoot** (`f2f49c1`, `77f7974`). Two actors started pods into
+  the room a finished pause left, each on its own count: the remote
+  service's listing top-up and the policy's resume. real-small's log shows
+  it within 15 ms: `pod paused`, `pod requested`, `paused pod resumed`. Not
+  the service's warm pool (the inventory counts only the manager's
+  sandboxes) and not the resume's new pod (a pausing sandbox counts until
+  it is paused). Every pod start, create or resume, now asks one count
+  under the remote service's lock. A resume with no room is refused
+  (`ErrNoRoom`) and the policy places its task again with the budget full,
+  so the warm pod its claim was made against gives way. The first version
+  parked the resume instead; the scenarios found it deadlock after a
+  restart (the policy took the parked resume for running).
+- **No task in these profiles is keyless.** Contention's 276 tasks all had
+  an issue key. Its 270 pauses: 65 holds of b (hold 2m; 13 resumed), 205
+  idle pods of a, c, d and e, whose hold is 0 s, none resumed. A pause
+  earns its place only for a key a later task resumes. So (`eb415c1`) a
+  pod with no key or no hold stays idle and running in the budget, takes
+  its workspace's next pool task first, and is deleted when a claim with a
+  queued task finds the budget full and the pods starting do not cover the
+  work. A held pod whose hold ends is deleted.
+- **S3's g** was the scheduler: every task end cost a pause and a fresh
+  start (2-3 of 8 pods starting at once), so g never passed 4 of its 4.67.
+  With idle pods running, the rest was the dispatch tick: a freed pod
+  waited 0.95 s (median) for the next claim, and a sample in that second
+  put g two pods under. `72aba4a` claims on a task's end. The checker
+  judges the stated rule; it was not changed.
+- **Contention's drain is the profile's load against the guarantee rule,
+  not the scheduler.** a and d stop at minute 10, and their guarantees
+  (2 + 2) stay kept while they have nothing to run, so b, c and e share 6
+  of the 10 pods from minute 12 (samples: 6.0 running, 3.6 warm). From
+  720 s, 106 tasks (about 3180 pod-s) remained: 530 s on 6 pods, done at
+  about 1250 s, past the 1127 s deadline. A work-conserving 10-pod
+  scheduler with no overhead would finish at 911 s. The profile's note
+  ("then on every pod") assumed the guarantees free up; under the rule the
+  drain needs about 10 minutes, or guarantees on a and d of 0.
+- **Open: contention's share for a (94%) and b (92%)**, against 95%. a
+  falls two pods under while warm pods are kept for d's guarantee and b
+  runs over its target on pods it took earlier (running tasks are never
+  preempted; `20261206T160403Z`, 265 to 278 s). Not settled.

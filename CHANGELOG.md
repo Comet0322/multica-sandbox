@@ -48,6 +48,9 @@ The manager on the sandbox service v0.3.0 for what it is built for
   is refused and planned again with the budget full. A resume with the budget full takes the place of
   the warm or idle pod its claim was made against. Running pods are never
   deleted for room. Fair sharing counts the same pods.
+- **A task's end claims the next task at once**, on the pending lists the
+  last tick read, instead of at the next dispatch tick: a freed pod waited
+  0.95 s (median) for it, and the workspace's share showed the gap.
 - **`SANDBOX_HOLD_TIMEOUT` defaults to `12h`** (was `10m`): a hold costs
   storage only, and the runtime's `paused_ttl` caps it.
 - **Pods bound for the work in sight.** The manager binds as many of the
