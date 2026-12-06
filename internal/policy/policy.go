@@ -8,15 +8,18 @@
 //
 //   - running while it has a task;
 //   - held for its task's key, for the tenant's hold timeout, once the task
-//     ended (a task with no key is never held);
-//   - for the pool kind, idle once its hold ended, until the maximum idle
-//     lifetime. A clean pod is deleted instead.
+//     ended, then deleted;
+//   - for the pool kind, idle once a task with no key (or no hold) ended,
+//     until the maximum idle lifetime. A clean pod is deleted instead.
 //
-// A held or idle pod is paused (Pause): its files are kept and it runs no
-// pod, so it takes no room in the budget and occupies nothing. A task placed
-// on it resumes it (Resume), which needs a pod: room in the budget, or the
-// warm pod its claim was made against, which gives way. Nothing is ever
-// deleted to make room: a full budget waits for a running task to end.
+// A held pod is paused (Pause): its files are kept for its key and it runs
+// no pod, so it takes no room in the budget and occupies nothing. A task of
+// its key placed on it resumes it (Resume), which needs a pod: room in the
+// budget, or the warm or idle pod its claim was made against, which gives
+// way. A pause earns its place only for a key: an idle pod waits running,
+// in the budget, for its tenant's next pool task, and is deleted when a
+// claim with a queued task needs its room. A running pod is never deleted
+// to make room: a budget full of running tasks waits for one to end.
 //
 // It knows only the pods the caller acquired and has not deleted. It asks for
 // a pod with Acquire, learns of one with PodAcquired, and forgets a pod when
@@ -64,7 +67,7 @@ func KindsOrPool(kinds []Kind) []Kind {
 // Phase is where a pod is in its life.
 type Phase string
 
-// The phases of a pod. Held and idle pods are paused.
+// The phases of a pod. Held pods are paused; idle ones run.
 const (
 	PhaseWarm    Phase = "warm"
 	PhaseRunning Phase = "running"
@@ -73,7 +76,7 @@ const (
 )
 
 // Paused reports whether a pod in this phase is paused: it runs no pod.
-func (ph Phase) Paused() bool { return ph == PhaseHeld || ph == PhaseIdle }
+func (ph Phase) Paused() bool { return ph == PhaseHeld }
 
 // Defaults applied to a zero Config field.
 const (
@@ -93,6 +96,7 @@ const (
 	reasonIdle        = "idle for its maximum idle lifetime"
 	reasonNoPod       = "no pod could take the task in time"
 	reasonGiveWay     = "a paused pod resumes in its place"
+	reasonRoom        = "idle, its room taken for queued work"
 )
 
 // Config configures a Policy.
@@ -102,11 +106,11 @@ type Config struct {
 	// HoldTimeout is how long a pod is held, paused, for its task's key
 	// once the task ended. Zero holds nothing.
 	HoldTimeout time.Duration
-	// MaxIdle is how long an idle pool runtime pod is kept, paused. Zero
-	// means DefaultMaxIdle.
+	// MaxIdle is how long an idle pool runtime pod is kept, running, while
+	// no claim needs its room. Zero means DefaultMaxIdle.
 	MaxIdle time.Duration
-	// MaxPods is the budget: the most pods that run, warm, starting and
-	// running, there may be at once; held and idle pods are paused and do
+	// MaxPods is the budget: the most pods that run, warm, starting,
+	// running and idle, there may be at once; held pods are paused and do
 	// not count. Zero leaves the budget to the pool: it is full whenever the
 	// pool has no pod to give and none is starting.
 	MaxPods int
@@ -125,8 +129,8 @@ type Config struct {
 // TenantSettings is what the policy knows of one served tenant.
 type TenantSettings struct {
 	// Quota caps the pods the tenant's running tasks and claims in flight
-	// may occupy at once. Held and idle pods, paused, do not count. Zero
-	// means no cap.
+	// may occupy at once. Held and idle pods do not count. Zero means no
+	// cap.
 	Quota int
 	// HoldTimeout is the tenant's own hold timeout. Nil means the default.
 	HoldTimeout *time.Duration
@@ -352,9 +356,10 @@ func (p *Policy) TaskStarted(id string) {
 	}
 }
 
-// TaskEnded records that a task is over. Its lease ends, and its pod is held
-// for the task's key; with no key or no hold timeout, a pool runtime pod becomes
-// idle and a clean pod is deleted. A removed tenant's pod is deleted.
+// TaskEnded records that a task is over. Its lease ends, and its pod is held,
+// paused, for the task's key; with no key or no hold timeout, a pool runtime
+// pod becomes idle, running, and a clean pod is deleted. A removed tenant's
+// pod is deleted.
 func (p *Policy) TaskEnded(id, reason string) []Decision {
 	ds := []Decision{EndLease{Task: id, Reason: reason}}
 	ts := p.tasks[id]
@@ -380,14 +385,14 @@ func (p *Policy) TaskEnded(id, reason string) []Decision {
 		ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: "task ended: " + reason, Task: id}))
 	default:
 		p.idle(pd, now)
-		ds = append(ds, p.pause(pd, id))
 	}
 	return append(ds, p.placeWaiting()...)
 }
 
-// Tick lets time pass: held pods whose hold ended become idle (pool, still
-// paused) or are deleted (clean), idle pods past the maximum idle lifetime
-// are deleted, and tasks that waited too long for a pod are failed.
+// Tick lets time pass: held pods whose hold ended are deleted (no task of
+// their key came; a paused pod is worth keeping for its key only), idle pods
+// past the maximum idle lifetime are deleted, and tasks that waited too long
+// for a pod are failed.
 func (p *Policy) Tick() []Decision {
 	ds := p.placeWaiting()
 	now := p.cfg.Now()
@@ -396,11 +401,8 @@ func (p *Policy) Tick() []Decision {
 			continue // left to the claim's outcome
 		}
 		if pd.phase == PhaseHeld && !now.Before(pd.until) {
-			if pd.kind == KindClean {
-				ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: reasonHoldExpired}))
-				continue
-			}
-			p.idle(pd, pd.until)
+			ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: reasonHoldExpired}))
+			continue
 		}
 		if pd.phase == PhaseIdle && !now.Before(pd.since.Add(p.cfg.MaxIdle)) {
 			ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: reasonIdle}))
@@ -477,8 +479,8 @@ func (p *Policy) idle(pd *podState, since time.Time) {
 	pd.phase, pd.key, pd.since, pd.until = PhaseIdle, "", since, time.Time{}
 }
 
-// pause has the caller pause a pod that just became held or idle: its pod
-// goes, so it leaves room in the budget.
+// pause has the caller pause a pod that just became held: its pod goes, so
+// it leaves room in the budget.
 func (p *Policy) pause(pd *podState, task string) Decision {
 	p.livePods = max(p.livePods-1, 0)
 	return Pause{Pod: pd.id, Task: task}
@@ -515,9 +517,10 @@ func (p *Policy) sortedPods() []*podState {
 // placeFor is the pod a task goes to, nil when none can take it now: its
 // key's held pod, then (pool) an idle pod of its tenant, then a warm pod.
 // claimedOn, the pod the task's claim was made against, is preferred among
-// equals. A held or idle pod is paused, so it takes it only with room in the
-// budget for its pod, or when a warm pod gives way: giveWay, claimedOn or
-// another warm pod of the tenant, is then to be deleted.
+// equals. A held pod is paused, so it takes it only with room in the budget
+// for its pod, or when a running pod with no task gives way: giveWay,
+// claimedOn (warm or idle) or else a warm or idle pod of the tenant, is then
+// to be deleted.
 func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podState) {
 	free := func(pd *podState) bool {
 		return pd.tenants[ts.Tenant] && (pd.claim == nil || pd == claimedOn)
@@ -528,10 +531,13 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		if p.room() {
 			return nil, true
 		}
-		if claimedOn != nil && claimedOn.phase == PhaseWarm {
+		if claimedOn != nil && (claimedOn.phase == PhaseWarm || claimedOn.phase == PhaseIdle) {
 			return claimedOn, true
 		}
 		if w := p.warmPod(ts.Tenant, claimedOn); w != nil {
+			return w, true
+		}
+		if w := p.idlePod(ts.Tenant, claimedOn); w != nil {
 			return w, true
 		}
 		return nil, false
@@ -545,16 +551,15 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 			}
 		}
 	}
-	// A warm pod runs already; an idle one is paused and takes a resume.
-	if w := p.warmPod(ts.Tenant, claimedOn); w != nil {
-		return w, nil
-	}
+	// An idle pod keeps the tenant's files and leaves the warm pods to
+	// others.
 	if ts.Kind == KindPool {
 		if pd := p.idlePod(ts.Tenant, claimedOn); pd != nil {
-			if w, ok := resumable(); ok {
-				return pd, w
-			}
+			return pd, nil
 		}
+	}
+	if w := p.warmPod(ts.Tenant, claimedOn); w != nil {
+		return w, nil
 	}
 	return nil, nil
 }

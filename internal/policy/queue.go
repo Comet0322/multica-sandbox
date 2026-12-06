@@ -161,23 +161,24 @@ type ClaimRequest struct {
 	Exclude []Target
 	// NoCapacity says the pool has no ready pod to give this round.
 	NoCapacity bool
-	// LivePods counts every pod that runs: warm, starting and running, not
-	// the paused (held and idle) ones nor the lost ones. With
+	// LivePods counts every pod that runs: warm, starting, running and
+	// idle, not the paused (held) ones nor the lost ones. With
 	// Config.MaxPods it tells whether the budget is full; without it the
 	// guarantees are scaled to it.
 	LivePods int
-	// Starting counts the pods on their way to ready. While one is, nothing
-	// is deleted to make room: it will do.
+	// Starting counts the pods on their way to ready. Each will take a
+	// queued task, so no idle pod is deleted for the work they cover.
 	Starting int
 }
 
 // RequestClaim picks the target to claim for and sets aside a pod any task
-// of it can run on: an idle pod of the tenant for the pool kind, when the
-// budget has room to resume it, else a warm pod. It returns at most one
-// Claim. Nothing is claimed while tasks still wait for a pod. When the
-// first target that may claim has no such pod, the policy asks for one with
-// Acquire; with none to give, the task stays queued upstream until a pod is
-// ready or a running task ends.
+// of it can run on: an idle pod of the tenant for the pool kind, else a warm
+// pod. It returns at most one Claim. Nothing is claimed while tasks still
+// wait for a pod. When the first target that may claim has no such pod, the
+// policy asks for one with Acquire; when the budget is full, it deletes an
+// idle pod for a target with a queued task that the pods starting do not
+// cover (see roomFor). Otherwise the task stays queued upstream until a pod
+// is ready or a running task ends.
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.livePods = req.LivePods
 	ds := p.placeWaiting()
@@ -191,19 +192,24 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if !p.claimable(tg, req) {
 			continue
 		}
+		// A tenant takes its own idle pod only as it may a warm one: either
+		// way it occupies one more pod.
 		take := p.mayTakePod(tg.Tenant)
 		var pd *podState
-		if take {
-			pd = p.warmPod(tg.Tenant, nil)
-		}
-		// An idle pod is paused: resuming it takes a pod start and the
-		// restore, so it serves only when no warm pod is ready, and it
-		// runs a pod, which the tenant may take only as it may a warm one.
-		if pd == nil && tg.Kind == KindPool && take && p.room() {
+		if take && tg.Kind == KindPool {
 			pd = p.idlePod(tg.Tenant, nil)
 		}
+		if pd == nil && take {
+			pd = p.warmPod(tg.Tenant, nil)
+		}
 		if pd == nil {
-			if !req.NoCapacity && take {
+			if !take {
+				continue
+			}
+			if d := p.roomFor(tg, req); d != nil {
+				return append(ds, d)
+			}
+			if !req.NoCapacity {
 				return append(ds, Acquire{})
 			}
 			continue
@@ -217,6 +223,36 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		return append(ds, Claim{Tenant: tg.Tenant, Kind: tg.Kind, ID: r.id, Pod: pd.id})
 	}
 	return ds
+}
+
+// roomFor deletes an idle pod to make room for a target that may take a
+// pod and has none: when the budget is full, the target has a queued task
+// no claim in flight accounts for, and the pods starting do not cover the
+// work in sight. The idle pod goes of a tenant with nothing queued first,
+// then the one idle longest. Nil when nothing is to go.
+func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
+	full := !p.room()
+	if p.cfg.MaxPods == 0 {
+		full = req.NoCapacity
+	}
+	if !full || p.probing(tg) || p.pending[tg] == nil || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
+		return nil
+	}
+	var best *podState
+	bestQueued := false
+	for _, pd := range p.sortedPods() {
+		if pd.phase != PhaseIdle || pd.claim != nil {
+			continue
+		}
+		queued := len(p.Queued(pd.tenant)) > 0
+		if best == nil || (!queued && bestQueued) || (queued == bestQueued && pd.since.Before(best.since)) {
+			best, bestQueued = pd, queued
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
 }
 
 // probing reports whether a claim for the target would be a probe: its
@@ -281,10 +317,10 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 
 // Wanted is how many more ready pods the work in sight could take now: the
 // tasks waiting for a pod, and each served tenant's queued tasks that no
-// claim in flight accounts for, within its quota's room, less the warm pods
-// no claim was made against. A queued task of a key with a held pod resumes
-// that pod instead, which the pending list does not tell, so this may ask
-// for more than is used.
+// claim in flight accounts for, within its quota's room, less its idle pods
+// for its pool tasks and the warm pods no claim was made against. A queued
+// task of a key with a held pod resumes that pod instead, which the pending
+// list does not tell, so this may ask for more than is used.
 func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 	inFlight := map[Target]int{}
 	for _, r := range p.inFlight {
@@ -299,7 +335,11 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 		queued := 0
 		for _, k := range kinds {
 			if l := p.pending[Target{t, k}]; l != nil {
-				queued += max(len(l.queued)-inFlight[Target{t, k}], 0)
+				n := max(len(l.queued)-inFlight[Target{t, k}], 0)
+				if k == KindPool {
+					n = max(n-p.idlePods(t), 0)
+				}
+				queued += n
 			}
 		}
 		if s.Quota > 0 {
@@ -313,6 +353,17 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 		}
 	}
 	return max(n, 0)
+}
+
+// idlePods counts a tenant's idle pods no claim was made against.
+func (p *Policy) idlePods(tenant string) int {
+	n := 0
+	for _, pd := range p.pods {
+		if pd.phase == PhaseIdle && pd.tenant == tenant && pd.claim == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // Queued lists a tenant's queued tasks not claimed yet, of every kind, in

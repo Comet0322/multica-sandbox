@@ -14,10 +14,8 @@ import (
 	"sandbox-manager/internal/sandbox/sandboxtest"
 )
 
-func TestAPoolPodIsIdleWhenItsHoldRunsOut(t *testing.T) {
+func TestAPoolPodIsDeletedWhenItsHoldRunsOut(t *testing.T) {
 	t.Parallel()
-	// Room beside the warm pod made while the pod is paused: a resume needs
-	// a pod.
 	h := newServiceWorld(t).manager(1, 4, holding(150*time.Millisecond))
 	h.upstream.enqueueIn("t1", "issue-1", "")
 	a := h.newPod("pool-0")
@@ -29,17 +27,35 @@ func TestAPoolPodIsIdleWhenItsHoldRunsOut(t *testing.T) {
 	}
 
 	time.Sleep(300 * time.Millisecond)
-	if inv := h.inventory(); inv.Idle != 1 || inv.Held != 0 {
-		t.Fatalf("a pool runtime pod whose hold ran out should be idle: %+v", inv)
+	h.inventory()
+	eventually(t, "the paused pod deleted", func() bool { return !h.svc.Has(a.id) })
+	if !deletedFor(h, a.id, "hold expired") {
+		t.Fatalf("the deletion is not in the audit log: %+v", h.auditRecords())
 	}
-	// Another key of the workspace takes it.
+}
+
+// A pool task with no key leaves its pod idle and running, and the
+// workspace's next pool task runs there without a resume.
+func TestAPoolPodWithNoKeyIsIdleAndRunning(t *testing.T) {
+	t.Parallel()
+	h := newServiceWorld(t).manager(1, 4, holding(time.Hour))
+	h.upstream.enqueueNoInitiator("t1")
+	a := h.newPod("pool-0")
+	a.start()
+	a.claimBatch()
+	a.report("t1", "complete")
+	if inv := h.inventory(); inv.Idle != 1 || inv.Held != 0 {
+		t.Fatalf("a pod whose keyless task ended should be idle: %+v", inv)
+	}
+	if sb, _ := h.svc.Get(a.id); sb.State != sandboxtest.Running {
+		t.Fatalf("the idle pod's sandbox is %s, want running", sb.State)
+	}
 	h.upstream.enqueueIn("t2", "issue-2", "")
-	// The idle pod is paused still: it takes the task once resumed.
 	if got := a.claimUntil("t2"); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("another key's task should take the idle pod: %v", got)
 	}
-	if sb, _ := h.svc.Get(a.id); sb.Generation != 2 {
-		t.Fatalf("the idle pod is at generation %d, want it resumed (2)", sb.Generation)
+	if sb, _ := h.svc.Get(a.id); sb.Generation != 1 {
+		t.Fatalf("the idle pod is at generation %d, want 1: never paused", sb.Generation)
 	}
 }
 

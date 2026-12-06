@@ -54,7 +54,7 @@ func TestRestoredPods(t *testing.T) {
 			}), restored("p3", policy.PodInfo{
 				Phase: policy.PhaseIdle, Tenant: "A", Kind: policy.KindPool, Since: t0.Add(-1 * time.Hour),
 			})),
-			steps: steps(resumes(1, "p3", poolTask("a1", "A", "issue:9"), "p3"), []step{
+			steps: steps(runs(1, "p3", poolTask("a1", "A", "issue:9"), "p3"), []step{
 				{after: time.Hour, do: tick(), want: []string{"delete p1 (idle for its maximum idle lifetime)"}},
 			}),
 		},

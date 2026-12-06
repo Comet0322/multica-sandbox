@@ -48,14 +48,8 @@ func TestTheCoreRecordsItsPodsAndTasks(t *testing.T) {
 	r.advance(10 * time.Minute)
 	r.core.Touch()
 	r.flush()
-	if pod := r.store.pod("p1"); pod.Phase != policy.PhaseIdle || pod.Key != "" {
-		t.Fatalf("p1 once idle = %+v", pod)
-	}
-	r.advance(24 * time.Hour)
-	r.core.Touch()
-	r.flush()
-	if pod := r.store.pod("p1"); pod.GoneAt.IsZero() || pod.GoneWhy == "" {
-		t.Fatalf("p1 once deleted = %+v, want gone and why", pod)
+	if pod := r.store.pod("p1"); pod.GoneAt.IsZero() || pod.GoneWhy != "hold expired" {
+		t.Fatalf("p1 once its hold ended = %+v, want gone and why", pod)
 	}
 }
 

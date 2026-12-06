@@ -15,8 +15,8 @@ import (
 
 // The manager keeps its dispatch record in its store, so a manager that
 // restarts carries on: the running task runs on and reports as before, the
-// held pod takes its key's next task, and the idle pod is kept. The warm pod
-// is not in the record and is deleted; a new one takes its place.
+// held pod takes its key's next task, and the idle pod is kept, running. The
+// warm pod is not in the record and is deleted; a new one takes its place.
 func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	w := newServiceWorld(t)
 	hold := func(c *manager.Config) { c.HoldTimeout = 10 * time.Minute }
@@ -49,9 +49,9 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	}
 	h1.stop()
 
-	// The held and the idle pod are paused sandboxes in the record, so they
-	// cost no pod: the new manager keeps one warm pod beside them, and the
-	// budget has room for both to resume.
+	// The held pod is a paused sandbox in the record, so it costs no pod;
+	// the idle one runs. The new manager keeps one warm pod beside them, and
+	// the budget has room for the held one to resume.
 	h2 := w.manager(1, 5, hold)
 	for _, p := range pods {
 		p.h = h2
@@ -59,10 +59,11 @@ func TestARestartedManagerCarriesOnWithItsPods(t *testing.T) {
 	if h2.svc.Has(warm.id) {
 		t.Fatalf("the warm pod %s, not in the record, was kept", warm.id)
 	}
-	for _, p := range []*simPod{held, idle} {
-		if sb, _ := h2.svc.Get(p.id); sb.State != sandboxtest.Paused {
-			t.Fatalf("pod %s is %s after the restart, want its sandbox kept paused", p.id, sb.State)
-		}
+	if sb, _ := h2.svc.Get(held.id); sb.State != sandboxtest.Paused {
+		t.Fatalf("the held pod is %s after the restart, want its sandbox kept paused", sb.State)
+	}
+	if sb, _ := h2.svc.Get(idle.id); sb.State != sandboxtest.Running {
+		t.Fatalf("the idle pod is %s after the restart, want its sandbox kept running", sb.State)
 	}
 	pods = []*simPod{running, held, idle}
 	// The running pod's daemon registered with the manager that stopped; its
