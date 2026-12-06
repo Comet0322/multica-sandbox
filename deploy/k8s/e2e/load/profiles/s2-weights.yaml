@@ -1,0 +1,18 @@
+# S2: weights 1:1:2:4 on eight pods: 1, 1, 2 and 4 pods. Each workspace is
+# offered about twice what its share runs, so all stay backlogged. Bounds as
+# in S1.
+name: s2-weights
+description: "S2: weights 1:1:2:4, saturated; pods beyond guarantees in proportion to weight."
+seed: 12
+pods: {budget: 8, warm: 2, start: 5s}
+drain: 5m
+workspaces:
+  - {name: w1a, weight: 1, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 6, from: 0s, until: 3m}}]}
+  - {name: w1b, weight: 1, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 6, from: 0s, until: 3m}}]}
+  - {name: w2, weight: 2, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 10, from: 0s, until: 3m}}]}
+  - {name: w4, weight: 4, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 20, from: 0s, until: 3m}}]}
+phases:
+  - {name: contention, from: 30s, until: 3m}
+checks:
+  share: {phases: [contention], settle: 40s}
+  starvation: {bound: 30s}

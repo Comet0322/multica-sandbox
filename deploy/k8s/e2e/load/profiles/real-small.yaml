@@ -1,0 +1,24 @@
+# Real pods (the fake agent image in kind, or the sandbox service's pods),
+# small: three workspaces, four pods, twenty tasks of 30 s, and the leader
+# killed at 2.5 minutes with tasks running. The fake agent sleeps a fixed
+# time per agent (SANDBOX_FAKE_SLEEP), so the task time is fixed. A real pod
+# starts slower than a simulated one: the bounds allow a pod start of up to
+# a minute.
+name: real-small
+description: "Real pods: 3 workspaces, 4 pods, 20 tasks; the leader killed at 2.5 minutes."
+seed: 31
+mode: real
+pods: {budget: 4, warm: 1, start: 5s}
+manager: {replicas: 2, failover_at: 2m30s}
+drain: 8m
+max_lag: 10s
+workspaces:
+  - {name: a, guarantee: 1, task: {fixed: 30s}, arrivals: [{burst: {at: 0s, count: 8, spread: 2m}}]}
+  - {name: b, task: {fixed: 30s}, arrivals: [{burst: {at: 15s, count: 6, spread: 2m}}]}
+  - {name: c, weight: 2, task: {fixed: 30s}, arrivals: [{burst: {at: 30s, count: 6, spread: 2m}}]}
+phases:
+  - {name: load, from: 0s, until: 2m30s}
+checks:
+  guarantee_wait: {bound: 90s}
+  failover_gap: 20s
+  waits: {max: 6m}

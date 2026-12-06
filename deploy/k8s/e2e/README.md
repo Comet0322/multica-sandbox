@@ -13,6 +13,7 @@ pods, the daemon, the backend and the Kubernetes API are real.
 | `company.sh` | The manager in the cluster from the company's base, against the sandbox service (see [Company](#company-the-manager-in-the-cluster)) | about 6 minutes |
 | `locked.sh` | A task in a locked sandbox (see [Locked sandbox](#locked-sandbox)); against the sandbox service only | about 3 minutes |
 | `locked-live.sh` | Opt-in, calls Anthropic: opencode and Claude Code in a locked sandbox on the real Haiku (see [A real model](#a-real-model)) | about 5 minutes |
+| `load.sh [PROFILE]` | How the pods are shared under contention and rising load, judged from the run's history; simulated pods by default (see [load/README.md](load/README.md)) | 5 to 25 minutes by profile |
 
 The scenarios, in the order they run:
 

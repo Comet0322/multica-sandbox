@@ -1,0 +1,23 @@
+# R1: the arrival rate in stairs, the only dimension that moves. 40
+# simulated pods and tasks of 20 s median (mean about 22 s) allow 1.8 tasks
+# a second, so the expected ceiling is the dispatch tick's one claim a
+# second: the knee should come at the 1.0 or 1.25/s step. Six steps of 3
+# minutes (the note asks for 10; this host runs Multica, Postgres and kind
+# at once), total 0.25, 0.5, 0.75, 1.0, 1.25, 1.5 tasks a second over four
+# workspaces.
+name: ramp-rate
+description: "R1: arrival rate in stairs, 0.25 to 1.5 tasks/s on 40 simulated pods; the knee expected at one claim per tick."
+seed: 21
+pods: {budget: 40, warm: 4, start: 5s}
+drain: 8m
+workspaces:
+  - name: r
+    copies: {count: 4}
+    task: {lognormal: {median: 20s, p95: 40s}}
+    arrivals:
+      - stairs: {per_minute: [3.75, 7.5, 11.25, 15, 18.75, 22.5], step: 3m}
+phases:
+  - {name: ramp, from: 0s, until: 18m}
+steps: {every: 3m, count: 6, dimension: arrival rate}
+checks:
+  knee: {completion: 0.95, wait_factor: 2, little_tolerance: 0.1}

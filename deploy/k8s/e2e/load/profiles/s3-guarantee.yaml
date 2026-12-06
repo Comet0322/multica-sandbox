@@ -1,0 +1,20 @@
+# S3: g has a guarantee of 3 and nothing to do for two minutes while x and y
+# saturate the other five pods; then a burst of 10. g's three pods never go
+# to the others, and on the burst g runs three within a pod start and two
+# ticks (bound 20 s), then shares the rest by weight.
+name: s3-guarantee
+description: "S3: a guarantee of 3 kept while idle; a burst of 10 runs 3 at once."
+seed: 13
+pods: {budget: 8, warm: 2, start: 5s}
+drain: 5m
+workspaces:
+  - {name: g, guarantee: 3, task: {fixed: 20s}, arrivals: [{burst: {at: 2m, count: 10}}]}
+  - {name: x, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 15, from: 0s, until: 4m}}]}
+  - {name: y, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 15, from: 0s, until: 4m}}]}
+phases:
+  - {name: idle-guarantee, from: 20s, until: 2m}
+  - {name: burst, from: 2m, until: 4m}
+checks:
+  share: {phases: [idle-guarantee, burst], settle: 40s}
+  guarantee_wait: {bound: 20s}
+  starvation: {bound: 30s}

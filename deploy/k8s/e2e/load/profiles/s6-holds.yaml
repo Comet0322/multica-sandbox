@@ -1,0 +1,26 @@
+# S6: holds on (2 minutes), follow-ups on the same issue, the pods full.
+# Reports how many follow-ups land on their issue's held pod (no bound: the
+# hold competes with the budget by design); the hard rules check that no
+# hold is kept inside another workspace's guarantee.
+name: s6-holds
+description: "S6: holds and follow-ups with the budget full; the hold hit rate under contention."
+seed: 16
+pods: {budget: 8, warm: 2, start: 5s, hold_timeout: 2m}
+drain: 6m
+workspaces:
+  - name: a
+    guarantee: 2
+    task: {fixed: 20s}
+    arrivals: [{poisson: {per_minute: 8, from: 0s, until: 3m}}]
+    follow_ups: {probability: 0.6, after: {uniform: [25s, 60s]}, max: 2}
+  - name: b
+    task: {fixed: 20s}
+    arrivals: [{poisson: {per_minute: 8, from: 0s, until: 3m}}]
+    follow_ups: {probability: 0.6, after: {uniform: [25s, 60s]}, max: 2}
+  - name: c
+    task: {fixed: 20s}
+    arrivals: [{poisson: {per_minute: 8, from: 0s, until: 3m}}]
+phases:
+  - {name: contention, from: 30s, until: 3m}
+checks:
+  starvation: {bound: 45s}

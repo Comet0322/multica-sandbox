@@ -21,6 +21,7 @@ Helpers are in `.claude/skills/verify-sandbox-manager/scripts/`; run them from a
 | `deploy/company/` (the base the company applies) | `$V/e2e.sh locked` and `$V/e2e.sh company` against the sandbox service (`deploy/k8s/e2e/README.md`, "Company"), and `deploy/company/check-namespaced.sh` |
 | A real agent on a real model in the locked sandbox (opt-in: calls Anthropic with the operator's key, costs cents) | `$V/e2e.sh locked-live` with `E2E_LIVE_ENV_FILE` (`deploy/k8s/e2e/README.md`, "A real model") |
 | The pod image's inputs (`deploy/Dockerfile.pod`, `deploy/pod`, `deploy/fake`, `deploy/home`) | `$V/pod-image.sh` first, then the check above; for `locked`, `$V/pod-image.sh fake-agents` and delete the locked runtime's idle pods |
+| Dispatch, fair sharing, the policy, the dispatch tick's cost, or before a release | `$V/e2e.sh load contention` (simulated pods, about 15 minutes; `report.html` in the evidence's `state/`), the scenario profiles `s1-equal` to `s8-priority` for one rule, `ramp-rate` or `ramp-workspaces` for the tick (`deploy/k8s/e2e/load/README.md`) |
 | The admin API or the dispatch page | [features/admin-api-and-dispatch-page.md](features/admin-api-and-dispatch-page.md) |
 
 The feature map, [features/README.md](features/README.md), says which scenario proves which behaviour.
@@ -78,5 +79,6 @@ After a manual `manager.sh` run, stop the PID you started and delete its pods (s
 | `$V/doctor.sh` | Read-only readiness check; exit 1 on any `FAIL` |
 | `$V/go-checks.sh` | `gofmt`, `go vet`, `go test -race -count=1 ./...` with the store tests against Postgres; fails if they skip |
 | `$V/e2e.sh smoke\|scenarios\|failover\|locked\|locked-live\|company` | The end-to-end check with evidence and a leftovers check |
+| `$V/e2e.sh load [PROFILE]` | The load test (`deploy/k8s/e2e/load.sh`): the criteria table in `state/criteria.txt`, the report in `state/report.html` |
 | `$V/pod-image.sh [fake-agents]` | Build `multica-sandbox-pod:kube-fake` (or `kube-fake-agents`, the fake beside real opencode and Claude Code, for the locked runtime) from `MULTICA_SRC` and load it into kind |
 | `$V/kind` | Stand-in for the `kind` CLI on an existing cluster |
