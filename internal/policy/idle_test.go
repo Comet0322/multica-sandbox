@@ -50,6 +50,23 @@ func TestAnIdlePodRunsForItsTenantWithinTheBudget(t *testing.T) {
 				}),
 		},
 		{
+			name:  "with the budget full, a task waiting for a pod has an idle pod deleted for its room",
+			cfg:   budget(2),
+			setup: setup(tenant("A", plain), tenant("B", plain), warmPod("p1", both...), warmPod("p2", both...)),
+			steps: steps(
+				runs(1, "p1", poolTask("a1", "A", ""), "p1"),
+				runs(2, "p2", poolTask("a2", "A", ""), "p2"),
+				[]step{
+					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+					{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+					// A task claimed before a restart, on no pod: it waits.
+					{do: restoredTask(poolTask("b1", "B", ""))},
+					{do: requestKinds(full(2), poolOnly, nil, "A", "B"), want: []string{"delete p1 (idle, its room taken for queued work)"}},
+					{do: requestKinds(pool{live: 1}, poolOnly, nil, "A", "B"), want: []string{"acquire"}},
+					{do: acquired("p3", both...), want: []string{"place b1 pod=p3"}},
+				}),
+		},
+		{
 			name:  "an idle pod is not deleted while a starting pod will take the queued task",
 			cfg:   budget(2),
 			setup: setup(tenant("A", plain), tenant("B", plain), warmPod("p1", both...), warmPod("p2", both...)),
