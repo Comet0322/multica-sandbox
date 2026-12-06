@@ -5,6 +5,11 @@ the manager.
 
 ## Unreleased
 
+- `deploy/locked` maps members to GitLab users by username
+  (`GATEWAY_GITLAB_USER_MATCH=username@dev.test`), as the company's GitLab
+  does (usernames are the emails' local parts); the `locked` scenario's
+  GitLab users have no public email, so it proves that mapping.
+
 ## v0.1.0 - 2026-12-06
 
 The first version, released with sandbox-manager v0.2.0 and tested by its

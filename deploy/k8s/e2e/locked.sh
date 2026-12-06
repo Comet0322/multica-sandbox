@@ -70,18 +70,19 @@ join() {
 	as "$j" POST "/api/invitations/$i/accept" >/dev/null || fail "$1 could not join the workspace"
 	echo "$j"
 }
-# gitlab_user EMAIL LEVEL: a GitLab user whose public email is EMAIL (how the
-# gateway finds it, GATEWAY_GITLAB_USER_MATCH=email), a member of the
-# repository at LEVEL (0: none). Deleted on exit.
+# gitlab_user EMAIL LEVEL: the GitLab user named after EMAIL's local part
+# (how the gateway finds it, GATEWAY_GITLAB_USER_MATCH=username@dev.test, as
+# in the company: usernames are the emails' local parts; no public email is
+# set, so the mapping cannot lean on one), a member of the repository at
+# LEVEL (0: none). Deleted on exit.
 gitlab_users=()
 gitlab_user() {
 	local id
 	id=$(gl POST /users --data-urlencode "username=${1%@*}" --data-urlencode "name=${1%@*}" --data-urlencode "email=$1" \
 		--data-urlencode skip_confirmation=true --data-urlencode "password=$(openssl rand -base64 24)Aa1!" | jq -r .id)
 	gitlab_users+=("$id")
-	gl PUT "/users/$id" --data-urlencode "public_email=$1" >/dev/null
 	[ "$2" = 0 ] || gl POST "/projects/$repo_enc/members" --data-urlencode "user_id=$id" --data-urlencode "access_level=$2" >/dev/null
-	echo "GitLab user ${1%@*} (public email $1): $([ "$2" = 0 ] && echo "no access to" || echo "level $2 on") $repo_path"
+	echo "GitLab user ${1%@*} (for $1): $([ "$2" = 0 ] && echo "no access to" || echo "level $2 on") $repo_path"
 }
 # clean_log: a job log without carriage returns and colours.
 clean_log() { tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[mK]//g'; }

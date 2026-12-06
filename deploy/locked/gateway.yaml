@@ -34,7 +34,7 @@ spec:
             - {name: GATEWAY_GITLAB_URL, value: "http://sandbox-dev-gitlab"}
             - {name: GATEWAY_GITLAB_TOKEN_FILE, value: /etc/gateway/gitlab-token}
             - {name: GATEWAY_GITLAB_CI_CONFIG_PROJECTS, value: sandbox-dev/ci-config}
-            - {name: GATEWAY_GITLAB_USER_MATCH, value: email}
+            - {name: GATEWAY_GITLAB_USER_MATCH, value: "username@dev.test"}
             - {name: GATEWAY_MULTICA_APP_URL, value: "http://127.0.0.1:13001"}
           ports: [{containerPort: 8080}]
           readinessProbe:

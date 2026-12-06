@@ -119,6 +119,11 @@ token, unless something ties them. `GATEWAY_GITLAB_USER_MATCH` names what:
   `<name>`; any other domain maps to no one. Right when GitLab usernames come
   from the company directory (LDAP or SSO) that also gives the emails.
 
+The company's GitLab usernames are the local parts of its emails: deploy
+with `username@<the company's email domain>`. `deploy/locked` runs
+`username@dev.test`, and the `locked` scenario's GitLab users have no public
+email, so the scenario proves that mapping.
+
 A denial names the user and the role: `ana@example.com (GitLab user ana)
 has Reporter access to gitlab.example/group/app; a push needs Developer or
 higher`. The audit line of a git call carries `gitlab_user` and `access`.
