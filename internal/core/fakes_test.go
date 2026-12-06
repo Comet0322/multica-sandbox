@@ -159,6 +159,9 @@ type fakePool struct {
 	// makes every pause fail.
 	calls  []string
 	refuse bool
+	// pauseGate, when set, holds every pause before it reaches the pool, as
+	// a goroutine descheduled between the decision and the call is.
+	pauseGate chan struct{}
 	// noRoom is how many resumes to refuse for room, as a pool whose
 	// budget a create took meanwhile does.
 	noRoom int
@@ -268,6 +271,12 @@ func (p *fakePool) HandBack(_ context.Context, id string, why core.HandBack) err
 
 // Pause pauses a held pod at once, unless the pool refuses pauses.
 func (p *fakePool) Pause(_ context.Context, id string) error {
+	p.mu.Lock()
+	gate := p.pauseGate
+	p.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, "pause "+id)

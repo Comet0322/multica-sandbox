@@ -77,9 +77,12 @@ type Core struct {
 	held    map[string]*pod
 	heldSeq uint64
 	// handBacks are the pods the policy handed back, and calls are the
-	// pauses and resumes it decided, not yet passed to the pool.
+	// pauses and resumes it decided, not yet passed to the pool. calling is
+	// set while one settle passes calls to the pool: only it does, so the
+	// pool gets them in the order they were decided.
 	handBacks []handBack
 	calls     []poolCall
+	calling   bool
 	// leases holds the active leases by task ID; history keeps them, closed
 	// ones included, for the lease query.
 	leases  map[string]*lease

@@ -161,3 +161,44 @@ func TestAResumeRefusedForRoomHasTheWarmPodGiveWay(t *testing.T) {
 		t.Fatalf("p1 picked up %q, want t2", got)
 	}
 }
+
+// The pool gets the pauses and resumes in the order the policy decided them,
+// whichever goroutine carries each out: a resume decided after a pause never
+// reaches the pool first, which would leave the pod paused with a task on it.
+func TestAPauseAndTheResumeAfterItReachThePoolInOrder(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.pool.add("p2", "A")
+	r.source.addTask("A", policy.KindPool, "t1", "issue:1", "alice", 0)
+	r.dispatch()
+	if got := r.next("p1"); got != "t1" {
+		t.Fatalf("p1 picked up %q, want t1", got)
+	}
+	gate := make(chan struct{})
+	r.pool.mu.Lock()
+	r.pool.pauseGate = gate
+	r.pool.mu.Unlock()
+	ended := make(chan struct{})
+	go func() {
+		r.core.TaskEnded("p1", "t1", "pod reported complete")
+		close(ended)
+	}()
+	// The task's end decided the pause; its call has not reached the pool.
+	deadline := time.Now().Add(2 * time.Second)
+	for r.phase("p1") != policy.PhaseHeld {
+		if time.Now().After(deadline) {
+			t.Fatal("p1 never held")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	r.dispatch()
+	close(gate)
+	<-ended
+	if calls := r.pool.pauseCalls(); !slices.Equal(calls, []string{"pause p1", "resume p1"}) {
+		t.Fatalf("pool calls %v, want p1 paused then resumed", calls)
+	}
+	if r.state("p1") != core.PodResuming {
+		t.Fatalf("p1: %q, want resuming for t2", r.state("p1"))
+	}
+}

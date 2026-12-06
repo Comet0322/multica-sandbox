@@ -152,12 +152,23 @@ func (c *Core) handBackLocked(d policy.Delete) {
 // settle carries out what decisions taken under c.mu left for the network:
 // it hands the pods back to the pool, has it pause and resume pods, and
 // sends the failure reports whose rows are written. Callers invoke it
-// without holding c.mu.
+// without holding c.mu. The pauses and resumes go to the pool in the order
+// decided: while one settle makes them, the others leave theirs to it, so a
+// resume never overtakes the pause before it.
 func (c *Core) settle(ctx context.Context) {
+	calling := false
 	for {
 		c.mu.Lock()
-		backs, calls := c.handBacks, c.calls
-		c.handBacks, c.calls = nil, nil
+		if calling {
+			c.calling, calling = false, false
+		}
+		backs := c.handBacks
+		c.handBacks = nil
+		var calls []poolCall
+		if !c.calling && len(c.calls) > 0 {
+			calls, c.calls = c.calls, nil
+			c.calling, calling = true, true
+		}
 		reports := c.releaseLocked(true)
 		c.mu.Unlock()
 		if len(backs)+len(calls)+len(reports) == 0 {
