@@ -86,7 +86,7 @@ func TestAnOwnerThatCannotBeReadStopsTheStart(t *testing.T) {
 func TestAdoptedPodsWithoutAnOwnerAreKept(t *testing.T) {
 	left := leftPod("sandbox-old", "mpt_old")
 	h := newAdoptHarness(t, sandbox.KubeConfig{WarmPods: 1, MaxPods: 3, OwnerDeployment: "sandbox-manager"}, ownerDeployment(), left)
-	if err := h.svc.Adopt(context.Background(), []sandbox.PodID{"sandbox-old"}); err != nil {
+	if err := h.svc.Adopt(context.Background(), []sandbox.Held{{ID: "sandbox-old"}}); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
 	h.run()

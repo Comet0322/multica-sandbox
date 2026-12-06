@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -154,6 +155,10 @@ type fakePool struct {
 	backs   []string // "pod reason"
 	preferd map[string]bool
 	adopted []core.HeldPod
+	// pauses and resumes list the calls, "<pause|resume> <pod>"; refuse
+	// makes every pause fail.
+	calls  []string
+	refuse bool
 }
 
 type fakePod struct {
@@ -179,7 +184,9 @@ func (p *fakePool) Adopt(_ context.Context, held []core.HeldPod) error {
 	var out []*fakePod
 	for _, pd := range p.pods {
 		if keep[pd.id] && pd.state != core.PodLost {
-			pd.state = core.PodHeld
+			if pd.state != core.PodPaused {
+				pd.state = core.PodHeld
+			}
 			out = append(out, pd)
 		}
 	}
@@ -245,11 +252,52 @@ func (p *fakePool) Acquire(context.Context) (string, error) {
 func (p *fakePool) HandBack(_ context.Context, id string, why core.HandBack) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if pd := p.find(id); pd != nil && pd.state == core.PodHeld {
+	if pd := p.find(id); pd != nil && pd.state.Holds() {
 		pd.state = core.PodStarting
 	}
 	p.backs = append(p.backs, id+" "+why.Reason)
 	return nil
+}
+
+// Pause pauses a held pod at once, unless the pool refuses pauses.
+func (p *fakePool) Pause(_ context.Context, id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "pause "+id)
+	if p.refuse {
+		return errors.New("this pool cannot pause")
+	}
+	if pd := p.find(id); pd != nil && pd.state == core.PodHeld {
+		pd.state = core.PodPaused
+	}
+	return nil
+}
+
+// Resume leaves a paused pod resuming, until resumed is called.
+func (p *fakePool) Resume(_ context.Context, id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "resume "+id)
+	if pd := p.find(id); pd != nil && (pd.state == core.PodPaused || pd.state == core.PodPausing) {
+		pd.state = core.PodResuming
+	}
+	return nil
+}
+
+// resumed has a resuming pod run again.
+func (p *fakePool) resumed(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pd := p.find(id); pd != nil && pd.state == core.PodResuming {
+		pd.state = core.PodHeld
+	}
+}
+
+// pauseCalls lists the pause and resume calls.
+func (p *fakePool) pauseCalls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.calls)
 }
 
 func (p *fakePool) Pod(id string) (core.PodInfo, bool) {

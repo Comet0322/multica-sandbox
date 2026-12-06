@@ -55,9 +55,13 @@ type RemoteConfig struct {
 }
 
 // RemoteService is the sandbox service as a client of the sandbox-service
-// API: a pod here is a sandbox there. It keeps the semantics of KubeService:
-// Create hands out a ready sandbox (its daemon has called the manager), and
-// Delete deletes it.
+// API: a pod here is a sandbox there, whose ID outlives its Kubernetes pods.
+// Create hands out a ready sandbox (its daemon has called the manager),
+// Delete deletes it, Pause and Resume keep its files across a time with no
+// pod. Each held sandbox is wanted running or paused; every listing brings
+// it there, asking the service again when nothing is on its way, so a call
+// a restart cut off is made again and a pause or resume the service gave up
+// on is reported lost.
 type RemoteService struct {
 	cfg RemoteConfig
 	log *slog.Logger
@@ -87,6 +91,14 @@ type remotePod struct {
 	lastSeen  time.Time
 	lostAt    time.Time
 	reason    string
+	// lifetime is how long the service gave the sandbox at its create; each
+	// resume renews it for as long.
+	lifetime time.Duration
+	// gen is the sandbox's latest generation listed; serveGen is the first
+	// that may serve once resumed (set by a pause to the one after it).
+	gen, serveGen int
+	// askedAt is when the pause or resume under way was asked for.
+	askedAt time.Time
 }
 
 // NewRemote returns a remote sandbox service with no pods. Run starts it.
@@ -135,6 +147,20 @@ func (r *RemoteService) ticketFor(nonce string) string {
 
 // ---- the API ---------------------------------------------------------------
 
+// The sandbox service's states, and the reasons a sandbox carries back to
+// Running when a pause gives way.
+const (
+	remoteRunning  = "Running"
+	remotePausing  = "Pausing"
+	remotePaused   = "Paused"
+	remoteResuming = "Resuming"
+	remoteFailed   = "Failed"
+	remoteStopping = "Stopping"
+
+	remotePauseFailed    = "PAUSE_FAILED"
+	remotePauseCancelled = "PAUSE_CANCELLED"
+)
+
 type remoteSandbox struct {
 	ID     string `json:"id"`
 	Status struct {
@@ -142,8 +168,36 @@ type remoteSandbox struct {
 		Reason  string `json:"reason"`
 		Message string `json:"message"`
 	} `json:"status"`
-	Metadata  map[string]string `json:"metadata"`
-	CreatedAt time.Time         `json:"createdAt"`
+	Metadata   map[string]string `json:"metadata"`
+	Extensions map[string]string `json:"extensions"`
+	CreatedAt  time.Time         `json:"createdAt"`
+	ExpiresAt  time.Time         `json:"expiresAt"`
+}
+
+// generation is the number of the sandbox's incarnation, 0 when not said.
+func (sb remoteSandbox) generation() int {
+	n, _ := strconv.Atoi(sb.Extensions["generation"])
+	return n
+}
+
+// lifetime is how long the service gave the sandbox at its create.
+func (sb remoteSandbox) lifetime() time.Duration {
+	if sb.ExpiresAt.IsZero() || sb.CreatedAt.IsZero() {
+		return 0
+	}
+	return sb.ExpiresAt.Sub(sb.CreatedAt)
+}
+
+// why is the sandbox's status in words, for a pod reported lost: the
+// service's message, which members may read, else fallback with its reason.
+func (sb remoteSandbox) why(fallback string) string {
+	switch {
+	case sb.Status.Message != "":
+		return sb.Status.Message
+	case sb.Status.Reason != "":
+		return fallback + " (" + sb.Status.Reason + ")"
+	}
+	return fallback
 }
 
 func (r *RemoteService) call(ctx context.Context, method, path string, body any, hdr map[string]string, out any) (int, error) {
@@ -222,7 +276,8 @@ func (r *RemoteService) create(ctx context.Context) {
 	}
 	r.seq++
 	id := PodID(sb.ID)
-	r.pods[id] = &remotePod{id: id, ticket: ticket, seq: r.seq, state: PodStarting, createdAt: r.cfg.Now()}
+	r.pods[id] = &remotePod{id: id, ticket: ticket, seq: r.seq, state: PodStarting, createdAt: r.cfg.Now(),
+		lifetime: sb.lifetime(), gen: sb.generation()}
 	r.tickets[ticket] = id
 	r.log.Info("pod requested", "pod", id)
 }
@@ -240,8 +295,9 @@ func (r *RemoteService) failLocked(f Failure) {
 	r.failureCounts[f.Kind]++
 }
 
-// Run follows the sandboxes, times out those whose daemon does not call, and
-// keeps the warm ones, until ctx ends.
+// Run follows the sandboxes, times out those whose daemon does not call,
+// brings each held one to the state it is wanted in, and keeps the warm
+// ones, until ctx ends.
 func (r *RemoteService) Run(ctx context.Context) {
 	t := time.NewTicker(r.cfg.PollInterval)
 	defer t.Stop()
@@ -255,6 +311,21 @@ func (r *RemoteService) Run(ctx context.Context) {
 	}
 }
 
+// step is what a listing leaves to do for one pod once the lock is let go.
+type step int
+
+const (
+	stepNone step = iota
+	// stepPause and stepResume ask the service again: the sandbox is not in
+	// the state it is wanted in and nothing is on its way there.
+	stepPause
+	stepResume
+	// stepLose reports a held pod lost and deletes its sandbox.
+	stepLose
+	// stepDrop deletes the sandbox of a pod no one held.
+	stepDrop
+)
+
 func (r *RemoteService) tick(ctx context.Context) {
 	remote, err := r.list(ctx)
 	if err != nil {
@@ -264,8 +335,12 @@ func (r *RemoteService) tick(ctx context.Context) {
 		return
 	}
 	now := r.cfg.Now()
-	var lost []func()
-	var drop []PodID
+	type todo struct {
+		id   PodID
+		step step
+		why  string
+	}
+	var todos []todo
 	unlock := r.lock()
 	if r.problem == r.listProblem {
 		r.problem = ""
@@ -280,38 +355,16 @@ func (r *RemoteService) tick(ctx context.Context) {
 			continue
 		}
 		sb, ok := remote[string(pd.id)]
-		gone := !ok || sb.Status.State == "Failed" || sb.Status.State == "Stopping"
-		if gone && now.Sub(pd.createdAt) < 5*time.Second {
+		if !ok && pd.state == PodStarting && now.Sub(pd.createdAt) < 5*time.Second {
 			continue // a create the list may not show yet
 		}
-		switch {
-		case gone:
-			why := "the sandbox ended"
-			if ok && sb.Status.Message != "" {
-				why = sb.Status.Message
-			}
-			f := Failure{At: now, Pod: pd.id, Phase: PhaseRun, Kind: FailDeleted, What: why, Advice: adviceRunAgain}
-			if pd.state == PodStarting {
-				f.Phase = PhaseStart
-			}
-			r.failLocked(f)
-			held := pd.state == PodHeld
-			r.loseLocked(pd, why, now)
-			if held && r.cfg.Notify != nil {
-				id := pd.id
-				lost = append(lost, func() { r.cfg.Notify.Lost(id, why) })
-			}
-			drop = append(drop, pd.id)
-		case pd.state == PodStarting && now.Sub(pd.createdAt) > r.cfg.StartTimeout:
-			f := Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout,
-				What: fmt.Sprintf("pod %s did not start within %s (sandbox %s)", pd.id, r.cfg.StartTimeout, sb.Status.State), Advice: adviceStartCheck}
-			r.failLocked(f)
-			r.problem = f.String()
-			r.loseLocked(pd, f.String(), now)
-			drop = append(drop, pd.id)
+		st, why := r.followLocked(pd, sb, ok, now)
+		if st != stepNone {
+			todos = append(todos, todo{pd.id, st, why})
 		}
 	}
-	// Top up: the warm count, plus one while a Create found none.
+	// Top up: the warm count, plus one while a Create found none. Paused
+	// pods run no pod, so they take no room.
 	want := r.cfg.WarmPods
 	if now.Before(r.wantUntil) {
 		want++
@@ -321,7 +374,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 		if pd.state == PodStarting || pd.state == PodFree {
 			ready++
 		}
-		if pd.state != PodLost {
+		if pd.state != PodLost && pd.state != PodPaused {
 			live++
 		}
 	}
@@ -331,15 +384,120 @@ func (r *RemoteService) tick(ctx context.Context) {
 	}
 	r.creating += toCreate
 	unlock()
-	for _, f := range lost {
-		f()
-	}
-	for _, id := range drop {
-		r.deleteRemote(ctx, id)
+	for _, t := range todos {
+		switch t.step {
+		case stepLose:
+			if r.cfg.Notify != nil {
+				r.cfg.Notify.Lost(t.id, t.why)
+			}
+			r.deleteRemote(ctx, t.id)
+		case stepDrop:
+			r.deleteRemote(ctx, t.id)
+		case stepPause:
+			r.pauseRemote(ctx, t.id)
+		case stepResume:
+			r.resumeRemote(ctx, t.id)
+		}
 	}
 	for i := 0; i < toCreate; i++ {
 		r.create(ctx)
 	}
+}
+
+// followLocked brings a pod's state in line with its sandbox as listed (ok
+// false: not listed) and says what is left to do. Callers hold r.mu.
+func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, now time.Time) (step, string) {
+	state := sb.Status.State
+	if ok {
+		pd.gen = max(pd.gen, sb.generation())
+		if pd.lifetime == 0 {
+			pd.lifetime = sb.lifetime()
+		}
+	}
+	if !ok || state == remoteFailed || state == remoteStopping {
+		why := "the sandbox ended"
+		if ok {
+			why = sb.why(why)
+		}
+		if pd.state == PodPaused {
+			// Its hold ran out in the service (paused_ttl, expiry): nothing
+			// ran there.
+			r.loseLocked(pd, "the paused sandbox ended: "+why, now)
+			r.log.Info("paused sandbox ended", "pod", pd.id, "why", why)
+			return stepLose, "the paused sandbox ended: " + why
+		}
+		f := Failure{At: now, Pod: pd.id, Phase: PhaseRun, Kind: FailDeleted, What: why, Advice: adviceRunAgain}
+		if pd.state == PodStarting || pd.state == PodResuming {
+			f.Phase = PhaseStart
+		}
+		r.failLocked(f)
+		held := pd.state.Holds()
+		r.loseLocked(pd, why, now)
+		if held {
+			return stepLose, why
+		}
+		return stepDrop, ""
+	}
+	switch pd.state {
+	case PodStarting:
+		if now.Sub(pd.createdAt) > r.cfg.StartTimeout {
+			f := Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout,
+				What: fmt.Sprintf("pod %s did not start within %s (sandbox %s)", pd.id, r.cfg.StartTimeout, state), Advice: adviceStartCheck}
+			r.failLocked(f)
+			r.problem = f.String()
+			r.loseLocked(pd, f.String(), now)
+			return stepDrop, ""
+		}
+	case PodHeld:
+		if state == remotePausing || state == remotePaused {
+			// The service paused it on its own (an idle policy on the
+			// manager's runtime): its pod and whatever ran there are gone.
+			why := sb.why("the sandbox service paused the sandbox")
+			r.loseLocked(pd, why, now)
+			return stepLose, why
+		}
+	case PodPausing:
+		switch {
+		case state == remotePaused:
+			pd.state = PodPaused
+			r.log.Info("pod paused", "pod", pd.id, "after", now.Sub(pd.askedAt).Round(time.Millisecond).String())
+		case state == remoteRunning && (sb.Status.Reason == remotePauseFailed || sb.Status.Reason == remotePauseCancelled):
+			why := "the sandbox could not be paused: " + sb.why("the pause failed")
+			r.loseLocked(pd, why, now)
+			return stepLose, why
+		case state == remoteRunning:
+			return stepPause, ""
+		}
+	case PodPaused:
+		if state == remoteRunning || state == remoteResuming {
+			// Resumed by someone else: wanted paused, so paused again.
+			pd.state, pd.askedAt = PodPausing, now
+			if state == remoteRunning {
+				return stepPause, ""
+			}
+		}
+	case PodResuming:
+		switch {
+		case state == remoteRunning && (pd.gen >= pd.serveGen || sb.Status.Reason == remotePauseFailed || sb.Status.Reason == remotePauseCancelled):
+			// A new incarnation runs, or the pause never happened and the
+			// one before still does: either way, files intact.
+			pd.state, pd.serveGen, pd.readyAt = PodHeld, pd.gen, now
+			r.log.Info("pod resumed", "pod", pd.id, "generation", pd.gen, "after", now.Sub(pd.askedAt).Round(time.Millisecond).String())
+		case now.Sub(pd.askedAt) > r.cfg.StartTimeout:
+			why := fmt.Sprintf("the sandbox did not resume within %s (sandbox %s)", r.cfg.StartTimeout, state)
+			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout, What: why, Advice: adviceStartCheck})
+			r.loseLocked(pd, why, now)
+			return stepLose, why
+		case state == remotePaused && sb.Status.Reason != "":
+			why := "the sandbox could not be resumed: " + sb.why("the resume failed")
+			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailResume, What: why, Advice: adviceRunAgain})
+			r.loseLocked(pd, why, now)
+			return stepLose, why
+		case state == remotePaused:
+			return stepResume, ""
+		}
+	}
+	return stepNone, ""
 }
 
 func (r *RemoteService) loseLocked(pd *remotePod, why string, now time.Time) {
@@ -351,6 +509,45 @@ func (r *RemoteService) deleteRemote(ctx context.Context, id PodID) {
 	code, err := r.call(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(string(id)), nil, nil, nil)
 	if err != nil && code != http.StatusNotFound {
 		r.log.Warn("delete sandbox", "pod", id, "error", err.Error())
+	}
+}
+
+// pauseRemote asks the service to pause a sandbox. A refusal (the runtime
+// keeps no snapshot, the sandbox is in no state to pause) is returned; a
+// failed call is left to the next listing, which asks again.
+func (r *RemoteService) pauseRemote(ctx context.Context, id PodID) error {
+	code, err := r.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(string(id))+"/pause", nil, nil, nil)
+	if err == nil {
+		return nil
+	}
+	if code/100 == 4 {
+		return err
+	}
+	r.log.Warn("pause sandbox; asked again at the next listing", "pod", id, "error", err.Error())
+	return nil
+}
+
+// resumeRemote asks the service to resume a sandbox and renews its expiry
+// for the lifetime it was created with, so a key in use is never cut off
+// mid-task. A failed call is left to the next listing: one the service
+// refuses because the sandbox is still pausing included.
+func (r *RemoteService) resumeRemote(ctx context.Context, id PodID) {
+	if _, err := r.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(string(id))+"/resume", nil, nil, nil); err != nil {
+		r.log.Info("resume sandbox; asked again at the next listing", "pod", id, "error", err.Error())
+		return
+	}
+	unlock := r.lock()
+	life := time.Duration(0)
+	if pd := r.pods[id]; pd != nil {
+		life = pd.lifetime
+	}
+	unlock()
+	if life <= 0 {
+		return
+	}
+	at := r.cfg.Now().Add(life).UTC().Format(time.RFC3339Nano)
+	if _, err := r.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(string(id))+"/renew-expiration", map[string]string{"expiresAt": at}, nil, nil); err != nil {
+		r.log.Warn("renew the sandbox's expiry", "pod", id, "error", err.Error())
 	}
 }
 
@@ -396,7 +593,8 @@ func (r *RemoteService) Create(ctx context.Context) (PodID, error) {
 	return pick.id, nil
 }
 
-// Delete deletes a pod's sandbox. A lost or unknown pod is left alone.
+// Delete deletes a pod's sandbox, paused or not. A lost or unknown pod is
+// left alone.
 func (r *RemoteService) Delete(ctx context.Context, id PodID, label AuditLabel) error {
 	unlock := r.lock()
 	pd := r.pods[id]
@@ -417,16 +615,61 @@ func (r *RemoteService) Delete(ctx context.Context, id PodID, label AuditLabel) 
 	return nil
 }
 
-// Adopt takes over the sandboxes a previous run held and deletes the rest of
-// this manager's.
-func (r *RemoteService) Adopt(ctx context.Context, held []PodID) error {
+// Pause has a held, running pod's sandbox paused. Its next incarnation is
+// the first that may serve again: until the service lists it, a resume
+// waits, so the incarnation being paused is never handed a task.
+func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
+	unlock := r.lock()
+	pd := r.pods[id]
+	if pd == nil || pd.state != PodHeld {
+		unlock()
+		return fmt.Errorf("pod %s is not held and running", id)
+	}
+	pd.state, pd.askedAt, pd.serveGen = PodPausing, r.cfg.Now(), pd.gen+1
+	unlock()
+	if err := r.pauseRemote(ctx, id); err != nil {
+		return err
+	}
+	r.log.Info("pod pausing", "pod", id)
+	return nil
+}
+
+// Resume has a paused (or pausing) pod's sandbox resumed; the pod is held
+// and running again once the service lists the next incarnation running.
+// The service's answer comes through the listing, so Resume fails only for
+// a pod it does not hold paused.
+func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
+	unlock := r.lock()
+	pd := r.pods[id]
+	switch {
+	case pd == nil || pd.state == PodLost:
+		unlock()
+		return fmt.Errorf("pod %s is not held", id)
+	case pd.state != PodPaused && pd.state != PodPausing:
+		unlock()
+		return nil
+	}
+	pausing := pd.state == PodPausing
+	pd.state, pd.askedAt = PodResuming, r.cfg.Now()
+	unlock()
+	r.log.Info("pod resuming", "pod", id)
+	if !pausing {
+		r.resumeRemote(ctx, id)
+	}
+	return nil
+}
+
+// Adopt takes over the sandboxes a previous run held, each in the state it
+// wanted (the listings bring it there), and deletes the rest of this
+// manager's.
+func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 	remote, err := r.list(ctx)
 	if err != nil {
 		return err
 	}
-	keep := map[PodID]bool{}
-	for _, id := range held {
-		keep[id] = true
+	want := map[PodID]Held{}
+	for _, h := range held {
+		want[h.ID] = h
 	}
 	ids := make([]string, 0, len(remote))
 	for id := range remote {
@@ -438,14 +681,27 @@ func (r *RemoteService) Adopt(ctx context.Context, held []PodID) error {
 	now := r.cfg.Now()
 	for _, id := range ids {
 		sb := remote[id]
+		h, keep := want[PodID(id)]
 		nonce := sb.Metadata[remoteNonceKey]
-		if !keep[PodID(id)] || nonce == "" || sb.Status.State == "Failed" {
+		if !keep || nonce == "" || sb.Status.State == remoteFailed || sb.Status.State == remoteStopping {
 			drop = append(drop, PodID(id))
 			continue
 		}
 		r.seq++
 		ticket := r.ticketFor(nonce)
-		r.pods[PodID(id)] = &remotePod{id: PodID(id), ticket: ticket, seq: r.seq, state: PodHeld, createdAt: sb.CreatedAt, readyAt: now}
+		pd := &remotePod{id: PodID(id), ticket: ticket, seq: r.seq, state: PodHeld, createdAt: sb.CreatedAt, readyAt: now,
+			lifetime: sb.lifetime(), gen: sb.generation(), askedAt: now}
+		pd.serveGen = pd.gen
+		running := sb.Status.State == remoteRunning
+		switch {
+		case h.Paused && sb.Status.State == remotePaused:
+			pd.state = PodPaused
+		case h.Paused:
+			pd.state, pd.serveGen = PodPausing, pd.gen+1
+		case !running:
+			pd.state, pd.serveGen = PodResuming, pd.gen+1
+		}
+		r.pods[PodID(id)] = pd
 		r.tickets[ticket] = PodID(id)
 	}
 	unlock()

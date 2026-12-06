@@ -33,6 +33,9 @@ const (
 	FailDeleted FailureKind = "deleted"
 	// FailExited: a container exited on its own.
 	FailExited FailureKind = "exited"
+	// FailResume: the sandbox service could not resume a paused sandbox
+	// (its snapshot is gone, or no pod could start).
+	FailResume FailureKind = "resume"
 	// FailStartTimeout: the pod did not get ready within the start timeout.
 	FailStartTimeout FailureKind = "start-timeout"
 	// FailUnschedulable: no node could take the pod.

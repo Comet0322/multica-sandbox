@@ -145,16 +145,15 @@ func podPhase(sp core.PodInfo, pv core.PodView) string {
 		return PodStarting
 	case core.PodLost:
 		return PodFailed
-	case core.PodHeld:
-		if pi := pv.Policy; pv.Held && pi != nil {
-			switch pi.Phase {
-			case policy.PhaseRunning:
-				return PodRunning
-			case policy.PhaseHeld:
-				return PodHeld
-			case policy.PhaseIdle:
-				return PodIdle
-			}
+	}
+	if pi := pv.Policy; sp.State.Holds() && pv.Held && pi != nil {
+		switch pi.Phase {
+		case policy.PhaseRunning:
+			return PodRunning
+		case policy.PhaseHeld:
+			return PodHeld
+		case policy.PhaseIdle:
+			return PodIdle
 		}
 	}
 	return PodWarm

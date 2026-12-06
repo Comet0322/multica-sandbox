@@ -33,8 +33,9 @@ type Service interface {
 	Inventory() sandbox.Inventory
 	// Pod reports one pod; false when the service does not know it.
 	Pod(id sandbox.PodID) (sandbox.PodInfo, bool)
-	// Adopt takes over the pods a previous run held and deletes the others.
-	Adopt(ctx context.Context, held []sandbox.PodID) error
+	// Adopt takes over the pods a previous run held, each in the state it
+	// wanted, and deletes the others.
+	Adopt(ctx context.Context, held []sandbox.Held) error
 }
 
 // Core is what the pool asks and tells the core.
@@ -141,6 +142,16 @@ func (p *Pool) HandBack(ctx context.Context, pod string, why core.HandBack) erro
 	})
 }
 
+// Pause has the sandbox service pause a pod.
+func (p *Pool) Pause(ctx context.Context, pod string) error {
+	return p.svc.Pause(ctx, sandbox.PodID(pod))
+}
+
+// Resume has the sandbox service resume a pod.
+func (p *Pool) Resume(ctx context.Context, pod string) error {
+	return p.svc.Resume(ctx, sandbox.PodID(pod))
+}
+
 func podInfo(sp sandbox.PodInfo) core.PodInfo {
 	return core.PodInfo{ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
 }
@@ -210,10 +221,10 @@ func (p *Pool) Tenants(pod string) []string {
 // counts as registered for the workspace it serves until its daemon
 // registers again (see HeartbeatPod).
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
-	ids := make([]sandbox.PodID, 0, len(pods))
+	ids := make([]sandbox.Held, 0, len(pods))
 	p.mu.Lock()
 	for _, pd := range pods {
-		ids = append(ids, sandbox.PodID(pd.ID))
+		ids = append(ids, sandbox.Held{ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
 		if pd.Tenant != "" {
 			p.registered[pd.ID] = map[string]struct{}{pd.Tenant: {}}
 		}
@@ -329,7 +340,13 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 	return nil
 }
 
+// ClaimFor hands the polling pod the task placed on it. A pod that does not
+// run as held (one being paused, whose daemon still polls, or one whose
+// resumed incarnation the service has not reported yet) gets nothing.
 func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.RawMessage) bool) json.RawMessage {
+	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); ok && sp.State != sandbox.PodHeld {
+		return nil
+	}
 	return b.p.core.Next(ctx, podID, takes)
 }
 

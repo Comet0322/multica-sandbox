@@ -160,12 +160,12 @@ func (c *Core) settle(ctx context.Context) {
 	c.sendReports(ctx, reports)
 }
 
-// healHeldLocked forgets the held pods the pool no longer lists as held (a
-// notification that could not be delivered, such as one for a pod pruned
-// meanwhile). Callers hold c.mu.
+// healHeldLocked forgets the held pods the pool no longer lists as held,
+// running or paused (a notification that could not be delivered, such as
+// one for a pod pruned meanwhile). Callers hold c.mu.
 func (c *Core) healHeldLocked() {
 	for _, id := range c.heldOrderLocked() {
-		if info, ok := c.pool.Pod(id); !ok || info.State != PodHeld {
+		if info, ok := c.pool.Pod(id); !ok || !info.State.Holds() {
 			c.podGoneLocked(id, "the pool no longer lends the pod", podLost(id, ""))
 		}
 	}
@@ -195,13 +195,13 @@ func (c *Core) heldOrderLocked() []string {
 	return ids
 }
 
-// livePods counts the pods the pool can lend: every pod it knows but the
-// lost ones, and those of them still starting. The policy weighs the budget
-// with them.
+// livePods counts the pods that run: every pod the pool knows but the lost
+// and the paused ones (a paused pod runs no pod), and those of them still
+// starting. The policy weighs the budget with them.
 func (c *Core) livePods() (live, starting int) {
 	for _, p := range c.pool.Pods() {
 		switch p.State {
-		case PodLost:
+		case PodLost, PodPaused:
 			continue
 		case PodStarting:
 			starting++

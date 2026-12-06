@@ -5,7 +5,10 @@
 // the callers changing.
 //
 // Create returns a ready pod no one holds and Delete deletes it: a pod is
-// never reset. PutFiles, GetFiles and Exec return ErrUnsupported.
+// never reset. Pause keeps a held pod's files and lets its pod go, Resume
+// brings it back under the same ID; only the remote service can (the
+// Kubernetes one answers ErrUnsupported). PutFiles, GetFiles and Exec
+// return ErrUnsupported.
 //
 // The package imports nothing else of this module, so it can move to its own
 // process unchanged.
@@ -38,6 +41,14 @@ type Service interface {
 	// Delete deletes a held pod. label names the cause in the audit trail
 	// only. Delete of a pod that is lost or unknown does nothing.
 	Delete(ctx context.Context, id PodID, label AuditLabel) error
+	// Pause has a held pod paused: its files are kept and its pod goes. An
+	// error means it will not be paused (the caller deletes it); a pause the
+	// service gives up on later is reported lost.
+	Pause(ctx context.Context, id PodID) error
+	// Resume has a paused pod run again, the next generation under the same
+	// ID; it is held again once its new pod runs. A resume the service gives
+	// up on, or whose pod does not start in time, is reported lost.
+	Resume(ctx context.Context, id PodID) error
 	// PutFiles unpacks the tar stream under dst in the pod.
 	PutFiles(ctx context.Context, id PodID, dst string, tar io.Reader) error
 	// GetFiles returns src in the pod as a tar stream.
@@ -77,11 +88,29 @@ const (
 	PodStarting PodState = "starting"
 	// PodFree: ready and held by no one; Create may return it.
 	PodFree PodState = "free"
-	// PodHeld: a caller acquired it with Create and has not deleted it.
+	// PodHeld: a caller acquired it with Create and has not deleted it; it
+	// runs.
 	PodHeld PodState = "held"
+	// PodPausing, PodPaused and PodResuming: held, and on its way to
+	// paused, paused (no pod runs), or on its way back to running. A paused
+	// pod costs no pod.
+	PodPausing  PodState = "pausing"
+	PodPaused   PodState = "paused"
+	PodResuming PodState = "resuming"
 	// PodLost: it can run nothing any more, or was deleted.
 	PodLost PodState = "lost"
 )
+
+// Holds reports whether a caller holds a pod in this state, running or not.
+func (s PodState) Holds() bool {
+	return s == PodHeld || s == PodPausing || s == PodPaused || s == PodResuming
+}
+
+// Held is a pod a previous run held, with whether it wanted it paused.
+type Held struct {
+	ID     PodID
+	Paused bool
+}
 
 // DefaultLostRetention is how long a lost pod stays listed before it is pruned.
 const DefaultLostRetention = 10 * time.Minute

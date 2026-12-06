@@ -157,12 +157,33 @@ func (p *Pool) Acquire(context.Context) (string, error) {
 func (p *Pool) HandBack(_ context.Context, id string, why core.HandBack) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	i := slices.IndexFunc(p.pods, func(pd *pod) bool { return pd.id == id && pd.state == core.PodHeld })
+	i := slices.IndexFunc(p.pods, func(pd *pod) bool { return pd.id == id && pd.state.Holds() })
 	if i < 0 {
 		return nil
 	}
 	p.pods[i] = p.newPodLocked(core.PodStarting)
 	p.log.Info("simulated pod deleted; a new one starts", "pod_id", id, "new_pod_id", p.pods[i].id, "reason", why.Reason)
+	return nil
+}
+
+// Pause pauses a simulated pod at once: it polls for nothing until resumed.
+func (p *Pool) Pause(_ context.Context, id string) error {
+	return p.move(id, core.PodPaused)
+}
+
+// Resume resumes a simulated pod at once.
+func (p *Pool) Resume(_ context.Context, id string) error {
+	return p.move(id, core.PodHeld)
+}
+
+func (p *Pool) move(id string, to core.PodState) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pd := p.find(id)
+	if pd == nil || !pd.state.Holds() {
+		return fmt.Errorf("simulated pod %s is not held", id)
+	}
+	pd.state = to
 	return nil
 }
 

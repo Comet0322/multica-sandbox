@@ -63,7 +63,7 @@ func TestRemoteLifecycle(t *testing.T) {
 	}
 	// A restarted manager derives the same token from the sandbox's nonce.
 	r2 := newRemote(t, f.URL, lost)
-	if err := r2.Adopt(ctx, []PodID{got}); err != nil {
+	if err := r2.Adopt(ctx, []Held{{ID: got}}); err != nil {
 		t.Fatal(err)
 	}
 	if again, ok := r2.Authenticate(ticket); !ok || again != got {

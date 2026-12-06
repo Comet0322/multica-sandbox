@@ -10,14 +10,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Adopt takes over the pods a previous run left: a pod named in held, with
-// a pod token of its own, is held by the caller from now on, its token taken
+// Adopt takes over the pods a previous run left: a pod named in held and
+// not wanted paused (this service cannot pause), with a pod token of its
+// own, is held by the caller from now on, its token taken
 // from its environment; every other pod is deleted, warm ones too, and the
 // warm pods are made again. A held pod that ended meanwhile is reported lost
 // once Run watches it; one that is gone is not adopted, which the caller
 // finds by asking for it (Pod). It first reads the owner deployment, when
 // one is set, and fails when it cannot. Call it once, before Run.
-func (k *KubeService) Adopt(ctx context.Context, held []PodID) error {
+func (k *KubeService) Adopt(ctx context.Context, held []Held) error {
 	if err := k.resolveOwner(ctx); err != nil {
 		return err
 	}
@@ -36,8 +37,8 @@ func (k *KubeService) Adopt(ctx context.Context, held []PodID) error {
 		return items[i].Name < items[j].Name
 	})
 	keep := map[PodID]bool{}
-	for _, id := range held {
-		keep[id] = true
+	for _, h := range held {
+		keep[h.ID] = !h.Paused
 	}
 	var drop []string
 	unlock := k.lock()

@@ -80,7 +80,7 @@ func TestKubeAdoptsTheHeldPodsAndDeletesTheRest(t *testing.T) {
 	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "multica-backend", Namespace: kubeNS}}
 	h := newAdoptHarness(t, sandbox.KubeConfig{WarmPods: 1, MaxPods: 5}, running, held, warm, noToken, other)
 
-	if err := h.svc.Adopt(context.Background(), []sandbox.PodID{"sandbox-run", "sandbox-held", "sandbox-notoken", "sandbox-gone"}); err != nil {
+	if err := h.svc.Adopt(context.Background(), []sandbox.Held{{ID: "sandbox-run"}, {ID: "sandbox-held"}, {ID: "sandbox-notoken"}, {ID: "sandbox-gone"}}); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
 	for _, name := range []sandbox.PodID{"sandbox-run", "sandbox-held"} {
@@ -126,7 +126,7 @@ func TestKubeAdoptedPodThatEndedMeanwhileIsLost(t *testing.T) {
 		Name: "daemon", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}},
 	}}}
 	h := newAdoptHarness(t, sandbox.KubeConfig{MaxPods: 2}, gone)
-	if err := h.svc.Adopt(context.Background(), []sandbox.PodID{"sandbox-oom"}); err != nil {
+	if err := h.svc.Adopt(context.Background(), []sandbox.Held{{ID: "sandbox-oom"}}); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
 	h.run()

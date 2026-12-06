@@ -99,7 +99,11 @@ func (f *fakeSandbox) Delete(_ context.Context, id sandbox.PodID, label sandbox.
 	return nil
 }
 
-func (f *fakeSandbox) Adopt(context.Context, []sandbox.PodID) error { return nil }
+func (f *fakeSandbox) Adopt(context.Context, []sandbox.Held) error { return nil }
+
+func (f *fakeSandbox) Pause(context.Context, sandbox.PodID) error { return sandbox.ErrUnsupported }
+
+func (f *fakeSandbox) Resume(context.Context, sandbox.PodID) error { return sandbox.ErrUnsupported }
 
 func (f *fakeSandbox) PutFiles(context.Context, sandbox.PodID, string, io.Reader) error {
 	return sandbox.ErrUnsupported

@@ -140,13 +140,23 @@ var ErrNoCapacity = errors.New("no free pod")
 // PodState is the state a Pool reports a pod in.
 type PodState string
 
-// Pod states.
+// Pod states. A held pod runs; a pausing, paused or resuming one is held
+// too, on its way to paused, paused (no pod runs, its files kept), or on its
+// way back.
 const (
 	PodStarting PodState = "starting"
 	PodFree     PodState = "free"
 	PodHeld     PodState = "held"
+	PodPausing  PodState = "pausing"
+	PodPaused   PodState = "paused"
+	PodResuming PodState = "resuming"
 	PodLost     PodState = "lost"
 )
+
+// Holds reports whether the core holds a pod in this state, running or not.
+func (s PodState) Holds() bool {
+	return s == PodHeld || s == PodPausing || s == PodPaused || s == PodResuming
+}
 
 // PodInfo is one pod as its Pool reports it.
 type PodInfo struct {
@@ -192,15 +202,24 @@ type HandBack struct {
 	Initiator string
 }
 
-// Pool is where pods come from. Acquire, HandBack, Pods and Adopt may call
-// out, so the core calls them without holding its lock; the others answer
-// from the Pool's own state and may be called under it.
+// Pool is where pods come from. Acquire, HandBack, Pause, Resume, Pods and
+// Adopt may call out, so the core calls them without holding its lock; the
+// others answer from the Pool's own state and may be called under it.
 type Pool interface {
 	// Acquire takes a ready pod that served no one; ErrNoCapacity when the
 	// pool has none.
 	Acquire(ctx context.Context) (string, error)
-	// HandBack returns an acquired pod, which the Pool deletes.
+	// HandBack returns an acquired pod, which the Pool deletes, paused or
+	// not.
 	HandBack(ctx context.Context, pod string, why HandBack) error
+	// Pause has a held pod paused: its files are kept and its pod goes. An
+	// error means it will not be paused, and the core hands it back. A pause
+	// the Pool gives up on later is reported as the pod lost.
+	Pause(ctx context.Context, pod string) error
+	// Resume has a paused pod run again under the same ID; its daemon
+	// registers anew and picks up the task placed on it. A resume that fails
+	// is reported as the pod lost.
+	Resume(ctx context.Context, pod string) error
 	// Pod reports one pod; false when the Pool does not know it.
 	Pod(id string) (PodInfo, bool)
 	// Pods lists every pod the Pool knows, in creation order.
@@ -213,9 +232,10 @@ type Pool interface {
 	// woken at once.
 	Preferred(pod string) bool
 	// Adopt takes over the pods a previous run held, each with the tenant it
-	// serves (empty for a warm pod): those that still exist are held from
-	// now on, and every other pod the Pool finds is deleted. The core calls
-	// it once, from Restore, before it serves anything.
+	// serves (empty for a warm pod) and whether it is to be paused: those
+	// that still exist are held from now on, brought to that state, and
+	// every other pod the Pool finds is deleted. The core calls it once,
+	// from Restore, before it serves anything.
 	Adopt(ctx context.Context, pods []HeldPod) error
 }
 
@@ -225,6 +245,8 @@ type HeldPod struct {
 	ID string
 	// Tenant is the tenant the pod serves, empty while it is warm.
 	Tenant string
+	// Paused says the pod is held or idle, so paused.
+	Paused bool
 }
 
 // Verdict is the core's answer to whether a pod may act for a tenant.

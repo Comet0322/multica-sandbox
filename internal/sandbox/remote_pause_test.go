@@ -1,0 +1,220 @@
+package sandbox
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"sandbox-manager/internal/sandbox/sandboxtest"
+)
+
+// heldPod starts a remote service on the fake, has its warm sandbox's
+// daemon call, and acquires it.
+func heldPod(t *testing.T, f *sandboxtest.Service, lost Notifier) (*RemoteService, PodID, string) {
+	t.Helper()
+	r := newRemote(t, f.URL, lost)
+	ctx := context.Background()
+	r.tick(ctx)
+	sbs := f.Sandboxes()
+	if len(sbs) != 1 {
+		t.Fatalf("sandboxes %+v, want one warm", sbs)
+	}
+	ticket := sbs[0].Env[PodTicketEnv]
+	r.Authenticate(ticket)
+	id, err := r.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, id, ticket
+}
+
+func stateOf(t *testing.T, r *RemoteService, id PodID) PodState {
+	t.Helper()
+	info, ok := r.Pod(id)
+	if !ok {
+		t.Fatalf("pod %s unknown", id)
+	}
+	return info.State
+}
+
+// A held sandbox pauses, takes no room while paused, and resumes under the
+// same ID and pod token, the next generation, its expiry renewed.
+func TestRemotePausesAndResumes(t *testing.T) {
+	f := sandboxtest.New(t)
+	f.Lifetime = time.Hour
+	lost := &lostRecorder{}
+	r, id, ticket := heldPod(t, f, lost)
+	ctx := context.Background()
+	before, _ := f.Get(string(id))
+
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodPaused {
+		t.Fatalf("after the pause: %s, want paused", got)
+	}
+	// A paused sandbox runs no pod: the warm one is made again beside it.
+	if n := len(f.Sandboxes()); n != 2 {
+		t.Fatalf("sandboxes %d, want the paused one and a new warm one", n)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, r, id); got != PodResuming {
+		t.Fatalf("after the resume asked: %s, want resuming", got)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("after the resume: %s, want held", got)
+	}
+	after, _ := f.Get(string(id))
+	if after.Generation != 2 || !after.ExpiresAt.After(before.ExpiresAt) {
+		t.Fatalf("generation %d, expiry %s then %s: want generation 2 and the expiry renewed", after.Generation, before.ExpiresAt, after.ExpiresAt)
+	}
+	if got, ok := r.Authenticate(ticket); !ok || got != id {
+		t.Fatal("the resumed pod does not take its pod token")
+	}
+	if len(lost.ids) != 0 {
+		t.Fatalf("lost %v", lost.ids)
+	}
+}
+
+// A resume the service gives up on, and a pause it gives up on, each lose
+// the pod once and delete its sandbox.
+func TestRemoteReportsAFailedResumeOrPauseLost(t *testing.T) {
+	for name, fail := range map[string]func(t *testing.T, f *sandboxtest.Service, r *RemoteService, id PodID){
+		"resume": func(t *testing.T, f *sandboxtest.Service, r *RemoteService, id PodID) {
+			ctx := context.Background()
+			if err := r.Pause(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			r.tick(ctx)
+			f.FailNextResume(string(id))
+			if err := r.Resume(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"pause": func(t *testing.T, f *sandboxtest.Service, r *RemoteService, id PodID) {
+			f.FailNextPause(string(id))
+			if err := r.Pause(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := sandboxtest.New(t)
+			lost := &lostRecorder{}
+			r, id, _ := heldPod(t, f, lost)
+			fail(t, f, r, id)
+			r.tick(context.Background())
+			r.tick(context.Background())
+			if len(lost.ids) != 1 || lost.ids[0] != id {
+				t.Fatalf("lost %v, want %s once", lost.ids, id)
+			}
+			if f.Has(string(id)) {
+				t.Fatal("the sandbox was kept")
+			}
+		})
+	}
+}
+
+// A paused sandbox the service ends (its paused_ttl) is lost, not failed.
+func TestRemoteForgetsAPausedSandboxTheServiceEnded(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := heldPod(t, f, lost)
+	ctx := context.Background()
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	failures := len(r.Inventory().Failures)
+	f.End(string(id), "PAUSED_TTL")
+	r.tick(ctx)
+	if len(lost.ids) != 1 || lost.ids[0] != id {
+		t.Fatalf("lost %v", lost.ids)
+	}
+	if n := len(r.Inventory().Failures); n != failures {
+		t.Fatalf("failures %d, want %d: a hold that ran out is no pod failure", n, failures)
+	}
+}
+
+// A resume asked while the pause is still under way waits for it, and the
+// incarnation being paused is never taken for the resumed one.
+func TestRemoteResumeWaitsForThePause(t *testing.T) {
+	f := sandboxtest.New(t)
+	r, id, _ := heldPod(t, f, &lostRecorder{})
+	ctx := context.Background()
+	f.Hold(true, false)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodResuming {
+		t.Fatalf("while the pause runs: %s, want resuming", got)
+	}
+	f.Settle()
+	r.tick(ctx) // paused: the resume is asked
+	r.tick(ctx) // the next generation runs
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("%s, want held", got)
+	}
+	if sb, _ := f.Get(string(id)); sb.Generation != 2 {
+		t.Fatalf("generation %d, want 2", sb.Generation)
+	}
+}
+
+// A pause the runtime refuses for good (it keeps no snapshot) is returned,
+// so the caller deletes the sandbox.
+func TestRemotePauseRefusedIsReturned(t *testing.T) {
+	f := sandboxtest.New(t)
+	r, id, _ := heldPod(t, f, nil)
+	f.SetState(string(id), sandboxtest.Failed, "")
+	if err := r.Pause(context.Background(), id); err == nil {
+		t.Fatal("a refused pause returned no error")
+	}
+}
+
+// A restarted manager brings each adopted sandbox to the state its record
+// wants: one wanted paused is paused, one wanted running is resumed.
+func TestRemoteAdoptConvergesToTheWantedState(t *testing.T) {
+	f := sandboxtest.New(t)
+	r, toPause, _ := heldPod(t, f, nil)
+	ctx := context.Background()
+	r.tick(ctx)
+	var toResume PodID
+	for _, sb := range f.Sandboxes() {
+		if PodID(sb.ID) != toPause {
+			toResume = PodID(sb.ID)
+		}
+	}
+	if toResume == "" {
+		t.Fatal("no second sandbox")
+	}
+	f.SetState(string(toResume), sandboxtest.Paused, "")
+
+	r2 := newRemote(t, f.URL, nil)
+	if err := r2.Adopt(ctx, []Held{{ID: toPause, Paused: true}, {ID: toResume}}); err != nil {
+		t.Fatal(err)
+	}
+	r2.tick(ctx)
+	r2.tick(ctx)
+	if sb, _ := f.Get(string(toPause)); sb.State != sandboxtest.Paused {
+		t.Fatalf("%s is %s, want paused", toPause, sb.State)
+	}
+	if got := stateOf(t, r2, toPause); got != PodPaused {
+		t.Fatalf("%s: %s, want paused", toPause, got)
+	}
+	if sb, _ := f.Get(string(toResume)); sb.State != sandboxtest.Running {
+		t.Fatalf("%s is %s, want running", toResume, sb.State)
+	}
+	if got := stateOf(t, r2, toResume); got != PodHeld {
+		t.Fatalf("%s: %s, want held", toResume, got)
+	}
+}
