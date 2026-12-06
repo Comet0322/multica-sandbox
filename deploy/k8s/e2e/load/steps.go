@@ -23,20 +23,26 @@ type StepStats struct {
 	WaitMean   float64 `json:"wait_mean"`
 	QueueMean  float64 `json:"queue_mean"`
 	QueueRise  float64 `json:"queue_rise"`
-	// Little is L - λW relative to the larger; LittleOK when it is within
-	// the tolerance (or half a task).
-	Little   float64 `json:"little"`
-	LittleOK bool    `json:"little_ok"`
-	TickMean float64 `json:"tick_mean"`
-	TickMax  float64 `json:"tick_max"`
-	Pending  float64 `json:"pending_mean"`
-	Claim    float64 `json:"claim_mean"`
-	Write    float64 `json:"write_mean"`
-	CPUPct   float64 `json:"cpu_pct"`
-	RSSMiB   float64 `json:"rss_mib"`
-	InvP95   float64 `json:"inventory_p95_ms"`
-	APIP95   float64 `json:"api_p95_ms"`
-	Past     string  `json:"past_knee,omitempty"`
+	// QueueTasks is the mean queue from the tasks themselves: the time each
+	// spent queued within the step over the step's length, Little's L = λW
+	// on the sample path, whatever the queue does across the step's ends.
+	// Little is its gap to the sampled QueueMean relative to the larger;
+	// LittleOK when within the tolerance, or within what Multica's
+	// whole-second created_at adds (the step's arrival rate x 1 s) plus
+	// half a task.
+	QueueTasks float64 `json:"queue_tasks"`
+	Little     float64 `json:"little"`
+	LittleOK   bool    `json:"little_ok"`
+	TickMean   float64 `json:"tick_mean"`
+	TickMax    float64 `json:"tick_max"`
+	Pending    float64 `json:"pending_mean"`
+	Claim      float64 `json:"claim_mean"`
+	Write      float64 `json:"write_mean"`
+	CPUPct     float64 `json:"cpu_pct"`
+	RSSMiB     float64 `json:"rss_mib"`
+	InvP95     float64 `json:"inventory_p95_ms"`
+	APIP95     float64 `json:"api_p95_ms"`
+	Past       string  `json:"past_knee,omitempty"`
 }
 
 // Knee is the first step past the knee and why.
@@ -102,7 +108,14 @@ func stepStats(h *History) ([]StepStats, *Knee, *Ceiling) {
 		st := StepStats{K: k + 1, From: from, Until: until}
 		var waits []float64
 		created, claimed, completed := 0, 0, 0
+		end := h.Run.End - h.Run.T0
+		var queuedFor float64
 		for _, t := range h.Tasks {
+			out := t.Claimed
+			if math.IsNaN(out) {
+				out = end
+			}
+			queuedFor += math.Max(0, math.Min(out, until)-math.Max(t.Created, from))
 			if in(t.Created) {
 				created++
 				waits = append(waits, t.WaitClaim())
@@ -133,7 +146,7 @@ func stepStats(h *History) ([]StepStats, *Knee, *Ceiling) {
 		var tick, pend, clm, wr Timing
 		tickMax := 0.0
 		cpu := map[string]float64{}
-		ws := 0
+		var ws []float64
 		for i := range h.Samples {
 			s := &h.Samples[i]
 			if !in(s.T) {
@@ -154,7 +167,7 @@ func stepStats(h *History) ([]StepStats, *Knee, *Ceiling) {
 					q += w.Queued
 				}
 				qs, qt = append(qs, float64(q)), append(qt, s.T)
-				ws = max(ws, len(s.WS))
+				ws = append(ws, float64(len(s.WS)))
 				if prev != nil && prev.OK && s.Timings != nil && prev.Timings != nil {
 					dt := diff(prev.Timings.DispatchTick, s.Timings.DispatchTick)
 					if dt.Count > 0 {
@@ -168,7 +181,8 @@ func stepStats(h *History) ([]StepStats, *Knee, *Ceiling) {
 			}
 			prev = s
 		}
-		st.Workspaces = ws
+		// The median: a step's new workspaces join half a minute early.
+		st.Workspaces = int(Percentile(ws, 50))
 		st.TickMean, st.TickMax = avg(tick), tickMax
 		st.Pending, st.Claim, st.Write = avg(pend), avg(clm), avg(wr)
 		for _, c := range cpu {
@@ -177,17 +191,14 @@ func stepStats(h *History) ([]StepStats, *Knee, *Ceiling) {
 		st.InvP95 = Percentile(inv, 95)
 		st.QueueMean = mean(qs)
 		st.QueueRise = rise(qt, qs, from+length/2)
-		lw := st.Queued * st.WaitMean
-		if math.IsNaN(lw) {
-			lw = 0
-		}
-		gap := math.Abs(st.QueueMean - lw)
-		st.Little = gap / math.Max(math.Max(st.QueueMean, lw), 1e-9)
+		st.QueueTasks = queuedFor / length
+		gap := math.Abs(st.QueueMean - st.QueueTasks)
+		st.Little = gap / math.Max(math.Max(st.QueueMean, st.QueueTasks), 1e-9)
 		tol := 0.1
 		if p.Checks.Knee != nil {
 			tol = p.Checks.Knee.LittleTolerance
 		}
-		st.LittleOK = st.Little <= tol || gap <= 0.5
+		st.LittleOK = st.Little <= tol || gap <= st.Queued*1+0.5
 		out = append(out, st)
 	}
 	c := ExpectedCeiling(p)
@@ -263,7 +274,7 @@ func kneeCriteria(h *History, steps []StepStats, k *Knee, c *Ceiling) []Criterio
 		kn.Pass = k == nil || k.Step > kc.AfterStep
 	}
 	out = append(out, kn, Criterion{Name: "Little's law per step", Info: true, Pass: true,
-		Expected: "mean queued = arrival rate x mean wait, within the tolerance; a step that fails it is discarded",
+		Expected: "the sampled mean queue matches the tasks' own time queued in the step (L = λW), within the tolerance; a step that fails it is discarded",
 		Measured: fmt.Sprintf("%d of %d steps discarded", discarded, len(steps))})
 	return out
 }

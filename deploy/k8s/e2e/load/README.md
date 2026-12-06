@@ -110,8 +110,12 @@ knee is the first one where:
 - the queue rises by 5 or more through the step's second half, or
 - p95 wait exceeds `wait_factor` times the first step's.
 
-A step whose mean queue does not match arrival rate × mean wait (Little's
-law, within `little_tolerance` or half a task) is discarded. Set
+A step is discarded when its sampled mean queue does not match the
+queue the tasks themselves account for. That figure is the time each task
+spent queued within the step, divided by the step's length (Little's L = λW
+on the sample path). The match must be within `little_tolerance`, or within
+the step's arrival rate × 1 s (Multica's `created_at` has whole seconds) plus
+half a task. A mismatch means the sampled queue is wrong. Set
 `after_step` to fail a run whose knee comes too early.
 
 | Profile | Moves | Expected knee |

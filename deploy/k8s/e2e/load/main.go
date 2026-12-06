@@ -232,8 +232,8 @@ func Summary(v Verdict) string {
 			w.WS, w.Tasks, secs(w.ClaimP50), secs(w.ClaimP95), secs(w.ClaimP99), secs(w.ClaimMax), secs(w.StartP95), secs(w.StartMax))
 	}
 	for _, s := range v.Steps {
-		fmt.Fprintf(&b, "step %d: %d ws, offered %.2f/s claimed %.2f/s completed %.2f/s, wait p95 %s, queue %.1f (rise %.1f), tick %s ms (worst %s), cpu %.0f%%, rss %.0f MiB, little %s %s\n",
-			s.K, s.Workspaces, s.Offered, s.Claimed, s.Completed, secs(s.WaitP95), s.QueueMean, s.QueueRise, trimNum(1000*s.TickMean), trimNum(1000*s.TickMax),
+		fmt.Fprintf(&b, "step %d: %d ws, offered %.2f/s claimed %.2f/s completed %.2f/s, wait p95 %s, queue %.1f (tasks say %.1f, rise %.1f), tick %s ms (worst %s), cpu %.0f%%, rss %.0f MiB, little %s %s\n",
+			s.K, s.Workspaces, s.Offered, s.Claimed, s.Completed, secs(s.WaitP95), s.QueueMean, s.QueueTasks, s.QueueRise, trimNum(1000*s.TickMean), trimNum(1000*s.TickMax),
 			s.CPUPct, s.RSSMiB, map[bool]string{true: "ok", false: "off"}[s.LittleOK], s.Past)
 	}
 	fmt.Fprintf(&b, "verdict: %s\n", map[bool]string{true: "PASS", false: "FAIL"}[v.Pass])
