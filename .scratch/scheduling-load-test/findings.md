@@ -1,5 +1,5 @@
 Type: findings
-Status: open (2026-12-07): contention's drain and share, both designed in `.scratch/v0.2.0-sandbox-service/guarantee-lending.md` (guarantee lending; a fair-order fix; a share grace); the rest settled on `v0.2.0-sandbox-service` at 77f7974
+Status: open (2026-12-07): with guarantee lending (L1, L3 to L5) contention drains; its share misses are entitlement jumps (L2, not taken) and its wait bounds are below what the rule gives at its load; the rest pass at `ca8cf6a`
 
 # Scheduling under load: what the runs found
 
@@ -108,3 +108,49 @@ Written before the runs, from the design (`guarantee-lending.md`, L5):
 - **S3 passes**: g's burst runs 2 tasks within 20 s and the third within
   30 s; x and y share 6 pods, not 5, while g is idle.
 - **S6 and real-small keep their verdicts** (no `lending_limit`).
+
+Measured (head `004c5fd`, the policy and checker at L5):
+
+| Profile | Before (77f7974) | After | Evidence |
+| --- | --- | --- | --- |
+| S3 | PASS; x, y 100% within; guarantee wait 8.7 s | PASS; x 100% (mean +0.01), y 100% (-0.05); reserved wait 7.3 s (2 tasks), lent wait 9.4 s (1 task, bound 30 s); x p95 3.9 to 3.4 min, y 3.9 to 2.1 min | `20261206T182716Z-load-s3-guarantee` |
+| S6 | PASS; 15 of 18 follow-ups on their held pod | PASS; 14 of 17; p95 waits a 65 s, b 3.3 min, c 2.6 min | `20261206T183704Z-load-s6-holds` |
+| contention | FAIL drain, share (a 94%, b 92%), waits; 282 of 302 completed | FAIL share (a 91%, b 94%, d 88%, e 87%), waits; **drained**: 302 of 302 completed, the last at 1103 s | `20261206T184432Z-load-contention` |
+| real-small (sandbox service) | PASS | PASS; at most 4 live; failover 14.5 s | `20261206T190609Z-load-real-small` |
+
+- **Drain: as estimated.** The last task ended at 1103 s (estimate 1050
+  to 1110 s, deadline 1127 s). c ran 2 pods from 720 s to 1080 s and ended
+  at 1098 s (estimate 1106 s); b at 1103 s, e at 971 s. From 720 s the pods
+  ran 8.6 to 8.9 of 10 (0.3 to 0.9 starting: a pod never serves another
+  workspace, so a pod that changes hands is a fresh start).
+- **Share: entitlement jumps, which L2 would allow for; L2 was not taken.**
+  Re-judged offline from the samples, 104 of 109 misses fall within 47 s
+  (L2's grace) of a change in that workspace's entitlement: a 20 of 24,
+  b 25 of 26, d 22 of 22, e 37 of 37. Judged so, every workspace is within
+  1 pod in at least 98.5% of samples. Lending makes the jumps larger, as
+  the design said: d's entitlement rises by its whole guarantee when its
+  first task arrives, and its pods come back as the borrowers' tasks end.
+  Before lending the same count gave a 13 of 22 (the rest the fair-order
+  tie, L1): a's misses not explained by a jump fell from 9 to 4.
+- **a's 4 other misses (315 to 318 s)**: e's burst stands at 0 pods, so it
+  is first in fair order, and each claim for it deletes an idle pod
+  (`roomFor`) until the pods starting cover all of e's 50 queued tasks,
+  not e's share of 1.2. Pods starting count for no workspace, so e stays
+  first while 4 pods start; two of them were a's idle pods, with a 1.4 under
+  its entitlement and 2 queued. Open, not fixed: it costs a 4 samples and
+  does not decide the share check.
+- **Waits: the bounds are below what the documented rule gives at this
+  load.** Serving each workspace exactly its entitlement (rounded, FIFO,
+  no pod start) gives p95 b 6.2 min, c 7.2 min, e max 10.1 min, against
+  bounds of 6, 6 and 10 min. Measured: b 8.3 min, c 7.4 min, e 10.6 min
+  (before: 11.4, 7.8, 14.3 min). The profile's note ("the others stay
+  under 6 minutes unless one starves") does not hold for an offered load
+  1.5 times the pods; the bounds stay as they are.
+
+Then at `ca8cf6a`: `e2e.sh scenarios` against the sandbox service
+(`20261206T190947Z-scenarios`) and in pod-template mode
+(`20261206T191247Z-scenarios`), `e2e.sh failover`
+(`20261206T191534Z-failover`) pass; `e2e.sh locked` failed once
+(`20261206T191800Z-locked`) on its MCP session order, the gateway's two
+replicas' logs read one pod after the other, fixed by sorting the audit
+(`ca8cf6a`), and passed (`20261206T191936Z-locked`).

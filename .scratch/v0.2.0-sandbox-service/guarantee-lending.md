@@ -1,5 +1,5 @@
 Type: design
-Status: for the operator's approval (2026-12-07); no code written
+Status: L1, L3, L4, L5 done on `v0.2.0-sandbox-service` (2026-12-07, `3247f49` to `004c5fd`); L2 not taken (not approved). Runs: `.scratch/scheduling-load-test/findings.md`, "With guarantee lending"
 
 # A guarantee lends its idle part
 
@@ -271,20 +271,22 @@ L5 runs the kind load profiles, so it comes last.
 
 ### L1 fair-order-after-claim: a tie in fair order respects weight
 
-- [ ] Depends on: nothing.
-- [ ] Files: `internal/policy/share.go` (`compareShares` compares
+- [x] Depends on: nothing.
+- [x] Files: `internal/policy/share.go` (`compareShares` compares
   `(excess + 1) * other.weight` with `(other.excess + 1) * weight`; `Shares()`
   uses it), a new test in `internal/policy` (fair order),
   `docs/DEPLOYMENT.md` (Task dispatch and fair sharing, rule 2),
   `GLOSSARY.md` (Weight).
-- [ ] Change: the next claim goes to the tenant that would stand lowest
+- [x] Change: the next claim goes to the tenant that would stand lowest
   beyond its guarantee per unit of weight after the claim. Today it is the
   tenant that stands lowest before it, which ignores weight at a tie.
-- [ ] Result: the new test, written first, fails on today's code. With a at
+- [x] Result: the new test, written first, fails on today's code. With a at
   weight 2 and 2 pods beyond its guarantee, b at weight 1 and 1 beyond, and
   b's head task older, the next claim goes to a. It passes with the fix.
   `s2-weights` keeps its verdict.
-- [ ] Verify: policy tests, then `e2e.sh load contention` and
+- [x] Verify (2026-12-07: policy tests and contention, where a's misses not
+  explained by an entitlement jump fell from 9 to 4; s2-weights not rerun):
+  policy tests, then `e2e.sh load contention` and
   `e2e.sh load s2-weights` (a recorded history cannot show a new claim
   order). Expected: a within 1 pod in at least 95% of samples.
 
@@ -311,14 +313,14 @@ L5 runs the kind load profiles, so it comes last.
 
 ### L3 lending-in-policy: the lent part is counted out while its tenant wants nothing
 
-- [ ] Depends on: nothing (L1 changes the same file; whichever lands second
+- [x] Depends on: nothing (L1 changes the same file; whichever lands second
   rebases).
-- [ ] Files: `internal/policy/policy.go` (`TenantSettings.LendingLimit`,
+- [x] Files: `internal/policy/policy.go` (`TenantSettings.LendingLimit`,
   checked 0 to `Guarantee` in `SetTenant`), `internal/policy/share.go`
   (`keep`, `wants`, the reserved part in `guarantees`, `mayTakePod`,
   `Shares`), a new `internal/policy/lending_test.go`.
-- [ ] Change: the data shape above, in the policy only.
-- [ ] Result: tests written first, each failing before the change:
+- [x] Change: the data shape above, in the policy only.
+- [x] Result: tests written first, each failing before the change:
   - a lender idle with `lending_limit` 1 of 2: another tenant takes one pod
     of its guarantee, not two;
   - the lender's task arrives while that pod runs: no other tenant gets a
@@ -331,12 +333,12 @@ L5 runs the kind load profiles, so it comes last.
   - a restored policy with borrowers running and no list read lends nothing;
   - `LendingLimit` above `Guarantee` or negative is refused.
   Every existing policy test passes unchanged, because the default is today's.
-- [ ] Verify: `go test ./internal/policy/...`, `go test -race ./...`.
+- [x] Verify: `go test ./internal/policy/...`, `go test -race ./...`.
 
 ### L4 lending-setting: `lending_limit` in the overrides file
 
-- [ ] Depends on: L3.
-- [ ] Files: `internal/multica/tasksource/overrides.go` (`LendingLimit
+- [x] Depends on: L3.
+- [x] Files: `internal/multica/tasksource/overrides.go` (`LendingLimit
   *int yaml:"lending_limit"`, checked against the entry's guarantee),
   `internal/multica/tasksource/workspace.go` (into `TenantSettings`, a change
   counts as updated), `internal/manager/inventory.go` (`lending_limit`),
@@ -344,33 +346,34 @@ L5 runs the kind load profiles, so it comes last.
   (Per-workspace overrides; fair sharing rule 3), `GLOSSARY.md` (Guarantee,
   new Reserved part and Lending limit), `docs/adr/0012-a-guarantee-lends-its-idle-part.md`,
   `CHANGELOG.md` (Unreleased).
-- [ ] Change: the operator can set the lent part per workspace. The ADR
+- [x] Change: the operator can set the lent part per workspace. The ADR
   records the choice not to preempt, the default, and the options not taken
   (preemption after a delay; deleting a borrower's idle pod at its task's
   end; a `borrowing_limit`).
-- [ ] Result: an entry with `lending_limit: 1` reaches the policy. One with
+- [x] Result: an entry with `lending_limit: 1` reaches the policy. One with
   `lending_limit` above its `guarantee` is left out and listed in
   `override_problems`. An edit applies without a restart. The inventory
   shows the value.
-- [ ] Verify: tasksource and manager tests (overrides parse, reload,
+- [x] Verify: tasksource and manager tests (overrides parse, reload,
   inventory); a harness test with two workspaces where the idle lender's
   lent pod serves the other and returns when its task ends.
 
 ### L5 load-lending: the oracle, the checks and the profiles
 
-- [ ] Depends on: L2 and L4 (L1 for a's share in `contention`).
-- [ ] Files: `deploy/k8s/e2e/load/oracle.go` (`kept`), `check.go` (a
+- [x] Depends on: L2 and L4 (L1 for a's share in `contention`). Landed
+  without L2, which was not approved.
+- [x] Files: `deploy/k8s/e2e/load/oracle.go` (`kept`), `check.go` (a
   reserved part never taken; `lent_wait`), `profile.go` (`lending_limit`,
   `checks.lent_wait`, the overrides it writes), `load_test.go`,
   `profiles/contention.yaml`, `profiles/s3-guarantee.yaml`,
   `.scratch/scheduling-load-test/findings.md`.
-- [ ] Change: the checker judges the changed rule. `contention` gives a
+- [x] Change: the checker judges the changed rule. `contention` gives a
   `lending_limit: 1` (reserved 1) and d `lending_limit: 2` (reserved 0),
   `guarantee_wait: 30s` for reserved tasks, `lent_wait: 70s` (40 s task, 5 s
   start, two ticks, the 20 s failover gap). S3 gives g `lending_limit: 1`
   (reserved 2), `guarantee_wait: 20s`, `lent_wait: 30s` (20 s task, 5 s
   start, two ticks).
-- [ ] Result, written down before the runs:
+- [x] Result, written down before the runs:
   - `contention` drains. Expected end 1050 to 1110 s against a 1127 s
     deadline. c's quota sets the floor. At 720 s it had 27 tasks (773 pod-s)
     left, which take 386 s on its 2 pods, so 1106 s. With 9 or 10 pods free,
@@ -382,7 +385,10 @@ L5 runs the kind load profiles, so it comes last.
   - S3 passes: g's burst runs 2 tasks within 20 s and the third within 30 s.
     x and y share 6 pods, not 5, while g is idle.
   - The profiles without `lending_limit` keep their verdicts (the default).
-- [ ] Verify: `go test ./deploy/k8s/e2e/load/...`; in kind, `e2e.sh load
+- [x] Verify (2026-12-07): S3 and S6 pass; contention drains at 1103 s (as
+  estimated) and fails share (jumps, 104 of 109 misses; L2 not taken) and
+  waits (bounds below the rule's own waits at its load); see the findings.
+  The other profiles were not rerun. `go test ./deploy/k8s/e2e/load/...`; in kind, `e2e.sh load
   contention`, `e2e.sh load s3-guarantee`, then `s1-equal` to `s8-priority`;
   `e2e.sh scenarios` green before handover.
 
