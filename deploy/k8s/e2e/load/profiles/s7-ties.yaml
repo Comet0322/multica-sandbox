@@ -1,0 +1,20 @@
+# S7: three workspaces of equal weight, their tasks staggered by a few
+# seconds: whenever two are equal, the claim goes to the longest-waiting
+# task. Replayed from the dispatch record at every claim: a claim counts as
+# right when it went to a workspace with the fewest pods beyond its
+# guarantee per weight and, in a tie, to the oldest wait (within a second,
+# the time a tick takes to see a task).
+name: s7-ties
+description: "S7: equal shares and staggered arrivals; ties go to the longest wait."
+seed: 17
+pods: {budget: 6, warm: 2, start: 5s}
+drain: 5m
+workspaces:
+  - {name: a, task: {fixed: 20s}, arrivals: [{burst: {at: 0s, count: 15, spread: 60s}}]}
+  - {name: b, task: {fixed: 20s}, arrivals: [{burst: {at: 5s, count: 15, spread: 60s}}]}
+  - {name: c, task: {fixed: 20s}, arrivals: [{burst: {at: 10s, count: 15, spread: 60s}}]}
+phases:
+  - {name: contention, from: 20s, until: 2m}
+checks:
+  share: {phases: [contention], settle: 40s}
+  order: {fraction: 0.9, ties_fraction: 0.9}

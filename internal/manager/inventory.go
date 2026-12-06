@@ -84,6 +84,9 @@ func (m *Manager) Inventory() Inventory {
 		inv.OldestLeaseAgeSeconds = int64(now.Sub(view.OldestLease) / time.Second)
 	}
 	inv.PendingFailReports = m.core.PendingFailReports()
+	t := m.core.Timings()
+	inv.Timings = Timings{DispatchTick: Timing(t.DispatchTick), PendingRead: Timing(t.PendingRead), Claim: Timing(t.Claim),
+		RecordWrite: Timing(t.RecordWrite)}
 	for _, sp := range pods {
 		pv := view.Pods[sp.ID]
 		info := PodInfo{ID: sp.ID, Name: sp.Name, Phase: podPhase(sp, pv), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen}

@@ -100,7 +100,9 @@ func (c *Core) write() {
 		}
 		c.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		start := time.Now()
 		err := c.store.Write(ctx, pods, tasks)
+		c.timeWrite.since(start)
 		cancel()
 		c.mu.Lock()
 		c.wroteLocked(snap, err)

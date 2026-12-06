@@ -1,0 +1,24 @@
+# S8: priorities mixed within and across two workspaces. Priority orders
+# tasks within a workspace only: across them the shares stay equal, and
+# within one a claim is rarely made while a higher-priority task of the same
+# workspace waited (5% allowed: a task queued during a tick is read by the
+# next one).
+name: s8-priority
+description: "S8: mixed priorities; priority orders only within a workspace."
+seed: 18
+pods: {budget: 6, warm: 2, start: 5s}
+drain: 5m
+workspaces:
+  - name: a
+    task: {fixed: 20s}
+    priority: {urgent: 1, high: 1, medium: 1, low: 1, none: 1}
+    arrivals: [{poisson: {per_minute: 14, from: 0s, until: 3m}}]
+  - name: b
+    task: {fixed: 20s}
+    priority: {urgent: 1, none: 4}
+    arrivals: [{poisson: {per_minute: 14, from: 0s, until: 3m}}]
+phases:
+  - {name: contention, from: 30s, until: 3m}
+checks:
+  share: {phases: [contention], settle: 40s}
+  priority: {max_inversions: 0.05}

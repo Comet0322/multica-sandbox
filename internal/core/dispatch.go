@@ -168,6 +168,7 @@ func (c *Core) dropClaimedLocked(taskID, reason string) {
 // held pod to claim against, acquiring one when the policy asks; the pod the
 // task is placed on is woken to pick it up.
 func (c *Core) DispatchOnce(ctx context.Context) {
+	defer c.timeTick.since(time.Now())
 	c.readPending(ctx)
 	claimable := c.source.Claimable()
 	c.mu.Lock()
@@ -205,7 +206,9 @@ func (c *Core) servedLocked(ids []string) []string {
 func (c *Core) readPending(ctx context.Context) {
 	for _, id := range c.source.Claimable() {
 		for _, kind := range c.cfg.Kinds {
+			start := time.Now()
 			list, err := c.source.Pending(ctx, id, kind)
+			c.timePending.since(start)
 			c.mu.Lock()
 			if t := c.tenants[id]; t != nil && !t.removed {
 				if err != nil {
@@ -257,7 +260,9 @@ func (c *Core) claimRound(ctx context.Context) {
 			continue
 		}
 		tried = append(tried, policy.Target{Tenant: claim.Tenant, Kind: claim.Kind})
+		start := time.Now()
 		task, err := c.source.Claim(ctx, claim.Tenant, claim.Kind)
+		c.timeClaim.since(start)
 		if err != nil {
 			// One tenant's upstream failing must not hold back the others.
 			c.log.Warn("claim task", "pod_id", claim.Pod, "workspace_id", claim.Tenant, "error", err)

@@ -1,0 +1,23 @@
+# R4: bursts of half the budget, the budget, and twice it, a step each,
+# then a recovery step at a low rate. One claim a tick drains a burst of N
+# in about N seconds, so the p95 wait should track N; the recovery step's
+# waits should fall back to the first step's.
+name: ramp-burst
+description: "R4: bursts of 10, 20 and 40 on 20 pods, then recovery at 0.1 tasks/s."
+seed: 24
+pods: {budget: 20, warm: 4, start: 5s}
+drain: 6m
+workspaces:
+  - name: b
+    task: {fixed: 20s}
+    arrivals:
+      - burst: {at: 10s, count: 10}
+      - burst: {at: 3m10s, count: 20}
+      - burst: {at: 6m10s, count: 40}
+      - poisson: {per_minute: 6, from: 9m, until: 12m}
+phases:
+  - {name: bursts, from: 0s, until: 9m}
+  - {name: recovery, from: 9m, until: 12m}
+steps: {every: 3m, count: 4, dimension: burst size}
+checks:
+  knee: {completion: 0.95, wait_factor: 2, little_tolerance: 0.1}

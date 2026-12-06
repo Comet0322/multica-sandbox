@@ -1,0 +1,21 @@
+# S1: four workspaces of weight 1, all backlogged: each near a quarter of
+# the eight pods. Offered 36 tasks a minute against the 24 eight pods run
+# (20 s tasks), so every queue keeps work. Fixed task times keep the
+# calculator's answer simple. Settle: a task (20 s), a pod start (5 s) and
+# eight ticks, with margin: 40 s. Starvation: a pod release (20 s at most),
+# two ticks and a pod start, with margin: 30 s.
+name: s1-equal
+description: "S1: four workspaces, equal weights, saturated; each holds about 2 of 8 pods."
+seed: 11
+pods: {budget: 8, warm: 2, start: 5s}
+drain: 5m
+workspaces:
+  - {name: a, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 9, from: 0s, until: 3m}}]}
+  - {name: b, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 9, from: 0s, until: 3m}}]}
+  - {name: c, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 9, from: 0s, until: 3m}}]}
+  - {name: d, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 9, from: 0s, until: 3m}}]}
+phases:
+  - {name: contention, from: 30s, until: 3m}
+checks:
+  share: {phases: [contention], settle: 40s}
+  starvation: {bound: 30s}

@@ -774,6 +774,10 @@ The admin listener serves, read-only:
   `permanent`, `what` and `advice`; `failure_counts`, every failure since the
   manager started by kind; `live_pods`; `last_sync`;
   `oldest_lease_age_seconds`; `pending_fail_reports`; `override_problems`;
+  `timings`, the dispatch tick (`dispatch_tick`) and what it costs
+  (`pending_read`, `claim` upstream, `record_write` to the database), each
+  with `count`, `seconds_total` and `seconds_max` since the manager started
+  (sample it twice and take the difference);
   each pod with its `id`, `name`, `phase` (`warm`, `starting`, `running`,
   `held`, `idle` or `failed`), `kind`, `workspace_id`, `key`, `task_id`,
   `initiators`, `created_at`, `last_seen`, `hold_until`,

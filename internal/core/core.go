@@ -65,6 +65,9 @@ type Core struct {
 	pool   Pool
 	store  Store
 
+	// The costs of the dispatch tick and the calls it makes (Timings).
+	timeTick, timePending, timeClaim, timeWrite timer
+
 	mu sync.Mutex
 	// policy is the policy; every placement, claim-selection and
 	// lifetime decision comes from it.

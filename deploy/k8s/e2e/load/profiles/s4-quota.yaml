@@ -1,0 +1,18 @@
+# S4: q has a quota of 2 and a backlog of 30 at the start; o1 and o2 are
+# saturated. q never runs more than two (a hard rule); the other six pods
+# are used by o1 and o2 (work-conserving), three each, which the share
+# check sees.
+name: s4-quota
+description: "S4: a quota of 2 with a backlog of 30; the rest of the pods stay busy."
+seed: 14
+pods: {budget: 8, warm: 2, start: 5s}
+drain: 6m
+workspaces:
+  - {name: q, quota: 2, task: {fixed: 20s}, arrivals: [{burst: {at: 0s, count: 30}}]}
+  - {name: o1, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 13, from: 0s, until: 4m}}]}
+  - {name: o2, task: {fixed: 20s}, arrivals: [{poisson: {per_minute: 13, from: 0s, until: 4m}}]}
+phases:
+  - {name: contention, from: 20s, until: 4m}
+checks:
+  share: {phases: [contention], settle: 40s}
+  starvation: {bound: 30s}

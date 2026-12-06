@@ -1,0 +1,22 @@
+# R2: the number of workspaces served, the only dimension that moves: 4, 8,
+# 16, then 32 at a fixed 0.5 tasks a second in total. Every tick reads each
+# served workspace's queue from Multica one after the other, so the tick
+# should grow with the workspaces (its duration is in the report per
+# step); the knee is where it passes the 1 s interval. The driver creates
+# each step's new workspaces half a minute before the step.
+name: ramp-workspaces
+description: "R2: 4 to 32 workspaces at a fixed 0.5 tasks/s; the dispatch tick against the workspace count."
+seed: 22
+pods: {budget: 30, warm: 4, start: 5s}
+drain: 6m
+workspaces:
+  - name: t
+    copies: {count: 32, steps: [4, 8, 16, 32]}
+    task: {fixed: 20s}
+    arrivals:
+      - poisson: {per_minute: 30, from: 0s, until: 12m}
+phases:
+  - {name: ramp, from: 0s, until: 12m}
+steps: {every: 3m, count: 4, dimension: workspaces served}
+checks:
+  knee: {completion: 0.95, wait_factor: 2, little_tolerance: 0.1}

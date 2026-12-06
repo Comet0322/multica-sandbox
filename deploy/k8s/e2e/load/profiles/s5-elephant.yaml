@@ -1,0 +1,22 @@
+# S5: an elephant queues 80 tasks at the start; six mice trickle one task a
+# minute each. A mouse gets a pod at the next release: its wait is what it
+# would be alone plus at most one task (20 s), two ticks and a pod start:
+# bound 30 s (starvation), 45 s for any mouse task. The elephant's last
+# task waits for its whole backlog: 80 x 20 s over the pods, about 4
+# minutes.
+name: s5-elephant
+description: "S5: an elephant of 80 tasks and six mice; the mice wait at most a task's time."
+seed: 15
+pods: {budget: 8, warm: 2, start: 5s}
+drain: 6m
+workspaces:
+  - {name: elephant, task: {fixed: 20s}, arrivals: [{burst: {at: 0s, count: 80}}]}
+  - {name: mouse, task: {fixed: 20s}, copies: {count: 6}, arrivals: [{poisson: {per_minute: 1, from: 10s, until: 4m}}]}
+phases:
+  - {name: contention, from: 20s, until: 3m}
+checks:
+  starvation: {bound: 30s}
+  waits:
+    max: 45s
+    per_workspace:
+      elephant: {max: 6m}
