@@ -7,8 +7,8 @@
 # running that long after the comment, so a trial can fill the pool.
 # SANDBOX_FAKE_MEMORY (MiB) makes the task hold that much memory for a few
 # seconds, so a trial can run a pod out of memory. SANDBOX_FAKE_BRANCH names a
-# git branch the agent looks for in a repository under the pod's bare repo
-# cache (MULTICA_WORKSPACES_ROOT/.repos): found, it says so; not found, it
+# git branch the agent looks for in a repository in the daemon's workspaces
+# root, beside its bare repo cache: found, it says so; not found, it
 # commits to a new branch of that name and never pushes it, as an agent that
 # hands its work to the next one on the same pod would.
 #
@@ -249,7 +249,19 @@ issue="$(printf '%s' "$prompt" | grep -oE 'assigned issue ID is: [0-9a-f-]{36}' 
 parent="$(printf '%s' "$prompt" | grep -oE -- '--parent [0-9a-f-]{36}' | head -n 1 | sed 's/.* //')"
 branch=""
 if [ -n "${SANDBOX_FAKE_BRANCH:-}" ]; then
-	repo="${MULTICA_WORKSPACES_ROOT:-$HOME/multica_workspaces}/.repos/sandbox-fake"
+	# The daemon's workspaces root, where a real agent's checkout and its
+	# unpushed work live: the daemon passes no MULTICA_WORKSPACES_ROOT to the
+	# agent, so it is found above the task's directory, as the one holding
+	# the daemon's .repos cache. Beside that cache, not in it: the daemon's
+	# GC owns what is inside.
+	wsroot="${MULTICA_WORKSPACES_ROOT:-}"
+	if [ -z "$wsroot" ]; then
+		d="$PWD"
+		while [ "$d" != / ] && [ ! -d "$d/.repos" ]; do d="$(dirname "$d")"; done
+		wsroot="$d"
+		[ "$d" != / ] || wsroot="$HOME/multica_workspaces"
+	fi
+	repo="$wsroot/.sandbox-fake-repo"
 	if sha="$(git -C "$repo" rev-parse --short --verify -q "refs/heads/$SANDBOX_FAKE_BRANCH" 2>/dev/null)"; then
 		branch=", branch $SANDBOX_FAKE_BRANCH found at $sha"
 	elif mkdir -p "$repo" && git -C "$repo" init -q 2>/dev/null &&
