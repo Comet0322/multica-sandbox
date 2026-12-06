@@ -25,6 +25,49 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+The manager on the sandbox service v0.3.0 for what it is built for
+(`.scratch/v0.2.0-sandbox-service/plan.md`, ADR 0011).
+
+### Changed
+
+- **A held or idle pod is a paused sandbox.** When a task with a key ends,
+  its sandbox is paused in the sandbox service (its files kept in the
+  service's object storage, its pod deleted) and resumed, the next
+  generation under the same ID, for the key's next task; an idle pool pod is
+  paused too. A pause or resume the service gives up on, or a paused sandbox
+  it ends, gives the key a fresh pod; a task placed there runs once.
+- **The budget counts pods that run** (warm, starting, running): paused
+  sandboxes take no room, and nothing is evicted any more. A resume with the
+  budget full takes the place of the warm pod its claim was made against.
+  Fair sharing counts the same pods.
+- **`SANDBOX_HOLD_TIMEOUT` defaults to `12h`** (was `10m`): a hold costs
+  storage only, and the runtime's `paused_ttl` caps it.
+- **Pods bound for the work in sight.** The manager binds as many of the
+  service's warm pods as queued tasks could take, in one listing, and lets
+  the spares go after a minute; `SANDBOX_WARM_PODS` defaults to `1`.
+- **Pod-template mode holds nothing**: it cannot pause, so every pod is
+  deleted when its task ends. It stays for kind only.
+
+### Added
+
+- **The gateway binds a task token to its sandbox** (`gateway/`, opt-in with
+  `GATEWAY_SANDBOX_RESOLVE_URL`): a request is served only from the address
+  of the sandbox running the token's task, which the gateway asks the
+  sandbox service (`GET /v1/resolve`); the manager writes the task into the
+  sandbox's metadata (`sandbox-manager/task`) when its pod picks it up.
+
+### Migration
+
+- None. The dispatch record's held and idle pods are read as paused
+  sandboxes: a v0.1.0 record's are paused on takeover.
+
+### Deploying
+
+- The manager's runtime in the sandbox service needs a `snapshot` (the
+  daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never
+  `.multica`) and no `idle_policy`; size its `warm` for bursts and its
+  `paused_ttl` for how long a key keeps its files.
+
 ## [v0.1.0] - 2026-12-06
 
 The first version taken into the company, replacing v0.0.1 (which the

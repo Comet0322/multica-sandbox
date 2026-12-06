@@ -5,8 +5,8 @@ A member assigns an issue to an agent bound to one of the manager's runtimes in 
 ## Sub-features
 
 - `pool-task` a task of a pool runtime completes on a pod.
-- `clean-task` a task of a clean runtime gets a pod that served no one, keeps it within its hold, and never shares it with another issue.
-- `handoff-on-one-pod` agent B, handed agent A's issue while A's pod is held, lands on that pod and finds A's unpushed branch.
+- `clean-task` a task of a clean runtime gets a pod that served no one, keeps it within its hold (paused between its tasks, sandbox service only), and never shares it with another issue.
+- `handoff-on-one-pod` agent B, handed agent A's issue while A's pod is held, lands on that pod, resumed, and finds A's unpushed branch (sandbox service only; see [Pause and resume](./pause-and-resume.md)).
 - `handoff-across-pods` after the hold and the idle pod are gone, B lands on a new pod and finds nothing of A's.
 - `skills-and-mcp` a skill and an MCP server bound to an agent in Multica reach the agent in the pod: its comment carries `skill e2e-skill (marker <run>)` and `mcp mcp-echo: echo <run>` (a host MCP server behind a bearer secret, called from the pod); an agent with none bound sees neither; the secret is in no Multica output, manager log, pod log or pod HOME file.
 - `privacy` no pod name or IP appears in Multica's runtimes, issues, comments, task runs or messages; agents see the hostname `sandbox`.

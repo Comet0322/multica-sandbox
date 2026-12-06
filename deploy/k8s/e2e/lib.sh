@@ -116,6 +116,10 @@ run_sandboxes() {
 	filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri')
 	sbx GET "/sandboxes?pageSize=200&metadata=$filter" | jq -r '.items[] | "\(.id) \(.status.state)"'
 }
+# sandbox_state and sandbox_generation read one sandbox of this run.
+sandbox_state() { sbx GET "/sandboxes/$1" 2>/dev/null | jq -r '.status.state // empty'; }
+sandbox_generation() { sbx GET "/sandboxes/$1" 2>/dev/null | jq -r '.extensions.generation // empty'; }
+sandbox_paused() { [ "$(sandbox_state "$1")" = Paused ]; }
 # A sandbox lives until its delete is asked for (Stopping) or it ends.
 sandbox_live() { case $1 in Pending | Running | Pausing | Paused | Resuming) return 0 ;; esac; return 1; }
 

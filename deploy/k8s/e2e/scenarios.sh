@@ -9,7 +9,9 @@
 #                        unpushed branch
 #   clean                a clean task gets a new pod, the pod serves its own
 #                        issue again and no other, and a resume after the pod
-#                        is gone runs on a new pod without an error
+#                        is gone runs on a new pod without an error (with the
+#                        sandbox service; with pod templates nothing is
+#                        held, and the second task gets a new pod)
 #   out-of-memory        a task over its pod's memory limit fails with the
 #                        out-of-memory reason, and the next task runs
 #   restart              restarting the manager mid-task keeps the task, and
@@ -18,15 +20,23 @@
 #                        has not started it hands it again once restarted:
 #                        the task runs and is not failed
 #   handoff-on-one-pod   agent B lands on the held pod and finds agent A's
-#                        unpushed branch
+#                        unpushed branch (sandbox service only)
+#   pause-resume         between A and B the held sandbox is Paused, and B
+#                        runs on its next generation (sandbox service only)
+#   paused-restart       a manager restarted while a key's sandbox is paused
+#                        resumes it for the key's next task (sandbox service
+#                        only)
+#   resume-fallback      a key whose paused sandbox ended (as at its
+#                        paused_ttl) gets a fresh sandbox: the task runs once
+#                        and does not fail (sandbox service only)
 #   skills-and-mcp       a skill and an MCP server bound to an agent in
 #                        Multica reach the agent in the pod and work there
 #                        (a host MCP server behind a bearer secret, called
 #                        from the pod); an agent with none bound sees neither;
 #                        the secret is not shown by Multica or logged
-#   budget               a full budget deletes an idle pool runtime pod
-#                        before a held one, and never a pod within another
-#                        department's guarantee
+#   budget               paused pods take no room: with the budget full of
+#                        paused pods, new tasks run, and no paused pod is
+#                        deleted for them (sandbox service only)
 #   owner                every pod is owned by the owner Deployment, and
 #                        deleting it has Kubernetes delete the pods (kind
 #                        only)
@@ -100,7 +110,16 @@ pc=$(lease_pod "$tz1")
 id=$(leases | jq -r --arg t "$tz1" '[.[] | select(.task_id == $t)][0].pod_id')
 grep -qxF "$id" <<<"$seen_before" && fail "the clean task ran on $pc, which had served before"
 last_comment "$z" | grep -q 'earlier task files 0' || fail "the clean task's pod had files: $(last_comment "$z")"
+if [ -z "$remote" ]; then
+	# Pod templates cannot pause: nothing is held, the pod goes with its task.
+	wait_for "the clean pod $pc to be deleted when its task ends" 60 pod_gone "$pc"
+	comment "$z" "again"
+	tz2=$(wait_tasks "$z" 2 completed 180)
+	[ "$(lease_pod "$tz2")" != "$pc" ] || fail "the second clean task ran on the deleted pod $pc"
+	pass "clean (pod templates): issue z got the new pod $pc, deleted when its task ended; the next task got another"
+else
 wait_for "$pc to be held" 30 pod_in_phase "$pc" held
+wait_for "$pc to be paused in the sandbox service" 60 sandbox_paused "$pc"
 comment "$z" "again"
 w=$(new_issue "clean w" "$clean")
 tz2=$(wait_tasks "$z" 2 completed 120)
@@ -115,7 +134,8 @@ tz3=$(wait_tasks "$z" 3 completed 180)
 pz3=$(lease_pod "$tz3")
 [ "$pz3" != "$pc" ] || fail "the resumed task ran on the deleted pod"
 last_comment "$z" | grep -q 'earlier task files 0' || fail "the resumed task's new pod had files"
-pass "clean: issue z got the new pod $pc and again within its hold; issue w got $pw; after the hold the resume ran on the new pod $pz3 and completed"
+pass "clean: issue z got the new pod $pc and again within its hold (paused between); issue w got $pw; after the hold the resume ran on the new pod $pz3 and completed"
+fi
 
 # --- out of memory -------------------------------------------------------------
 step "out of memory (a 1.5 GiB task in a 1Gi pod)"
@@ -174,17 +194,51 @@ wait_tasks "$q" 1 completed 120 >/dev/null
 pass "restart before start: task $placed, $restored and not started when the manager was killed, was handed again by the new manager and completed"
 
 # --- handoff on one pod --------------------------------------------------------
-step "handoff on one pod (hold 10m)"
+if [ -n "$remote" ]; then
+step "handoff on one pod (hold 10m), paused between"
 x=$(new_issue "handoff on one pod" "$agent_a")
 tx1=$(wait_tasks "$x" 1 completed 180)
 px=$(lease_pod "$tx1")
 last_comment "$x" | grep -q 'branch handoff created' || fail "agent A did not create its branch: $(last_comment "$x")"
 wait_for "$px to be held" 30 pod_in_phase "$px" held
+gen1=$(sandbox_generation "$px")
+wait_for "$px to be paused in the sandbox service" 60 sandbox_paused "$px"
+resume_from=$(date +%s)
 assign "$x" "$agent_b"
-tx2=$(wait_tasks "$x" 2 completed 180)
-[ "$(lease_pod "$tx2")" = "$px" ] || fail "agent B ran on $(lease_pod "$tx2"), want the held pod $px"
+tx2=$(wait_tasks "$x" 2 completed 240)
+echo "B's task completed $(($(date +%s) - resume_from))s after its assignment, a resume included (a new pod, the files restored)"
+[ "$(lease_pod "$tx2")" = "$px" ] || fail "agent B ran on $(lease_pod "$tx2"), want the held sandbox $px"
+gen2=$(sandbox_generation "$px")
+[ "$gen2" -gt "$gen1" ] || fail "$px is at generation $gen2 after B, want past A's $gen1: it was not resumed"
 last_comment "$x" | grep -q 'branch handoff found' || fail "agent B did not find A's branch: $(last_comment "$x")"
-pass "handoff on one pod: agent B landed on the held pod $px and found agent A's unpushed branch"
+pass "handoff on one pod: agent B landed on the held sandbox $px and found agent A's unpushed branch"
+pass "pause-resume: $px was Paused between A and B (generation $gen1), and B ran on generation $gen2"
+
+step "paused restart: the manager restarts while $px is paused"
+wait_for "$px to be paused again" 60 sandbox_paused "$px"
+stop_manager
+start_manager
+grep -q '"msg":"pods adopted"' "$state/manager.log" || fail "the new manager adopted nothing"
+sandbox_paused "$px" || fail "$px is $(sandbox_state "$px") after the restart, want still Paused"
+comment "$x" "after the restart"
+tx3=$(wait_tasks "$x" 3 completed 240)
+[ "$(lease_pod "$tx3")" = "$px" ] || fail "the task after the restart ran on $(lease_pod "$tx3"), want the paused sandbox $px"
+gen3=$(sandbox_generation "$px")
+[ "$gen3" -gt "$gen2" ] || fail "$px is at generation $gen3, want past $gen2"
+pass "paused-restart: the restarted manager kept $px paused and resumed it (generation $gen3) for the issue's next task"
+
+step "resume fallback: the paused sandbox ends, the key's next task gets a fresh one"
+wait_for "$px to be paused again" 60 sandbox_paused "$px"
+sbx DELETE "/sandboxes/$px" >/dev/null
+wait_for "the manager to forget $px" 60 sh -c "! curl -fsS '$ADMIN/v1/inventory' | jq -e --arg id '$px' '.pods[] | select(.id == \$id and .phase != \"failed\")' >/dev/null"
+comment "$x" "after the sandbox ended"
+tx4=$(wait_tasks "$x" 4 completed 180)
+px4=$(lease_pod "$tx4")
+[ "$px4" != "$px" ] || fail "the task ran on the ended sandbox $px"
+[ "$(tasks "$x" | jq -rs '[.[] | select(.status == "failed")] | length')" = 0 ] || fail "a task of the issue failed: $(tasks "$x")"
+[ "$(tasks "$x" | wc -l)" = 4 ] || fail "the issue has $(tasks "$x" | wc -l) tasks, want 4: the last ran once"
+pass "resume-fallback: with $px ended while paused, the next task ran once on the fresh sandbox $px4 and nothing failed"
+fi
 
 # --- skills and MCP ------------------------------------------------------------
 step "skills and MCP: what Multica binds to an agent reaches it in the pod"
@@ -233,44 +287,31 @@ stop_mcp_echo
 pass "skills-and-mcp: the agent with the skill and MCP server bound saw 'skill e2e-skill (marker $marker)' and 'mcp mcp-echo: echo $marker'; the agent with none bound saw neither; the secret is not in the manager's log, its audit log or $logs"
 
 # --- budget --------------------------------------------------------------------
-step "budget: 3 pods"
+if [ -n "$remote" ]; then
+step "budget: 2 pods, paused pods take no room"
 stop_manager
 delete_managed_pods >/dev/null
 overrides 'a: {hold_timeout: 10m}
-b: {hold_timeout: 10m, guarantee: 1}'
-start_manager SANDBOX_MAX_PODS=3
+b: {hold_timeout: 10m}'
+start_manager SANDBOX_MAX_PODS=2 SANDBOX_WARM_PODS=1
 ws=$wsb
 b1=$(new_issue "budget b1" "$fast_b")
 pb1=$(lease_pod "$(wait_tasks "$b1" 1 completed 180)")
 ws=$wsa
-a0=$(new_issue "budget a0" "$slow")
-wait_tasks "$a0" 1 running 120 >/dev/null
 a1=$(new_issue "budget a1" "$fast")
 pa1=$(lease_pod "$(wait_tasks "$a1" 1 completed 180)")
-wait_for "$pa1 to be held" 30 pod_in_phase "$pa1" held
-# a0 ends with no hold, so its pod becomes idle.
-overrides 'a: {hold_timeout: 0s}
-b: {hold_timeout: 10m, guarantee: 1}'
-ta0=$(wait_tasks "$a0" 1 completed 120)
-pa0=$(lease_pod "$ta0")
-wait_for "$pa0 to be idle" 30 pod_in_phase "$pa0" idle
-echo "pods: $pb1 held (b), $pa1 held (a), $pa0 idle (a)"
+wait_for "$pb1 to be paused" 60 sandbox_paused "$pb1"
+wait_for "$pa1 to be paused" 60 sandbox_paused "$pa1"
+echo "paused: $pb1 (b), $pa1 (a); the budget of 2 is free for running pods"
 ws=$wsb
 b2=$(new_issue "budget b2" "$fast_b")
-pb2=$(lease_pod "$(wait_tasks "$b2" 1 completed 180)")
-pod_gone "$pa0" || fail "the idle pod $pa0 was kept"
-pod_exists "$pa1" || fail "the held pod $pa1 was deleted before the idle one"
-pod_exists "$pb1" || fail "b's held pod $pb1 was deleted"
-echo "b2 ran on $pb2; the idle pod $pa0 was deleted, the held ones kept"
-overrides 'a: {hold_timeout: 10m}
-b: {hold_timeout: 10m, guarantee: 2}'
-wait_for "$pb2 to be held" 30 pod_in_phase "$pb2" held
 ws=$wsa
 a2=$(new_issue "budget a2" "$fast")
+pb2=$(ws=$wsb lease_pod "$(ws=$wsb wait_tasks "$b2" 1 completed 180)")
 pa2=$(lease_pod "$(wait_tasks "$a2" 1 completed 180)")
-pod_exists "$pb1" && pod_exists "$pb2" || fail "a pod within b's guarantee was deleted for a"
-pod_gone "$pa1" || fail "a's own held pod $pa1 was kept, so something else went"
-pass "budget: with 3 pods full, b's task deleted a's idle pod $pa0 and kept the held $pa1; with b's guarantee 2, a's task deleted a's own held $pa1 and kept b's $pb1 and $pb2"
+pod_exists "$pb1" && pod_exists "$pa1" || fail "a paused sandbox was deleted for the budget"
+pass "budget: with $pb1 and $pa1 paused, b2 ran on $pb2 and a2 on $pa2 within a budget of 2; no paused sandbox was deleted"
+fi
 
 # --- owner ----------------------------------------------------------------------
 if [ -n "$owner" ]; then

@@ -1,5 +1,5 @@
 Type: plan
-Status: in progress (operator's go, 2026-12-06)
+Status: PR1 to PR6 done on `v0.2.0-sandbox-service`; PR7 deferred; PR8 waits for the live check
 
 # v0.2.0: the manager on the sandbox service it is built for
 
@@ -119,45 +119,60 @@ live check (PR8) needs kind and comes last.
 
 ### PR2 harness-on-service: the integration harness on a fake of the service
 
-- [ ] Depends on: PR1.
-- [ ] Files: `internal/sandbox/sandboxtest` (new: a fake of the lifecycle API the manager uses: create with env and metadata, list by metadata, get, delete, pause, resume, renew-expiration, metadata patch; hooks to fail creates, lose a sandbox, fail a pause or a resume), `internal/sandbox/remote_test.go` (uses it), `internal/manager/*_test.go` (the harness on `RemoteService` against it; simulated daemons take their pod token from the create's env).
-- [ ] Change: tests only. The harness proves the manager on the code path the company runs.
-- [ ] Result: every harness test passes on the fake service; no test of `internal/manager` imports `k8s.io`.
-- [ ] Verify: `go test ./...`, `go vet ./...`.
+- [x] Depends on: PR1.
+- [x] Files: `internal/sandbox/sandboxtest` (new: a fake of the lifecycle API the manager uses: create with env and metadata, list by metadata, get, delete, pause, resume, renew-expiration, metadata patch; hooks to fail creates, lose a sandbox, fail a pause or a resume), `internal/sandbox/remote_test.go` (uses it), `internal/manager/*_test.go` (the harness on `RemoteService` against it; simulated daemons take their pod token from the create's env).
+- [x] Change: tests only. The harness proves the manager on the code path the company runs.
+- [x] Result: every harness test passes on the fake service; no test of `internal/manager` imports `k8s.io`.
+- [x] Verify: `go test ./...`, `go vet ./...`.
+- [x] Done: `d93df19` (the fake), `41e1029` (the harness). `go test ./...` green; the harness imports no `k8s.io`.
 
 ### PR3 pause-resume-client: the pool side pauses and resumes
 
-- [ ] Depends on: PR2.
-- [ ] Files: `internal/sandbox` (`Service` gains `Pause` and `Resume`; `RemoteService` keeps a wanted state per held sandbox and converges to it on each listing, renews the expiry on resume, reports `pausing`, `paused`, `resuming`; a failed pause or resume reports the sandbox lost and deletes it; `Adopt` takes the wanted state; `KubeService` answers `ErrUnsupported`), `internal/core/ports.go` (`Pool.Pause`, `Pool.Resume`, `HeldPod.Paused`, the new pod states), `internal/multica/pool`, `internal/multica/devpods`.
-- [ ] Change: the pool can pause and resume; nothing asks it to yet.
-- [ ] Result: against the fake, a pause leaves the sandbox paused and listed as held; a resume brings it back under the same ID with its pod token; a resume the service gives up on, a pause it fails, and a paused sandbox ended at `paused_ttl` each report the sandbox lost once; a restart converges a sandbox whose wanted state the service had not reached.
-- [ ] Verify: unit tests of `RemoteService` against the fake; `go test ./...`.
+- [x] Depends on: PR2.
+- [x] Files: `internal/sandbox` (`Service` gains `Pause` and `Resume`; `RemoteService` keeps a wanted state per held sandbox and converges to it on each listing, renews the expiry on resume, reports `pausing`, `paused`, `resuming`; a failed pause or resume reports the sandbox lost and deletes it; `Adopt` takes the wanted state; `KubeService` answers `ErrUnsupported`), `internal/core/ports.go` (`Pool.Pause`, `Pool.Resume`, `HeldPod.Paused`, the new pod states), `internal/multica/pool`, `internal/multica/devpods`.
+- [x] Change: the pool can pause and resume; nothing asks it to yet.
+- [x] Result: against the fake, a pause leaves the sandbox paused and listed as held; a resume brings it back under the same ID with its pod token; a resume the service gives up on, a pause it fails, and a paused sandbox ended at `paused_ttl` each report the sandbox lost once; a restart converges a sandbox whose wanted state the service had not reached.
+- [x] Verify: unit tests of `RemoteService` against the fake; `go test ./...`.
+- [x] Done: `2e0a693`. Unit tests of `RemoteService` against the fake; `go test ./...`, `-race`, store tests green.
 
 ### PR4 holds-are-paused: the data shape
 
-- [ ] Depends on: PR3.
-- [ ] Files: `internal/policy` (decisions `Pause` and `Resume`; held and idle sandboxes counted out of the budget and occupancy; room for a resume, else the claim's warm sandbox gives way; `victim`, `mayDelete` and the eviction order deleted), `internal/core` (carry out `Pause` and `Resume` without the lock, a failed pause deletes; restore passes the wanted state; live pods count no paused sandbox), `internal/multica/tasksource/overrides.go` and `cmd/sandbox-manager` (hold timeout default 12h), `GLOSSARY.md` (Hold, Pod, Budget, Occupancy, Eviction, Idle pod), `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`.
-- [ ] Change: the table above.
-- [ ] Result: the second task of an issue runs on the same sandbox, resumed (generation 2), and no pod runs between the two; a failed resume runs the task once, on a fresh sandbox; a full budget of running tasks makes a claim wait, deleting no paused sandbox; a manager restarted with a paused sandbox in its record resumes it for the key's next task.
-- [ ] Verify: policy tests (placement, budget, shares, restore), core tests with fakes, harness tests (hold, resume, failed resume, restart), store tests unchanged (no migration).
+- [x] Depends on: PR3.
+- [x] Files: `internal/policy` (decisions `Pause` and `Resume`; held and idle sandboxes counted out of the budget and occupancy; room for a resume, else the claim's warm sandbox gives way; `victim`, `mayDelete` and the eviction order deleted), `internal/core` (carry out `Pause` and `Resume` without the lock, a failed pause deletes; restore passes the wanted state; live pods count no paused sandbox), `internal/multica/tasksource/overrides.go` and `cmd/sandbox-manager` (hold timeout default 12h), `GLOSSARY.md` (Hold, Pod, Budget, Occupancy, Eviction, Idle pod), `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`.
+- [x] Change: the table above.
+- [x] Result: the second task of an issue runs on the same sandbox, resumed (generation 2), and no pod runs between the two; a failed resume runs the task once, on a fresh sandbox; a full budget of running tasks makes a claim wait, deleting no paused sandbox; a manager restarted with a paused sandbox in its record resumes it for the key's next task.
+- [x] Verify: policy tests (placement, budget, shares, restore), core tests with fakes, harness tests (hold, resume, failed resume, restart), store tests unchanged (no migration).
+- [x] Done: `630bcee`. Policy, core and harness tests green, `-race` too; store tests unchanged and green. A listing that may predate a pause or resume call no longer calls again (found by the harness: a resume the service gave up on was retried).
 
 ### PR5 warm-from-service: no pods kept beyond the one that registers
 
-- [ ] Depends on: PR4.
-- [ ] Files: `internal/policy` (how many pods queued tasks are waiting for), `internal/core` (tells the pool each tick), `internal/sandbox/remote.go` (keeps that many bound, within the budget, instead of a fixed warm count plus one), `cmd/sandbox-manager` (`SANDBOX_WARM_PODS` default 1), docs.
-- [ ] Change: a create binds one of the service's warm pods at once, so the manager keeps one bound sandbox (its daemon registers the workspaces' runtimes, which the manager learns from it) and binds more as tasks queue. The operator sizes the service runtime's `warm`.
-- [ ] Result: with five tasks queued and one warm sandbox, five sandboxes are bound in one tick, not one per pod start.
-- [ ] Verify: policy and core tests; a harness test of the burst.
+- [x] Depends on: PR4.
+- [x] Files: `internal/policy` (how many pods queued tasks are waiting for), `internal/core` (tells the pool each tick), `internal/sandbox/remote.go` (keeps that many bound, within the budget, instead of a fixed warm count plus one), `cmd/sandbox-manager` (`SANDBOX_WARM_PODS` default 1), docs.
+- [x] Change: a create binds one of the service's warm pods at once, so the manager keeps one bound sandbox (its daemon registers the workspaces' runtimes, which the manager learns from it) and binds more as tasks queue. The operator sizes the service runtime's `warm`.
+- [x] Result: with five tasks queued and one warm sandbox, five sandboxes are bound in one tick, not one per pod start.
+- [x] Verify: policy and core tests; a harness test of the burst.
+- [x] Done: `6ce216c`. The burst is proved by the policy (`Wanted`), the core (the tick tells the pool) and `RemoteService` (binds what is wanted within the budget, spares go after a minute) tests, not a harness test.
 
 ### PR6 resolve: the gateway checks where a task token comes from
 
-- [ ] Depends on: PR4.
-- [ ] Files: `internal/sandbox/remote.go` and `internal/core` (the sandbox's metadata names the task it runs, `sandbox-manager/task`, set when the pod picks it up and cleared when it ends), `gateway/` (with `GATEWAY_SANDBOX_RESOLVE_URL` and a resolver key, a request is served only when the caller's address resolves to a running sandbox whose task is the token's), docs.
-- [ ] Change: a task token copied out of its pod is refused anywhere else. Off unless configured, since a mesh may hide the caller's address.
-- [ ] Result: the gateway serves the pod running the task and refuses the same token from another pod.
-- [ ] Verify: gateway unit tests against a fake resolve; the manager's metadata in the fake's record.
+- [x] Depends on: PR4.
+- [x] Files: `internal/sandbox/remote.go` and `internal/core` (the sandbox's metadata names the task it runs, `sandbox-manager/task`, set when the pod picks it up and cleared when it ends), `gateway/` (with `GATEWAY_SANDBOX_RESOLVE_URL` and a resolver key, a request is served only when the caller's address resolves to a running sandbox whose task is the token's), docs.
+- [x] Change: a task token copied out of its pod is refused anywhere else. Off unless configured, since a mesh may hide the caller's address.
+- [x] Result: the gateway serves the pod running the task and refuses the same token from another pod.
+- [x] Verify: gateway unit tests against a fake resolve; the manager's metadata in the fake's record.
+- [x] Done: `583e73c`. Gateway tests (with `GATEWAY_TEST_DATABASE_URL`) and a harness test of the metadata.
 
 ### PR7 runtime-per-kind: each kind its service runtime, so its egress
+
+Deferred (2026-12-06): not in this run. Design below; what it takes: the
+policy's warm pods carry the kinds their runtime serves (`PodAcquired` with
+kinds, `warmPod` by tenant and kind), `Acquire` names a kind and the core's
+`Pool.Acquire` passes it, one `RemoteService` per runtime behind one pool
+(each filtering the shared instance's listing by `extensions.runtime`, and
+`Adopt` deleting only its runtime's), `Wanted` per kind, and the minimum of
+one warm pod kept once overall. Until then a manager uses one runtime for
+every kind (`SANDBOX_SERVICE_RUNTIME`), and that runtime's egress applies to
+all its pods.
 
 - [ ] Depends on: PR4.
 - [ ] Files: `cmd/sandbox-manager` (`SANDBOX_SERVICE_RUNTIMES=pool=multica-pool,clean=multica-clean`; `SANDBOX_SERVICE_RUNTIME` stays for one runtime for all), `internal/sandbox/remote.go` (sandboxes by runtime), `internal/policy` (a warm sandbox takes only the kinds its runtime serves), docs.
@@ -167,7 +182,7 @@ live check (PR8) needs kind and comes last.
 
 ### PR8 release notes and the live check
 
-- [ ] Depends on: PR4 to PR7.
+- [ ] Depends on: PR4 to PR6 (PR7 deferred). Done except the live check: the docs, the changelog, the ADR (in PR4) and the scenarios are written; the scenarios have not run.
 - [ ] Files: `docs/adr/0011-holds-are-paused-sandboxes.md`, `CHANGELOG.md` (Unreleased), `docs/DEPLOYMENT.md`, `deploy/RUNBOOK.md` (from v0.1.0: the record is read as is; its held and idle pods are paused on takeover), `deploy/k8s/e2e/scenarios.sh` (new scenarios, against the service only), the verify skill's table and feature map, `AGENTS.md`.
 - [ ] Verify (kind, when the parent hands it over): `e2e.sh scenarios` against the sandbox service with the new scenarios `pause-resume` (the issue's second task on the same sandbox at generation 2, a file the first task wrote still there, no pod between the two), `resume-fallback` (the snapshot deleted in MinIO or the sandbox stopped meanwhile: the task runs once on a fresh sandbox), `paused-failover` (the leader killed with a paused sandbox in its record: the new leader resumes it for the key's next task); `failover`, `locked`, `smoke` green; template mode's `smoke` still green.
 

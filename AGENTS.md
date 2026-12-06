@@ -28,7 +28,9 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 | `release-v0.2.0` | The full release check at `73090de` (its tags were withdrawn) |
 | `gitlab-username` | GitLab users found by username (`username@<domain>`); `.env` ignored |
 | `live-haiku` | `e2e.sh locked-live`: a real model (opt-in, the operator's key in `.env`) |
-| `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
+| `changelog-v0.0.1` | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
+| `release-v0.1.0-final` | v0.1.0 as released |
+| `v0.2.0-sandbox-service` (top) | v0.2.0: holds are paused sandboxes, warm pods bound for the queue, tokens bound to their sandbox (`.scratch/v0.2.0-sandbox-service/plan.md`) |
 
 - Done: `.scratch/full-path-and-gateway/` (plan.md, every PR ticked). Not yet run on the stack: the `security-scan` skill and `/code-review`, which a handover needs.
 - HA: `.scratch/two-services-with-ha/`, read `map.md` first. Steps 1 and 2 are done: the manager runs two replicas, one leader elected in Postgres (`step-2.md`, branch `ha-leader`, PR1 of `.scratch/company-v0.1.0/plan.md`).

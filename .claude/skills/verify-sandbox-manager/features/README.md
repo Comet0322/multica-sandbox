@@ -26,8 +26,9 @@ Each feature file starts with an H1 title and one paragraph on the observable be
 ## Features
 
 - [Run a task on a pod](./run-a-task.md): pool and clean tasks complete on real pods, holds and handoffs, and no pod detail reaches Multica.
+- [Pause and resume](./pause-and-resume.md): a held key's sandbox is paused between its tasks and resumed for the next, across a restart, with a fresh sandbox when the paused one ended.
 - [Manager restart](./manager-restart.md): the dispatch record in Postgres lets a restarted manager take over running and placed tasks.
 - [Failover](./failover.md): two replicas, one leader; the leader killed or stopped with tasks running and queued.
 - [Pod failures](./pod-failures.md): out of memory, a pod that cannot start, the broken state, and the owner Deployment.
-- [Budget and fair sharing](./budget-and-fair-share.md): which pod the full budget deletes, guarantees, weights and overrides.
+- [Budget and fair sharing](./budget-and-fair-share.md): paused pods take no room, guarantees, weights and overrides.
 - [Admin API and dispatch page](./admin-api-and-dispatch-page.md): what an operator reads, on a manager started by hand or on simulated pods.
