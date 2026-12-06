@@ -100,6 +100,13 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
    sealed table through `sandbox-gateway key set`; the table's protection is
    the database's grants.
 
+4. Nexus is one site for every language, reached by URL; whether its
+   addresses are stable is unknown (operator, 2026-12-06). PR3 allows it by
+   hostname with an Istio `ServiceEntry` when the sandbox namespace is in the
+   mesh, else by `ipBlock`, with a check script that resolves the URL's host
+   and fails, naming the new addresses, when the allowed blocks no longer
+   cover them (run at deploy and on a schedule).
+
 ## After v0.1.0: v0.2.0, without the Multica CLI
 
 Outline only; a plan of its own once v0.1.0 is in the company.
