@@ -423,7 +423,9 @@ func (r *RemoteService) tick(ctx context.Context) {
 		case stepDrop:
 			r.deleteRemote(ctx, t.id)
 		case stepPause:
-			r.pauseRemote(ctx, t.id)
+			if err := r.pauseRemote(ctx, t.id); err != nil {
+				r.pauseRefused(ctx, t.id, err)
+			}
 		case stepResume:
 			r.resumeRemote(ctx, t.id)
 		}
@@ -560,6 +562,24 @@ func (r *RemoteService) pauseRemote(ctx context.Context, id PodID) error {
 	}
 	r.log.Warn("pause sandbox; asked again at the next listing", "pod", id, "error", err.Error())
 	return nil
+}
+
+// pauseRefused loses a pod whose pause, asked again, the service refused,
+// as one whose pause it gave up on: its sandbox runs and cannot be paused.
+func (r *RemoteService) pauseRefused(ctx context.Context, id PodID, err error) {
+	why := "the sandbox could not be paused: " + err.Error()
+	unlock := r.lock()
+	pd := r.pods[id]
+	if pd == nil || pd.state != PodPausing {
+		unlock()
+		return
+	}
+	r.loseLocked(pd, why, r.cfg.Now())
+	unlock()
+	if r.cfg.Notify != nil {
+		r.cfg.Notify.Lost(id, why)
+	}
+	r.deleteRemote(ctx, id)
 }
 
 // resumeRemote asks the service to resume a sandbox and renews its expiry

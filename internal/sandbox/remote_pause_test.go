@@ -370,3 +370,29 @@ func TestRemoteResumeTimesOutFromItsOwnCall(t *testing.T) {
 		t.Fatalf("lost %v, want %s past its start timeout", lost.ids, id)
 	}
 }
+
+// A pause asked again, because the service still lists the sandbox running,
+// and refused there, loses the pod as a pause the service gave up on does:
+// it is not left pausing, counted against the budget, until its hold ends.
+func TestRemoteLosesAPodWhosePauseAskedAgainIsRefused(t *testing.T) {
+	f := sandboxtest.New(t)
+	now := time.Now()
+	lost := &lostRecorder{}
+	r, id := clockedHeldPod(t, f, lost, &now)
+	ctx := context.Background()
+	f.Hold(true, false)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// The pause never took (the service lost it), and now it is refused.
+	f.SetState(string(id), sandboxtest.Running, "")
+	f.RefusePauses(true)
+	now = now.Add(askAgain + time.Second)
+	r.tick(ctx)
+	if len(lost.ids) != 1 || lost.ids[0] != id {
+		t.Fatalf("lost %v, want %s", lost.ids, id)
+	}
+	if f.Has(string(id)) {
+		t.Fatal("the sandbox was kept")
+	}
+}

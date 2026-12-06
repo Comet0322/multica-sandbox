@@ -89,6 +89,9 @@ type Service struct {
 	// holdPause and holdResume keep pauses and resumes in flight
 	// (Pausing, Resuming) until Settle.
 	holdPause, holdResume bool
+	// refusePause, while set, answers every pause of a running sandbox
+	// with HTTP 409, as the service does for one it cannot pause.
+	refusePause bool
 }
 
 // New starts a fake; it stops when the test ends.
@@ -305,6 +308,10 @@ func (f *Service) pause(w http.ResponseWriter, sb *Sandbox) {
 	switch sb.State {
 	case Pausing, Paused:
 	case Running:
+		if f.refusePause {
+			writeErr(w, http.StatusConflict, "the runtime keeps no snapshot")
+			return
+		}
 		sb.State, sb.Reason, sb.Message = Pausing, "", ""
 		if !f.holdPause {
 			f.finishPause(sb)
@@ -455,6 +462,14 @@ func (f *Service) FailNextPause(id string) {
 func (f *Service) FailNextResume(id string) {
 	f.mu.Lock()
 	f.resumeFails[id] = true
+	f.mu.Unlock()
+}
+
+// RefusePauses makes the service refuse every pause of a running sandbox
+// while on is set.
+func (f *Service) RefusePauses(on bool) {
+	f.mu.Lock()
+	f.refusePause = on
 	f.mu.Unlock()
 }
 
