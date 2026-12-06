@@ -31,7 +31,7 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 | `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
 
 - Done: `.scratch/full-path-and-gateway/` (plan.md, every PR ticked). Not yet run on the stack: the `security-scan` skill and `/code-review`, which a handover needs.
-- HA: `.scratch/two-services-with-ha/`, read `map.md` first. Step 1 is done; step 2, leader election with two manager replicas, is next (issue 01 holds the proposal, no brief yet). The manager runs one replica.
+- HA: `.scratch/two-services-with-ha/`, read `map.md` first. Steps 1 and 2 are done: the manager runs two replicas, one leader elected in Postgres (`step-2.md`, branch `ha-leader`, PR1 of `.scratch/company-v0.1.0/plan.md`).
 - Later: `.scratch/without-multica-cli/` (the manager drives the agent through ACP, Multica operations through an MCP; research done). `.scratch/rollout-evaluation/plan.md` once deployed in the company.
 
 ## Boundaries
@@ -41,7 +41,7 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 - Everything Multica-specific lives under `internal/multica`. The package itself imports only the policy (`internal/multica/imports_test.go`). `internal/multica/tasksource` (the daemon Multica sees) and `internal/multica/pool` (the sandbox service plus the daemon protocol served to the pods) are the core's two sides; neither imports the other, and what passes between them directly (registrations, model list requests, workspace hints) never touches the policy. `internal/manager` wires them together.
 - `internal/policy` imports nothing else of this module and knows no Kubernetes or Multica: a workspace is a tenant, and a task's key (its issue, else its chat session) comes from the caller (`internal/policy/imports_test.go`).
 - `internal/sandbox` imports nothing else of this module (`internal/sandbox/imports_test.go`).
-- `internal/store` keeps the core's dispatch record in Postgres (`core.Store`) and imports only the core and the policy (`internal/store/imports_test.go`).
+- `internal/store` keeps the core's dispatch record in Postgres (`core.Store`) and the replicas' one leadership (`manager.Elector`, by its methods; every write fenced by the term), and imports only the core and the policy (`internal/store/imports_test.go`).
 - `gateway/` is the Go module `sandbox-gateway`, apart from the manager: it requires neither `sandbox-manager` nor a Multica module (`gateway/module_test.go`), and the root module never builds it. Its policy is a pure table over the facts read at its boundaries (`gateway/multica`, `gateway/forge`). The manager holds no git or LLM credential (ADR 0002); the gateway does (ADR 0010).
 
 ## Checks

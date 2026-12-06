@@ -35,7 +35,7 @@ Today, with one replica, a restart already keeps the pods (they are owned by the
 
 - Multica v0.11.0 compatibility: done (`multica-v0.11-compat.md`).
 - Step 1, the dispatch record in Postgres: done (`step-1.md`).
-- Next: step 2, leader election with two manager replicas (issue 01 has the proposal; no step-2 brief yet).
+- Step 2, two manager replicas with one leader in Postgres: done on `ha-leader` (`step-2.md`; PR1 of `../company-v0.1.0/plan.md`).
 
 ## The sandbox service leaves this repository (2026-12-03)
 
@@ -44,6 +44,7 @@ Steps 3 and 4 (the sandbox service as its own process, several namespaces) are n
 ## Decisions so far
 
 - Multica `security/v0.11.0` fork only (the company's build); v0.6.4 support is dropped (multica-v0.11-compat.md).
+- Manager failover: two replicas, one leader elected in Postgres (TTL 15 s, renew 2 s, step-down at 10 s on its own clock), the term fencing every dispatch write; only the leader Ready (01, `step-2.md`).
 
 - Pods reach the manager at `sandbox-manager.<manager-ns>.svc.cluster.local`; Istio allows cross-namespace traffic to the fully qualified name only (05).
 
@@ -55,7 +56,7 @@ Steps 3 and 4 (the sandbox service as its own process, several namespaces) are n
 
 ## Fog
 
-- How the manager fails over: active-passive with leader election in Postgres, or more. See 01.
+- ~~How the manager fails over~~: resolved, active-passive with one leader in Postgres, every write fenced by its term (01, `step-2.md`).
 - What the dispatch record holds and how a new leader resumes from it. See 02.
 - Sandbox service replicas: proposal in 03. The manager keeps warm count, overall budget, held/free, tokens and readiness; the sandbox service is an idempotent create / delete / watch executor that also owns namespaces (placement, health, owner; 06, 07).
 - The manager ↔ sandbox service API, including pod token checks and lost-pod notification. See 04.

@@ -24,6 +24,10 @@ _Avoid_: Pod IP, boot nonce, pool placeholder
 The program that acts as a daemon toward the Multica server and as the server toward the pods' daemons, and decides which pod runs which task. It reaches pods only through the sandbox service.
 _Avoid_: Broker, controller, pool manager
 
+**Leader**:
+The one replica of the manager that works and serves, elected in the manager's database for a term; the other replica, the follower, waits to take over. Every write of the dispatch record is fenced by the leader's term.
+_Avoid_: Master, primary, active manager
+
 **Core**:
 The part of the manager that carries out the policy's decisions and keeps the dispatch record. It knows tenants, opaque tasks and pod IDs only.
 _Avoid_: Broker, dispatcher, scheduler

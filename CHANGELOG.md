@@ -43,8 +43,16 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 - The dispatch record in Postgres (`SANDBOX_DATABASE_URL`, payloads
   encrypted with `SANDBOX_PAYLOAD_KEY_FILE`): a restarted manager knows every
   task it dispatched and its pods; tasks are no longer recovered upstream.
-  The first step towards high availability; the manager still runs one
-  replica.
+- Two manager replicas, one leader elected in the manager's database (no
+  Kubernetes Lease): only the leader talks to Multica, runs the pods and is
+  Ready, so the Service sends the pods to it; the follower takes over once
+  the leader's 15-second lease runs out, or within a second when the leader
+  stops. Every write of the dispatch record is fenced by the leader's term.
+  `SANDBOX_MANAGER_REPLICA` names a replica (the hostname by default).
+  `deploy/k8s/manager.yaml` runs two replicas with `RollingUpdate`. Measured
+  in kind: 15 s from killing the leader outright to the follower Ready,
+  about a second for a stop (docs/DEPLOYMENT.md, "Two replicas, one
+  leader"; scenario `failover`).
 - Pods from the sandbox service (`SANDBOX_SERVICE_URL`,
   `SANDBOX_SERVICE_KEY`, `SANDBOX_SERVICE_RUNTIME`,
   `SANDBOX_SERVICE_INSTANCE`) as an alternative to creating them from
@@ -75,6 +83,15 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   operator's key).
 - This changelog, `docs/RELEASE.md`, and `sandbox-manager -version`.
 
+### Changed
+
+- `/readyz` is the leadership: 503 on a follower or while the leader takes
+  over, 200 on the leader. The leader's problems (no recent workspace
+  listing, the dispatch record not written, pods that do not start) no longer
+  make it unready, so its pods still reach it; `/readyz` reports them as
+  `{"status":"degraded","reason":...}`. The Service no longer publishes
+  not-ready addresses.
+
 ### Fixed
 
 - **A task placed on a pod before a restart could fail with "runtime went
@@ -102,6 +119,7 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 - `internal/store/migrations`: **00001** (`dispatch_record`: the pods and
   tasks tables), applied at start under an advisory lock. The manager needs
   its own Postgres database and a role that owns it.
+- **00002** (`leader`: the one leadership of the replicas, one row).
 
 ### Compatibility
 
@@ -116,6 +134,11 @@ deployment. Until then nothing here is tagged: two tags cut on the way
 ### Deploying
 
 - From v0.0.1: see "Upgrading" under v0.0.1 below.
+- `deploy/k8s/manager.yaml`: two replicas, `RollingUpdate` with `maxSurge`
+  and `maxUnavailable` at 100%, readiness every second, and the Service
+  without `publishNotReadyAddresses`. A readiness alert on the manager no
+  longer fires for its problems: watch `/readyz`'s `status`, the inventory
+  or the dispatch page.
 - A locked runtime is opt-in: its template names the image's gateway
   wiring (`deploy/locked/README.md`, "The agent's credential").
 
