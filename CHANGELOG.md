@@ -109,6 +109,11 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   make it unready, so its pods still reach it; `/readyz` reports them as
   `{"status":"degraded","reason":...}`. The Service no longer publishes
   not-ready addresses.
+- The pod tokens of pods from the sandbox service are made with a key of
+  their own, derived from `SANDBOX_PAYLOAD_KEY_FILE` (HKDF-SHA256), no
+  longer with the payloads' AES key itself. A sandbox an earlier build of
+  this version created does not authenticate with this one: delete it
+  before upgrading. No release had pods from the sandbox service.
 
 ### Fixed
 

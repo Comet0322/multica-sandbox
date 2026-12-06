@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -204,7 +206,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 	} else if key, err := payloadKey(path); err != nil {
 		fail("SANDBOX_PAYLOAD_KEY_FILE: %v", err)
 	} else {
-		s.payloadKey = key
+		s.payloadKey, s.config.TicketKey = key, podTicketKey(key)
 	}
 	models, err := multica.ParseModels(getenv("SANDBOX_MODELS"))
 	if err != nil {
@@ -300,7 +302,6 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	}
 	defer db.Close()
 	s.config.Store = db
-	s.config.TicketKey = s.payloadKey
 	// Range and URL checks of the manager itself run here, before anything
 	// listens.
 	m, err := manager.New(s.config, log)
@@ -353,6 +354,16 @@ func payloadKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s holds a %d-byte key, want 32 (write it with: openssl rand -base64 32)", path, len(key))
 	}
 	return key, nil
+}
+
+// podTicketKey derives from the payload key the HMAC key of the sandbox
+// service's pods' tokens, so the payloads' AES key is used for nothing else.
+func podTicketKey(payloadKey []byte) []byte {
+	key, err := hkdf.Key(sha256.New, payloadKey, nil, "sandbox-manager pod tokens", 32)
+	if err != nil {
+		panic(err) // only for a length HKDF-SHA256 cannot give
+	}
+	return key
 }
 
 // openAudit opens the audit log for appending. "-" is standard output. The

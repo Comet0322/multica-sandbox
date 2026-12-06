@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -249,6 +250,10 @@ func TestManagerStartsWithEveryRemainingSetting(t *testing.T) {
 	}
 	if s.databaseURL != "postgres://manager@db/record" || len(s.payloadKey) != 32 {
 		t.Fatalf("database settings = %q and a %d-byte key", s.databaseURL, len(s.payloadKey))
+	}
+	// The pod tokens' HMAC key is one of its own, not the payloads' AES key.
+	if len(s.config.TicketKey) != 32 || bytes.Equal(s.config.TicketKey, s.payloadKey) {
+		t.Fatalf("pod token key: %d bytes, the payload key %v; want 32 bytes of its own", len(s.config.TicketKey), bytes.Equal(s.config.TicketKey, s.payloadKey))
 	}
 	s.config.Store = nopStore{}
 	pool, err := manager.New(s.config, slog.New(slog.NewTextHandler(io.Discard, nil)))

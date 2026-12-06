@@ -99,7 +99,8 @@ type Config struct {
 	// instead of creating them itself. Its TicketKey, Notify, Audit, Log and
 	// Now are the manager's.
 	Remote *sandbox.RemoteConfig
-	// TicketKey derives the pod tokens of Remote's pods (the payload key).
+	// TicketKey derives the pod tokens of Remote's pods (a key of its own,
+	// derived from the payload key).
 	TicketKey []byte
 	// PAT is the PAT of the bot account the manager runs as. The manager
 	// serves every workspace that account belongs to, found by Sync, and
