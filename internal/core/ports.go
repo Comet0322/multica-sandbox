@@ -218,7 +218,9 @@ type Pool interface {
 	Pause(ctx context.Context, pod string) error
 	// Resume has a paused pod run again under the same ID; its daemon
 	// registers anew and picks up the task placed on it. A resume that fails
-	// is reported as the pod lost.
+	// is reported as the pod lost. The Pool starts a pod only with room in
+	// its budget, so a resume the budget has no room for yet waits, paused,
+	// for a pod to go.
 	Resume(ctx context.Context, pod string) error
 	// Pod reports one pod; false when the Pool does not know it.
 	Pod(id string) (PodInfo, bool)

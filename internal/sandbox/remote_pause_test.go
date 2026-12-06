@@ -229,3 +229,78 @@ func TestRemoteAdoptConvergesToTheWantedState(t *testing.T) {
 		t.Fatalf("%s: %s, want held", toResume, got)
 	}
 }
+
+// runningSandboxes counts the fake's sandboxes that run a pod.
+func runningSandboxes(f *sandboxtest.Service) int {
+	n := 0
+	for _, sb := range f.Sandboxes() {
+		if sb.State != "Paused" {
+			n++
+		}
+	}
+	return n
+}
+
+// livePods counts the pods the inventory says run: neither lost nor paused.
+func livePods(r *RemoteService) int {
+	n := 0
+	for _, pd := range r.Inventory().Pods {
+		if pd.State != PodLost && pd.State != PodPaused {
+			n++
+		}
+	}
+	return n
+}
+
+// Every pod start keeps to the budget. A resume asked after a listing's
+// top-up took the room a pause left (the two decide apart) waits, paused,
+// until a pod goes, and then starts before any new pod.
+func TestRemoteResumeWaitsForRoomInTheBudget(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := heldPod(t, f, lost) // budget 3
+	ctx := context.Background()
+	r.Want(2)
+	r.tick(ctx) // the held pod and two warm ones: the budget is full
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.Want(3)
+	r.tick(ctx) // paused: the top-up binds a third warm pod in its room
+	if n := livePods(r); n != 3 {
+		t.Fatalf("live pods %d, want the budget of 3 filled again", n)
+	}
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	if n, m := livePods(r), runningSandboxes(f); n > 3 || m > 3 {
+		t.Fatalf("live pods %d, running sandboxes %d: over the budget of 3", n, m)
+	}
+	if got := stateOf(t, r, id); got != PodPaused {
+		t.Fatalf("with no room: %s, want paused until a pod goes", got)
+	}
+	var spare PodID
+	for _, pd := range r.Inventory().Pods {
+		if pd.ID != id {
+			spare = pd.ID
+		}
+	}
+	if err := r.Delete(ctx, spare, AuditLabel{Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodResuming && got != PodHeld {
+		t.Fatalf("with room again: %s, want resumed", got)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("after the resume: %s, want held", got)
+	}
+	if n, m := livePods(r), runningSandboxes(f); n > 3 || m > 3 {
+		t.Fatalf("live pods %d, running sandboxes %d: over the budget of 3", n, m)
+	}
+	if len(lost.ids) != 0 {
+		t.Fatalf("lost %v", lost.ids)
+	}
+}
