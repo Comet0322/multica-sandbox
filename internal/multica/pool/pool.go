@@ -151,7 +151,11 @@ func (p *Pool) Pause(ctx context.Context, pod string) error {
 
 // Resume has the sandbox service resume a pod.
 func (p *Pool) Resume(ctx context.Context, pod string) error {
-	return p.svc.Resume(ctx, sandbox.PodID(pod))
+	err := p.svc.Resume(ctx, sandbox.PodID(pod))
+	if errors.Is(err, sandbox.ErrNoRoom) {
+		return core.ErrNoRoom
+	}
+	return err
 }
 
 func podInfo(sp sandbox.PodInfo) core.PodInfo {

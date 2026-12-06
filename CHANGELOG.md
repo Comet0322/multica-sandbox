@@ -45,7 +45,7 @@ The manager on the sandbox service v0.3.0 for what it is built for
 - **The budget counts pods that run** (warm, starting, running, idle):
   paused sandboxes take no room. Every pod start, a create or a resume,
   keeps to it under one count, so a resume asked while the budget is full
-  waits paused for room. A resume with the budget full takes the place of
+  is refused and planned again with the budget full. A resume with the budget full takes the place of
   the warm or idle pod its claim was made against. Running pods are never
   deleted for room. Fair sharing counts the same pods.
 - **`SANDBOX_HOLD_TIMEOUT` defaults to `12h`** (was `10m`): a hold costs

@@ -56,8 +56,8 @@ idle sandboxes, resumed none, and ran its pods at 77%).
   warm or idle sandbox the claim was made against is deleted to make it. A
   task that finds no room and no such sandbox to give up waits, as a task
   does for a pod. The pool counts every pod start, a create or a resume,
-  under one lock; a resume asked with no room stays paused and goes before
-  any create once a pod goes.
+  under one lock; a resume asked with no room is refused, and the policy
+  places its task again with the budget full.
 - **The budget counts pods, not sandboxes**: warm, starting, running and
   idle ones (pausing and resuming included). Paused sandboxes cost object
   storage only, bounded by the runtime's snapshot `max_size` and

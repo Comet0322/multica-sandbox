@@ -159,6 +159,9 @@ type fakePool struct {
 	// makes every pause fail.
 	calls  []string
 	refuse bool
+	// noRoom is how many resumes to refuse for room, as a pool whose
+	// budget a create took meanwhile does.
+	noRoom int
 	// wanted is what the core last said it wants.
 	wanted int
 }
@@ -282,6 +285,10 @@ func (p *fakePool) Resume(_ context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, "resume "+id)
+	if p.noRoom > 0 {
+		p.noRoom--
+		return core.ErrNoRoom
+	}
 	if pd := p.find(id); pd != nil && (pd.state == core.PodPaused || pd.state == core.PodPausing) {
 		pd.state = core.PodResuming
 	}

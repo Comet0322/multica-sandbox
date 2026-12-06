@@ -178,10 +178,25 @@ func (c *Core) settle(ctx context.Context) {
 // callPool has the pool pause or resume a pod. A pod that will not pause (the
 // pool cannot, or the service refused) is handed back and forgotten: its key
 // starts fresh next time, and a task placed on it meanwhile waits for another
-// pod. A resume that fails is reported by the pool as the pod lost.
+// pod. A resume the pool has no room for is planned again by the policy, the
+// budget full; one that fails is reported by the pool as the pod lost.
 func (c *Core) callPool(ctx context.Context, call poolCall) {
 	if call.resume {
-		if err := c.pool.Resume(ctx, call.pod); err != nil {
+		err := c.pool.Resume(ctx, call.pod)
+		switch {
+		case errors.Is(err, ErrNoRoom):
+			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod)
+			c.mu.Lock()
+			if pd := c.held[call.pod]; pd != nil {
+				for _, t := range pd.queue {
+					placeOn(t, "")
+					c.saveTaskLocked(t)
+				}
+				pd.queue = nil
+			}
+			c.applyLocked(c.policy.ResumeRefused(call.pod))
+			c.mu.Unlock()
+		case err != nil:
 			c.log.Warn("resume a paused pod; it is found lost", "pod_id", call.pod, "error", err)
 		}
 		return

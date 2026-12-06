@@ -166,8 +166,8 @@ registering them.
 A task placed on a held pod resumes it, which needs a pod: room in the
 budget, or the warm or idle pod the task was claimed against, which is
 deleted to make room. The sandbox service counts every pod start, a create or
-a resume, against the budget under one lock; a resume asked with no room
-stays paused and goes before any create once a pod goes. A hold lasts until
+a resume, against the budget under one lock; a resume asked with no room is
+refused, and the policy places its task again with the budget full. A hold lasts until
 its timeout or the service's `paused_ttl`; a resume that fails gives the task
 a fresh pod.
 

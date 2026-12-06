@@ -29,6 +29,10 @@ type PodID string
 // ErrNoCapacity is Create's answer when no pod is ready.
 var ErrNoCapacity = errors.New("sandbox: no ready pod")
 
+// ErrNoRoom is Resume's answer when the budget has no room for one more
+// pod: the pod stays paused.
+var ErrNoRoom = errors.New("sandbox: no room in the budget")
+
 // ErrUnsupported is the answer of an operation the execution plane cannot
 // perform.
 var ErrUnsupported = errors.New("sandbox: not supported by this execution plane")

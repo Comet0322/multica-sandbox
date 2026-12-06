@@ -347,8 +347,9 @@ its daemon registering anew. A resume starts a new pod (the service does not
 resume into a warm one), so such a task waits for a pod start. Every pod
 start, a create or a resume, needs room in the budget, counted under one
 lock; with no room, the warm or idle pod the task was claimed against is
-deleted to make it, and a resume asked with no room stays paused and goes
-before any create once a pod goes.
+deleted to make it. A resume the service client finds no room for (a create
+took it meanwhile) is refused, and the task is placed again with the budget
+full.
 
 Idle pods keep **running**, in the budget, so a pool task with no key takes
 one with no pod start. When a claim that may take a pod has a queued task,

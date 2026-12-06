@@ -137,6 +137,10 @@ type TaskRow struct {
 // ErrNoCapacity is the Pool's answer when it has no free pod to give.
 var ErrNoCapacity = errors.New("no free pod")
 
+// ErrNoRoom is the Pool's answer to a resume its budget has no room for:
+// the pod stays paused.
+var ErrNoRoom = errors.New("no room in the budget for one more pod")
+
 // PodState is the state a Pool reports a pod in.
 type PodState string
 
@@ -218,9 +222,9 @@ type Pool interface {
 	Pause(ctx context.Context, pod string) error
 	// Resume has a paused pod run again under the same ID; its daemon
 	// registers anew and picks up the task placed on it. A resume that fails
-	// is reported as the pod lost. The Pool starts a pod only with room in
-	// its budget, so a resume the budget has no room for yet waits, paused,
-	// for a pod to go.
+	// is reported as the pod lost. The Pool is the one count of the pods
+	// that run, and starts a pod only with room in its budget: a resume
+	// with none answers ErrNoRoom, and the pod stays paused.
 	Resume(ctx context.Context, pod string) error
 	// Pod reports one pod; false when the Pool does not know it.
 	Pod(id string) (PodInfo, bool)

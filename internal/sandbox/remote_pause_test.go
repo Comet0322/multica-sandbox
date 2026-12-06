@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -252,10 +253,10 @@ func livePods(r *RemoteService) int {
 	return n
 }
 
-// Every pod start keeps to the budget. A resume asked after a listing's
-// top-up took the room a pause left (the two decide apart) waits, paused,
-// until a pod goes, and then starts before any new pod.
-func TestRemoteResumeWaitsForRoomInTheBudget(t *testing.T) {
+// Every pod start keeps to the budget, counted under one lock. A resume
+// asked after a listing's top-up took the room a pause left (the two decide
+// apart) is refused, the pod left paused, and goes once a pod went.
+func TestRemoteRefusesAResumeWithNoRoomInTheBudget(t *testing.T) {
 	f := sandboxtest.New(t)
 	lost := &lostRecorder{}
 	r, id, _ := heldPod(t, f, lost) // budget 3
@@ -270,15 +271,15 @@ func TestRemoteResumeWaitsForRoomInTheBudget(t *testing.T) {
 	if n := livePods(r); n != 3 {
 		t.Fatalf("live pods %d, want the budget of 3 filled again", n)
 	}
-	if err := r.Resume(ctx, id); err != nil {
-		t.Fatal(err)
+	if err := r.Resume(ctx, id); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("resume with the budget full: %v, want ErrNoRoom", err)
 	}
 	r.tick(ctx)
 	if n, m := livePods(r), runningSandboxes(f); n > 3 || m > 3 {
 		t.Fatalf("live pods %d, running sandboxes %d: over the budget of 3", n, m)
 	}
 	if got := stateOf(t, r, id); got != PodPaused {
-		t.Fatalf("with no room: %s, want paused until a pod goes", got)
+		t.Fatalf("after the refusal: %s, want paused", got)
 	}
 	var spare PodID
 	for _, pd := range r.Inventory().Pods {
@@ -289,9 +290,8 @@ func TestRemoteResumeWaitsForRoomInTheBudget(t *testing.T) {
 	if err := r.Delete(ctx, spare, AuditLabel{Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	r.tick(ctx)
-	if got := stateOf(t, r, id); got != PodResuming && got != PodHeld {
-		t.Fatalf("with room again: %s, want resumed", got)
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatalf("resume with room: %v", err)
 	}
 	r.tick(ctx)
 	if got := stateOf(t, r, id); got != PodHeld {

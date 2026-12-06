@@ -107,9 +107,6 @@ type remotePod struct {
 	// calledAt when the service was last called for it: a listing within
 	// askAgain of the call may predate it, so it does not call again.
 	askedAt, calledAt time.Time
-	// resume is set on a paused pod asked to resume while the budget had no
-	// room: it stays paused until a listing finds room, before any create.
-	resume bool
 }
 
 // NewRemote returns a remote sandbox service with no pods. Run starts it.
@@ -373,21 +370,6 @@ func (r *RemoteService) tick(ctx context.Context) {
 		if st != stepNone {
 			todos = append(todos, todo{pd.id, st, why})
 		}
-	}
-	// A resume waiting for room goes first: its task is placed already.
-	var waiting []*remotePod
-	for _, pd := range r.pods {
-		if pd.state == PodPaused && pd.resume {
-			waiting = append(waiting, pd)
-		}
-	}
-	sort.Slice(waiting, func(i, j int) bool { return waiting[i].askedAt.Before(waiting[j].askedAt) })
-	for _, pd := range waiting {
-		if !r.roomLocked() {
-			break
-		}
-		r.startResumeLocked(pd, now)
-		todos = append(todos, todo{pd.id, stepResume, ""})
 	}
 	// Top up: the warm count, or as many as the work in sight wants (Want),
 	// plus one while a Create found none. A create binds one of the
@@ -700,7 +682,8 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 // Resume has a paused (or pausing) pod's sandbox resumed; the pod is held
 // and running again once the service lists the next incarnation running.
 // The service's answer comes through the listing, so Resume fails only for
-// a pod it does not hold paused.
+// a pod it does not hold paused, or with ErrNoRoom when the budget has no
+// room for its pod (a pausing pod keeps the room it takes).
 func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	unlock := r.lock()
 	pd := r.pods[id]
@@ -714,22 +697,18 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	}
 	pausing := pd.state == PodPausing
 	if !pausing && !r.roomLocked() {
-		// The budget is full: the listing that finds room resumes it.
-		if !pd.resume {
-			pd.resume, pd.askedAt = true, r.cfg.Now()
-		}
 		unlock()
-		r.log.Info("pod waits for room in the budget to resume", "pod", id)
-		return nil
+		return ErrNoRoom
 	}
 	// Resumed while still pausing, it keeps the room its pod still takes,
 	// and is resumed by the first listing that shows it paused: no resume
 	// was called yet.
-	r.startResumeLocked(pd, r.cfg.Now())
-	if pausing {
-		pd.calledAt = time.Time{}
+	pd.state, pd.askedAt, pd.calledAt = PodResuming, r.cfg.Now(), time.Time{}
+	if !pausing {
+		pd.calledAt = pd.askedAt
 	}
 	unlock()
+	r.log.Info("pod resuming", "pod", id)
 	if !pausing {
 		r.resumeRemote(ctx, id)
 	}
@@ -748,13 +727,6 @@ func (r *RemoteService) roomLocked() bool {
 		}
 	}
 	return n < r.cfg.MaxPods
-}
-
-// startResumeLocked marks a paused or pausing pod resuming, as called now.
-// Callers hold r.mu and call the service once they let it go.
-func (r *RemoteService) startResumeLocked(pd *remotePod, now time.Time) {
-	pd.state, pd.resume, pd.askedAt, pd.calledAt = PodResuming, false, now, now
-	r.log.Info("pod resuming", "pod", pd.id)
 }
 
 // MarkTask writes the task the sandbox runs into its metadata.

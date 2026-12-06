@@ -126,3 +126,39 @@ func TestAnIdlePodRunsForItsTenantWithinTheBudget(t *testing.T) {
 		},
 	})
 }
+
+func resumeRefused(pod string) func(*policy.Policy) []string {
+	return func(p *policy.Policy) []string { return describe(p.ResumeRefused(pod)) }
+}
+
+// The pool is the one count of pods that run, and the policy's may lag it
+// (a create in flight). A resume the pool refuses for room is planned again
+// with the budget full: a warm pod gives way, or the task waits.
+func TestAResumeThePoolRefusedIsPlannedAgainWithTheBudgetFull(t *testing.T) {
+	run(t, []scenario{
+		{
+			name:  "the warm pod the claim was made against gives way",
+			cfg:   budget(2),
+			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				{do: requestKinds(pool{live: 1}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
+				{do: claimed(2, poolTask("a2", "A", "issue:1")), want: []string{"place a2 pod=p1", "resume p1", "closed claim=2 pod=p2"}},
+				{do: resumeRefused("p1"), want: []string{"delete p2 (a paused pod resumes in its place)", "place a2 pod=p1", "resume p1"}},
+			}),
+		},
+		{
+			name:  "with no pod to give way the task waits, and its pod stays held",
+			cfg:   budget(1),
+			setup: setup(tenant("A", plain), warmPod("p1", "A")),
+			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
+				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
+				{do: requestKinds(pool{live: 0}, poolOnly, nil, "A"), want: []string{"acquire"}},
+				{do: restoredTask(poolTask("a2", "A", "issue:1")), want: []string{"place a2 pod=p1", "resume p1"}},
+				{do: resumeRefused("p1")},
+				{do: info("p1"), want: []string{"held A/pool key=issue:1 until 09:10"}},
+				{do: requestKinds(pool{live: 0}, poolOnly, nil, "A"), want: []string{"place a2 pod=p1", "resume p1", "acquire"}},
+			}),
+		},
+	})
+}

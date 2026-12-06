@@ -349,6 +349,28 @@ func (p *Policy) PodLost(pod, failReason, endReason string) []Decision {
 	return append(ds, p.placeWaiting()...)
 }
 
+// ResumeRefused records that the caller's pool had no room to resume a pod
+// a task was placed on: its count of the pods that run is ahead of the one
+// the policy last heard (a create in flight). The pod is held again for its
+// key, paused, and its task is placed again with the budget taken as full:
+// a warm or idle pod gives way, or the task waits for a pod.
+func (p *Policy) ResumeRefused(pod string) []Decision {
+	pd := p.pods[pod]
+	if pd == nil || pd.task == nil || pd.task.started {
+		return nil
+	}
+	ts := pd.task
+	pd.task = nil
+	now := p.cfg.Now()
+	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
+	p.wait(ts)
+	if p.cfg.MaxPods == 0 {
+		return nil // the pool keeps the budget: the next event places it
+	}
+	p.livePods = max(p.livePods, p.cfg.MaxPods)
+	return p.placeWaiting()
+}
+
 // TaskStarted records that the pod picked up a task placed on it.
 func (p *Policy) TaskStarted(id string) {
 	if ts := p.tasks[id]; ts != nil {

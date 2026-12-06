@@ -108,7 +108,7 @@ A pool runtime pod whose task had no key, or ran with no hold, kept running in t
 _Avoid_: Free pod, free (for an idle pod)
 
 **Budget**:
-The most pods that run at once (`SANDBOX_MAX_PODS`): warm, starting, running and idle pods. Held pods are paused and do not count. Every pod start, a create or a resume, needs room; a resume asked with no room stays paused and goes before any create once a pod goes. A held pod resumes in place of the warm or idle pod its claim was made against when the budget is full. A running pod is never deleted to make room.
+The most pods that run at once (`SANDBOX_MAX_PODS`): warm, starting, running and idle pods. Held pods are paused and do not count. Every pod start, a create or a resume, needs room; a resume asked with no room is refused, and the manager plans it again with the budget full (a warm or idle pod gives way, or the task waits). A held pod resumes in place of the warm or idle pod its claim was made against when the budget is full. A running pod is never deleted to make room.
 _Avoid_: Capacity, slots, pool size, quota
 
 **Tenant**:

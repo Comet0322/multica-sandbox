@@ -136,3 +136,28 @@ func TestARestartKeepsAPausedPodForItsKey(t *testing.T) {
 		t.Fatalf("p1 picked up %q, want t2", got)
 	}
 }
+
+// A resume the pool refuses for room (its count, with a create in flight,
+// is ahead of the core's) is planned again with the budget full: the warm
+// pod the claim was made against gives way, and the task runs on its key's
+// pod once resumed.
+func TestAResumeRefusedForRoomHasTheWarmPodGiveWay(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour, MaxPods: 2}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.pool.add("p2", "A")
+	r.runOn("p1", "t1", "issue:1")
+
+	r.pool.noRoom = 1
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	r.dispatch()
+	if calls := r.pool.pauseCalls(); !slices.Equal(calls, []string{"pause p1", "resume p1", "resume p1"}) {
+		t.Fatalf("pool calls %v, want p1 paused, its resume refused, then resumed", calls)
+	}
+	if _, backs := r.pool.snapshot(); len(backs) != 1 || !strings.HasPrefix(backs[0], "p2 a paused pod resumes in its place") {
+		t.Fatalf("handed back %v, want p2 given way", backs)
+	}
+	r.pool.resumed("p1")
+	if got := r.next("p1"); got != "t2" {
+		t.Fatalf("p1 picked up %q, want t2", got)
+	}
+}
