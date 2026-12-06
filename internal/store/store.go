@@ -322,13 +322,17 @@ func (s *Store) PruneLoop(ctx context.Context) {
 
 // Acquire takes the leadership as a new term lasting ttl, when it is free,
 // expired, or held under this replica's name (a replica that came back after
-// it died); ok is false when another replica holds it. The store writes
-// under that term from then on.
-func (s *Store) Acquire(ctx context.Context, ttl time.Duration) (term int64, ok bool, err error) {
+// it died), and records where the replica is reached, by listener; ok is
+// false when another replica holds it. The store writes under that term from
+// then on.
+func (s *Store) Acquire(ctx context.Context, ttl time.Duration, addresses map[string]string) (term int64, ok bool, err error) {
+	if addresses == nil {
+		addresses = map[string]string{}
+	}
 	err = s.pool.QueryRow(ctx, `
-UPDATE leader SET holder = $1, generation = generation + 1, expires_at = now() + make_interval(secs => $2)
+UPDATE leader SET holder = $1, generation = generation + 1, expires_at = now() + make_interval(secs => $2), addresses = $3
 WHERE name = 'manager' AND (expires_at <= now() OR holder = $1)
-RETURNING generation`, s.replica, ttl.Seconds()).Scan(&term)
+RETURNING generation`, s.replica, ttl.Seconds(), addresses).Scan(&term)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -337,6 +341,22 @@ RETURNING generation`, s.replica, ttl.Seconds()).Scan(&term)
 	}
 	s.term.Store(term)
 	return term, true, nil
+}
+
+// Leader is the replica that leads now, by name, and where it is reached,
+// by listener, as it recorded when it acquired the leadership; an empty name
+// when no leadership is live, or when this replica holds it.
+func (s *Store) Leader(ctx context.Context) (name string, addresses map[string]string, err error) {
+	err = s.pool.QueryRow(ctx, `
+SELECT holder, addresses FROM leader WHERE name = 'manager' AND expires_at > now() AND holder <> $1`,
+		s.replica).Scan(&name, &addresses)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("read the leadership: %w", err)
+	}
+	return name, addresses, nil
 }
 
 // Renew extends the leadership the store holds to ttl from now; false when

@@ -40,7 +40,11 @@ type managerSettings struct {
 	// replica names this replica in the leadership: the hostname, which
 	// is the pod's name in Kubernetes, unless set.
 	replica string
-	config  manager.Config
+	// replicaHost is where the other replicas reach this one, for a
+	// listener on every interface: the hostname unless set (in
+	// Kubernetes, the pod's IP).
+	replicaHost string
+	config      manager.Config
 	// warnings name the settings that are set but no longer used.
 	warnings []string
 }
@@ -188,6 +192,13 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		}
 		s.replica = host
 	}
+	if s.replicaHost = strings.TrimSpace(getenv("SANDBOX_MANAGER_REPLICA_HOST")); s.replicaHost == "" {
+		host, err := os.Hostname()
+		if err != nil || host == "" {
+			fail("SANDBOX_MANAGER_REPLICA_HOST is required: the hostname cannot be read")
+		}
+		s.replicaHost = host
+	}
 	if path := getenv("SANDBOX_PAYLOAD_KEY_FILE"); path == "" {
 		fail("SANDBOX_PAYLOAD_KEY_FILE is required: the key task payloads are encrypted with in the database")
 	} else if key, err := payloadKey(path); err != nil {
@@ -310,7 +321,7 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
-	return serveManager(ctx, log, m, db, podLn, adminLn, hup)
+	return serveManager(ctx, log, m, db, podLn, adminLn, s.replicaHost, hup)
 }
 
 // recordStore is the dispatch record's database as the command line uses
@@ -357,16 +368,20 @@ func openAudit(path string) (io.Writer, func(), error) {
 	return f, func() { _ = f.Close() }, nil
 }
 
-// serveManager serves the pod and admin APIs while this replica leads (503
-// meanwhile), and leads once it can (see manager.Replica): it takes over
-// what the previous leader left, then runs the manager and looks for
-// workspaces joined or left every sync interval and each time reload fires.
-// A sync that fails is logged and changes nothing.
-func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db recordStore, podLn, adminLn net.Listener, reload <-chan os.Signal) error {
-	replica := manager.NewReplica(manager.Leadership{Elector: db}, log)
+// serveManager serves the pod and admin APIs, itself while this replica
+// leads and by forwarding to the leader while it follows, and leads once it
+// can (see manager.Replica): it takes over what the previous leader left,
+// then runs the manager and looks for workspaces joined or left every sync
+// interval and each time reload fires. A sync that fails is logged and
+// changes nothing. host is where the other replicas reach a listener that
+// listens on every interface.
+func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db recordStore, podLn, adminLn net.Listener, host string, reload <-chan os.Signal) error {
+	replica := manager.NewReplica(manager.Leadership{Elector: db, Addresses: map[string]string{
+		manager.ListenerPods: reachedAt(podLn, host), manager.ListenerAdmin: reachedAt(adminLn, host),
+	}}, log)
 	servers := []*http.Server{
-		{Handler: replica.Gate(m.PodHandler()), ReadHeaderTimeout: 10 * time.Second},
-		{Handler: replica.Gate(m.AdminHandler()), ReadHeaderTimeout: 10 * time.Second},
+		{Handler: replica.Gate(manager.ListenerPods, m.PodHandler()), ReadHeaderTimeout: 10 * time.Second},
+		{Handler: replica.Gate(manager.ListenerAdmin, m.AdminHandler()), ReadHeaderTimeout: 10 * time.Second},
 	}
 	listeners := []net.Listener{podLn, adminLn}
 	ctx, stop := context.WithCancel(ctx)
@@ -418,6 +433,16 @@ func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db 
 	default:
 		return err
 	}
+}
+
+// reachedAt is where the other replicas reach a listener: the address it
+// listens on, with host in place of an unspecified IP (every interface).
+func reachedAt(ln net.Listener, host string) string {
+	a, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || !a.IP.IsUnspecified() {
+		return ln.Addr().String()
+	}
+	return net.JoinHostPort(host, strconv.Itoa(a.Port))
 }
 
 // configFile splits a file setting into the directory that holds it and the

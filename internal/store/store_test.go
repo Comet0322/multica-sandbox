@@ -103,7 +103,7 @@ func open(t *testing.T, u string) *store.Store {
 // lead has the store take the leadership, which must be free.
 func lead(t *testing.T, s *store.Store) int64 {
 	t.Helper()
-	term, ok, err := s.Acquire(t.Context(), time.Minute)
+	term, ok, err := s.Acquire(t.Context(), time.Minute, nil)
 	if err != nil || !ok {
 		t.Fatalf("Acquire = %d, %v, %v; want the leadership", term, ok, err)
 	}
@@ -210,8 +210,8 @@ func TestOpenMigrates(t *testing.T) {
 	if want := []string{"leader", "pods", "schema_version", "tasks"}; !reflect.DeepEqual(tables, want) {
 		t.Fatalf("tables = %v, want %v", tables, want)
 	}
-	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 2 {
-		t.Fatalf("schema version = %d, want 2", v)
+	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 3 {
+		t.Fatalf("schema version = %d, want 3", v)
 	}
 }
 

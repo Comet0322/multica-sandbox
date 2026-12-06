@@ -5,14 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Several replicas of the manager may run; one leads. Only the leader talks
 // to Multica, runs the pods and serves them and the administrators, so to
-// Multica the replicas are still one daemon. The others wait to take over.
+// Multica the replicas are still one daemon. The others follow: each
+// forwards what it is asked to the leader (forward.go), and waits to take
+// over.
 //
 //	follower ──acquired──► taking over ──taken over──► leading
 //	    │                       │                         │
@@ -35,7 +39,8 @@ const (
 	// DefaultRenewDeadline is how long the leader goes on without a
 	// renewal before it stops on its own; less than the TTL.
 	DefaultRenewDeadline = 10 * time.Second
-	// DefaultRetryInterval is how often a follower tries to take over.
+	// DefaultRetryInterval is how often a follower tries to take over, and
+	// reads who leads.
 	DefaultRetryInterval = time.Second
 )
 
@@ -43,8 +48,12 @@ const (
 // (internal/store).
 type Elector interface {
 	// Acquire takes the leadership as a new term lasting ttl when no other
-	// replica holds it; ok is false when one does.
-	Acquire(ctx context.Context, ttl time.Duration) (term int64, ok bool, err error)
+	// replica holds it, and records where this replica is reached, by
+	// listener; ok is false when another replica holds it.
+	Acquire(ctx context.Context, ttl time.Duration, addresses map[string]string) (term int64, ok bool, err error)
+	// Leader is the other replica that leads now and where it is reached,
+	// by listener, as it recorded; an empty name when none does.
+	Leader(ctx context.Context) (name string, addresses map[string]string, err error)
 	// Renew extends the leadership to ttl from now; false when another
 	// replica took it over.
 	Renew(ctx context.Context, ttl time.Duration) (bool, error)
@@ -54,7 +63,11 @@ type Elector interface {
 
 // Leadership is how a replica leads. A zero duration means its default.
 type Leadership struct {
-	Elector                                          Elector
+	Elector Elector
+	// Addresses are where the other replicas reach this one, by listener
+	// (ListenerPods, ListenerAdmin): recorded when it acquires the
+	// leadership, so that they forward to it.
+	Addresses                                        map[string]string
 	TTL, RenewInterval, RenewDeadline, RetryInterval time.Duration
 }
 
@@ -78,17 +91,51 @@ var ErrLeadershipLost = errors.New("the leadership was lost")
 
 var errDeposed = fmt.Errorf("%w: another replica leads", ErrLeadershipLost)
 
+// role is where a replica is in its leadership.
+type role int
+
+const (
+	following role = iota
+	takingOver
+	leading
+	steppingDown
+)
+
+// peer is the replica that leads, as a follower last read it: an empty name
+// when none does.
+type peer struct {
+	name      string
+	addresses map[string]string
+}
+
+// replicaState is what a replica's requests are served by.
+type replicaState struct {
+	role role
+	// leader is who leads while the replica follows.
+	leader peer
+	// reachable is whether the follower's last read of the leadership
+	// reached the database.
+	reachable bool
+	// changed is closed when any of the above changes.
+	changed <-chan struct{}
+}
+
 // Replica is one replica of the manager.
 type Replica struct {
-	l   Leadership
-	log *slog.Logger
+	l         Leadership
+	log       *slog.Logger
+	transport http.RoundTripper
+	// forwarded counts the requests forwarded to the leader.
+	forwarded atomic.Int64
 
-	mu sync.Mutex
-	// idle is why the replica serves nothing, empty while it leads.
-	idle string
-	// takingOver is closed when a takeover under way ends, nil while none
-	// is.
-	takingOver chan struct{}
+	mu        sync.Mutex
+	role      role
+	leader    peer
+	reachable bool
+	changed   chan struct{}
+	// failing holds the addresses forwards failed to reach since one last
+	// did, so that each failure is logged once.
+	failing map[string]bool
 }
 
 // NewReplica returns a follower.
@@ -104,63 +151,47 @@ func NewReplica(l Leadership, log *slog.Logger) *Replica {
 			*d.v = d.def
 		}
 	}
-	return &Replica{l: l, log: log, idle: "a follower: another replica leads"}
+	return &Replica{l: l, log: log, transport: newForwardTransport(), changed: make(chan struct{}), failing: map[string]bool{}}
 }
 
-const idleTakingOver = "taking over from the previous leader"
-
-func (r *Replica) set(idle string) {
+// state is the replica's state now.
+func (r *Replica) state() replicaState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.idle = idle
-	switch {
-	case idle == idleTakingOver:
-		r.takingOver = make(chan struct{})
-	case r.takingOver != nil:
-		close(r.takingOver)
-		r.takingOver = nil
-	}
+	return replicaState{role: r.role, leader: r.leader, reachable: r.reachable, changed: r.changed}
 }
 
-// awaitTakeOver waits for a takeover under way to end, or ctx.
-func (r *Replica) awaitTakeOver(ctx context.Context) {
+// update changes the state under the lock, and wakes the requests waiting
+// for a change.
+func (r *Replica) update(f func()) {
 	r.mu.Lock()
-	ch := r.takingOver
-	r.mu.Unlock()
-	if ch == nil {
+	defer r.mu.Unlock()
+	f()
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+func (r *Replica) set(to role) { r.update(func() { r.role = to }) }
+
+// observe records what the follower read of the leadership: whether it
+// reached the database, and who leads.
+func (r *Replica) observe(reachable bool, leader peer) {
+	s := r.state()
+	if s.reachable == reachable && s.leader.name == leader.name && maps.Equal(s.leader.addresses, leader.addresses) {
 		return
 	}
-	select {
-	case <-ch:
-	case <-ctx.Done():
-	}
-}
-
-// Idle is why the replica serves nothing, empty while it leads.
-func (r *Replica) Idle() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.idle
-}
-
-// Gate serves h while the replica leads, and 503 with why otherwise; but
-// /healthz always, since a follower is alive. A request that comes while the
-// replica takes over waits for it, as it would in the listener's backlog of a
-// manager starting, so a pod's daemon that calls at once is served rather
-// than refused (a refused registration holds a daemon back for a minute);
-// /readyz does not wait.
-func (r *Replica) Gate(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/healthz" {
-			if req.URL.Path != "/readyz" {
-				r.awaitTakeOver(req.Context())
-			}
-			if why := r.Idle(); why != "" {
-				http.Error(w, why, http.StatusServiceUnavailable)
-				return
-			}
+	if reachable && (s.leader.name != leader.name || !maps.Equal(s.leader.addresses, leader.addresses)) {
+		if leader.name == "" {
+			r.log.Info("a follower: no replica leads")
+		} else {
+			r.log.Info("a follower: forwarding to the leader", "leader", leader.name, "addresses", leader.addresses)
 		}
-		h.ServeHTTP(w, req)
+	}
+	r.update(func() {
+		r.reachable = reachable
+		if reachable {
+			r.leader = leader
+		}
 	})
 }
 
@@ -179,7 +210,7 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 	lost := make(chan error, 1)
 	go r.keep(work, since, lost)
 
-	r.set(idleTakingOver)
+	r.set(takingOver)
 	failed := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
@@ -191,7 +222,7 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 		if work.Err() != nil {
 			return
 		}
-		r.set("")
+		r.set(leading)
 		r.log.Info("leading: serving", "term", term)
 		t.Run(work)
 	}()
@@ -204,7 +235,7 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 	case <-t.Deposed:
 		err = errDeposed
 	}
-	r.set("stepping down")
+	r.set(steppingDown)
 	stopWork()
 	select {
 	case <-done:
@@ -228,16 +259,19 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 }
 
 // campaign tries to acquire the leadership every RetryInterval until it
-// does, and returns its term and when the acquisition was sent; ok is false
-// when ctx ended first.
+// does, reading who leads meanwhile, and returns its term and when the
+// acquisition was sent; ok is false when ctx ended first.
 func (r *Replica) campaign(ctx context.Context) (term int64, since time.Time, ok bool) {
-	r.set("a follower: another replica leads")
 	r.log.Info("a follower: waiting for the leadership")
 	failing := false
 	for {
 		since = time.Now()
 		actx, cancel := context.WithTimeout(ctx, r.l.RenewDeadline)
-		term, ok, err := r.l.Elector.Acquire(actx, r.l.TTL)
+		term, ok, err := r.l.Elector.Acquire(actx, r.l.TTL, r.l.Addresses)
+		var leader peer
+		if err == nil && !ok {
+			leader.name, leader.addresses, err = r.l.Elector.Leader(actx)
+		}
 		cancel()
 		switch {
 		case ok:
@@ -247,6 +281,9 @@ func (r *Replica) campaign(ctx context.Context) (term int64, since time.Time, ok
 			r.log.Warn("acquire the leadership; trying again", "error", err)
 		}
 		failing = err != nil
+		if ctx.Err() == nil {
+			r.observe(err == nil, leader)
+		}
 		select {
 		case <-ctx.Done():
 			return 0, time.Time{}, false

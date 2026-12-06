@@ -122,7 +122,7 @@ func servedBy(t *testing.T, up *fakeMultica, syncInterval time.Duration, hup cha
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveManager(ctx, log, pool, nopStore{}, podLn, adminLn, hup) }()
+	go func() { done <- serveManager(ctx, log, pool, nopStore{}, podLn, adminLn, "localhost", hup) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

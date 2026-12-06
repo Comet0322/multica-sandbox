@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,11 +53,14 @@ func (nopStore) Load(context.Context) (core.Record, error)                  { re
 func (nopStore) Write(context.Context, []core.PodRow, []core.TaskRow) error { return nil }
 func (nopStore) PruneLoop(context.Context)                                  {}
 func (nopStore) Close()                                                     {}
-func (nopStore) Acquire(context.Context, time.Duration) (int64, bool, error) {
+func (nopStore) Acquire(context.Context, time.Duration, map[string]string) (int64, bool, error) {
 	return 1, true, nil
 }
 func (nopStore) Renew(context.Context, time.Duration) (bool, error) { return true, nil }
 func (nopStore) Release(context.Context) error                      { return nil }
+func (nopStore) Leader(context.Context) (string, map[string]string, error) {
+	return "", nil, nil
+}
 
 // withoutDatabase has runManager open a nopStore instead of the database,
 // until the test ends.
@@ -79,6 +84,34 @@ func TestLoadSettingsNamesTheReplica(t *testing.T) {
 	env["SANDBOX_MANAGER_REPLICA"] = " manager-b "
 	if s, err = loadSettings(envLookup(env)); err != nil || s.replica != "manager-b" {
 		t.Fatalf("replica = %q, %v; want manager-b", s.replica, err)
+	}
+}
+
+// The other replicas reach a listener where it listens, or, when it listens
+// on every interface, at SANDBOX_MANAGER_REPLICA_HOST, else the hostname.
+func TestReplicasReachAListenerAtItsHost(t *testing.T) {
+	env := baseEnv()
+	s, err := loadSettings(envLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, _ := os.Hostname(); s.replicaHost != host {
+		t.Fatalf("replica host = %q, want the hostname %q", s.replicaHost, host)
+	}
+	env["SANDBOX_MANAGER_REPLICA_HOST"] = "10.0.0.5"
+	if s, err = loadSettings(envLookup(env)); err != nil || s.replicaHost != "10.0.0.5" {
+		t.Fatalf("replica host = %q, %v; want 10.0.0.5", s.replicaHost, err)
+	}
+	for listen, want := range map[string]string{":0": "10.0.0.5:", "127.0.0.1:0": "127.0.0.1:"} {
+		ln, err := net.Listen("tcp", listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+		if got := reachedAt(ln, s.replicaHost); got != want+port {
+			t.Errorf("a listener on %s is reached at %s, want %s", listen, got, want+port)
+		}
+		ln.Close()
 	}
 }
 
