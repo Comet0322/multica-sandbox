@@ -646,15 +646,21 @@ func checkGuaranteeWait(h *History, bound float64) Criterion {
 				mine = append(mine, t)
 			}
 		}
-		for _, t := range mine {
+		// Multica's created_at has whole seconds, so a burst ties: between
+		// equals, the order of their claims stands for the order of arrival.
+		sort.SliceStable(mine, func(i, j int) bool {
+			a, b := mine[i], mine[j]
+			return a.Created < b.Created || a.Created == b.Created && (a.Claimed < b.Claimed || math.IsNaN(b.Claimed) && !math.IsNaN(a.Claimed))
+		})
+		for i, t := range mine {
 			s := h.sampleAt(t.Created)
 			if s == nil {
 				continue
 			}
 			g := Guarantees(h.P.Pods.Budget, h.demands(s))[w.Name]
 			ahead := 0
-			for _, o := range mine {
-				if o.Created < t.Created && !(o.Claimed <= t.Created) {
+			for _, o := range mine[:i] {
+				if !(o.Claimed <= t.Created) {
 					ahead++
 				}
 			}
