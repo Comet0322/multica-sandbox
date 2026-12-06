@@ -15,8 +15,9 @@ metadata:
   labels:
     app.kubernetes.io/name: sandbox-manager
 spec:
-  # Only Ready replicas, which is the leader alone: the pods' daemons and the
-  # agents' relays reach it, never the follower.
+  # Both replicas are Ready and behind it: the leader serves the pods'
+  # daemons and the agents' relays, and the follower forwards what it gets
+  # to the leader.
   selector:
     app.kubernetes.io/name: sandbox-manager
   ports:
@@ -34,14 +35,13 @@ metadata:
     app.kubernetes.io/name: sandbox-manager
 spec:
   replicas: 2
-  # The follower is never Ready, so a rollout that waited for a new replica
-  # to be Ready before stopping the leader would wait forever: the new
-  # replicas start beside the old ones, which stop at once; the old leader
-  # releases the leadership as it stops, and a new replica takes over as soon
-  # as it runs. No PodDisruptionBudget, for the same reason.
+  # One new replica at a time, each Ready (a follower) before an old one
+  # stops; the old leader releases the leadership as it stops, and a new
+  # replica takes over within a second, while the requests meanwhile wait in
+  # it. kubectl rollout status finishes when both are new.
   strategy:
     type: RollingUpdate
-    rollingUpdate: {maxSurge: 100%, maxUnavailable: 100%}
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   selector:
     matchLabels:
       app.kubernetes.io/name: sandbox-manager
@@ -79,7 +79,13 @@ spec:
             - {name: SANDBOX_SERVICE_KEY_FILE, value: /etc/sandbox-manager/secret/sandbox-service-key}
             - {name: SANDBOX_WORKSPACE_OVERRIDES_FILE, value: /etc/sandbox-manager/config/overrides.yaml}
             - {name: SANDBOX_MANAGER_LISTEN, value: ":8790"}
-            # Reach the admin API with kubectl port-forward deploy/sandbox-manager 8791.
+            # Where the other replica reaches this one, to forward to it
+            # while it leads.
+            - name: SANDBOX_MANAGER_REPLICA_HOST
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            # The admin API is the pod's loopback: reach the leader's with
+            # kubectl port-forward pod/<the leader> 8791 (the follower's
+            # names it; deploy/company/README.md).
             - {name: SANDBOX_POOL_ADMIN_LISTEN, value: "127.0.0.1:8791"}
             - {name: SANDBOX_AUDIT_FILE, value: "-"}
           ports:
@@ -87,8 +93,9 @@ spec:
           livenessProbe:
             httpGet: {path: /healthz, port: pods}
             periodSeconds: 15
-          # Ready only while leading: the Service follows the leader within
-          # a second of its taking over.
+          # Ready while it can serve: leading, taking over, or following
+          # while it reads the leadership from the database; not while it
+          # steps down.
           readinessProbe:
             httpGet: {path: /readyz, port: pods}
             periodSeconds: 1
