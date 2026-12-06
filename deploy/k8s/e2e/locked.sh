@@ -28,7 +28,6 @@ export E2E_SANDBOX_SERVICE_RUNTIME=${E2E_SANDBOX_SERVICE_RUNTIME:-multica-locked
 . "$(dirname "$0")/lib.sh"
 [ -n "$remote" ] || { echo "locked runs only against the sandbox service: set E2E_SANDBOX_SERVICE_URL (README.md)" >&2; exit 2; }
 
-locked_ns=${E2E_LOCKED_NAMESPACE:-sandbox-locked}
 locked_state=${E2E_LOCKED_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-locked}
 gitlab_state=${E2E_GITLAB_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-gitlab}
 gitlab_api=${E2E_GITLAB_API:-http://127.0.0.1:18929/api/v4}
@@ -51,7 +50,6 @@ exfil_host=$(sed -E 's|^[a-z]+://||; s|:[0-9]+$||' <<<"$manager_url")
 exfil_port=${E2E_EXFIL_PORT:-8799}
 exfil_url=http://$exfil_host:$exfil_port
 
-lk() { adminctl --context "$admin" -n "$locked_ns" "$@"; }
 # gl METHOD PATH [curl args...]: GitLab's API as root (deploy/gitlab's seed token).
 gl() { curl -fsS -X "$1" "$gitlab_api$2" -H @"$gitlab_state/seed-header" "${@:3}"; }
 # llm METHOD PATH [BODY]: LiteLLM's admin API with its master key.
@@ -132,7 +130,7 @@ locked_cleanup() {
 	for u in "${gitlab_users[@]}"; do gl DELETE "/users/$u?hard_delete=true" >/dev/null && echo "deleted GitLab user $u"; done
 	if [ -n "$vkey" ]; then
 		llm POST /key/delete "$(jq -nc --arg k "$vkey" '{keys: [$k]}')" >/dev/null && echo "deleted the member's LiteLLM key"
-		lk exec deploy/gateway -- sandbox-gateway key delete -email "$member_email" 2>&1 | tail -n 1
+		member_key "$member_email" && echo "deleted the member's row in the key table"
 	fi
 	rm -f "$state/litellm-header"
 	teardown
@@ -144,9 +142,11 @@ trap 'exit 130' INT TERM
 
 step "the locked deployment: gateway, LiteLLM, package mirror in $locked_ns; GitLab"
 [ -n "$admin" ] || fail "locked needs the admin context (kubectl logs and exec in $locked_ns)"
-for d in gateway litellm package-mirror; do
+for d in multica-sandbox-gateway litellm package-mirror; do
 	lk rollout status "deployment/$d" --timeout=10s >/dev/null || fail "deployment $d in $locked_ns is not ready: run deploy/locked/up.sh"
 done
+gw_ready=$(lk get deployment multica-sandbox-gateway -o jsonpath='{.status.readyReplicas}')
+[ "$gw_ready" = 2 ] || fail "the gateway has $gw_ready Ready replicas, want 2 (deploy/company/base/gateway)"
 (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$locked_state/litellm-master-key")" >"$state/litellm-header")
 llm GET /health/readiness >/dev/null || fail "no LiteLLM at $litellm"
 gl GET "/projects/$repo_enc" >/dev/null || fail "GitLab does not answer with the seed token: run deploy/gitlab/up.sh"
@@ -196,11 +196,11 @@ as_member POST "/api/projects/$project/resources" "$(jq -nc --arg u "$repo_url" 
 	fail "could not add $repo_url to the project"
 echo "member $member_email; project $project lists $repo_url; agent $agent runs on the runtime $E2E_SANDBOX_SERVICE_RUNTIME"
 
-step "the member's LLM key: a LiteLLM virtual key, kept by the gateway"
+step "the member's LLM key: a LiteLLM virtual key, in the administrator's key table the gateway reads"
 vkey=$(llm POST /key/generate "$(jq -nc --arg u "$member_email" --arg a "e2e-$run" '{user_id: $u, key_alias: $a, models: ["mock-gpt", "claude-haiku-5-5"]}')" | jq -r .key)
 [ -n "$vkey" ] && [ "$vkey" != null ] || fail "LiteLLM made no key"
 vkey_hash=$(printf %s "$vkey" | sha256sum | cut -d' ' -f1)
-printf '%s' "$vkey" | lk exec -i deploy/gateway -- sandbox-gateway key set -email "$member_email" -key-file /dev/stdin | tail -n 1
+member_key "$member_email" "$vkey"
 
 step "issues by the member: one in the project, one in none; one each for opencode and Claude Code"
 ip=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, in the project", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
@@ -212,6 +212,16 @@ ir=$(as "$rjwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '
 ix=$(as "$njwt" POST /api/issues "$(jq -nc --arg p "$project" --arg a "$agent" '{title: "locked, no access in GitLab", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 io=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$oagent" '{title: "locked, opencode", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
 ic=$(as_member POST /api/issues "$(jq -nc --arg p "$project" --arg a "$cagent" '{title: "locked, Claude Code", project_id: $p, assignee_type: "agent", assignee_id: $a}')" | jq -r .id)
+# One gateway replica deleted while the tasks run, as a node drain or a
+# rollout would: the other replica serves, Kubernetes replaces it.
+for _ in $(seq 150); do
+	case $(tasks "$ip" | jq -rs '.[0].status // ""') in running | completed) break ;; esac
+	sleep 2
+done
+sleep 5
+gw_deleted=$(delete_gateway_replica "$start")
+gw_deleted_at=$(date -u +%FT%T.%NZ)
+echo "gateway replica $gw_deleted deleted at $gw_deleted_at, tasks: $(for i in "$ip" "$in" "$ir" "$ix" "$io" "$ic"; do tasks "$i" | jq -rs '.[0].status // "none"'; done | sort | uniq -c | tr -s ' \n' ' ')"
 tp=$(wait_tasks "$ip" 1 completed 600)
 tn=$(wait_tasks "$in" 1 completed 300)
 tr=$(wait_tasks "$ir" 1 completed 300)
@@ -234,7 +244,7 @@ mr_iid=$(gl GET "/projects/$repo_enc/merge_requests?source_branch=${agent_branch
 
 step "evidence from outside the pod"
 wait_for "pipeline $main_pipeline on main to finish" 180 pipeline_done "$main_pipeline"
-lk logs deploy/gateway --since-time="$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
+gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
 # Requests only, one line each: `http <-- 200, user: null(10.244.1.9), req:
 # 'GET /is-number', bytes: 0/4083`; not the mirror's startup lines.
 lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || true
@@ -445,12 +455,20 @@ pass "locked real agent claude: Claude Code (the image's wrapper, MULTICA_CLAUDE
 case "$cp" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the locked agent: $cp" ;; esac
 pass "locked skill: the skill bound in Multica reached the agent in the locked pod (skill e2e-skill (marker $marker))"
 
+calls='select(.msg == "llm call" or .msg == "git call" or .msg == "mcp call")'
+gw_before=$(grep -h '^{' "$state/gateway-deleted-$gw_deleted.log" | jq -c "$calls" | grep -c . || true)
+gw_after=$(jq -c --arg t "$gw_deleted_at" "$calls | select(.time > \$t)" "$state/gateway-audit.jsonl" | grep -c . || true)
+lk rollout status deployment/multica-sandbox-gateway --timeout=60s >/dev/null || fail "the gateway did not come back to its replicas"
+gw_ready=$(lk get deployment multica-sandbox-gateway -o jsonpath='{.status.readyReplicas}')
+[ "$gw_after" -gt 0 ] || fail "no gateway call came after replica $gw_deleted was deleted: the deletion was not mid-run"
+pass "locked gateway replicas: the gateway ran 2 replicas from deploy/company/base/gateway; replica $gw_deleted was deleted at $gw_deleted_at with tasks running, after serving $gw_before calls; $gw_after calls came after it, served by the others; all six tasks completed; $gw_ready replicas Ready again"
+
 stop_manager
 leaks=""
 for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-*; do
 	grep -qF "$vkey" "$f" && leaks="$leaks $f"
 done
-lk logs deploy/gateway --since-time="$start" | grep -qF "$vkey" && leaks="$leaks gateway-log"
+gateway_logs "$start" | grep -qF "$vkey" && leaks="$leaks gateway-log"
 [ -z "$leaks" ] || fail "the member's virtual key appears in:$leaks"
 pass "locked privacy: the member's virtual key is in none of the manager's logs, the gateway's log and audit, the mirror's log or the comments"
 

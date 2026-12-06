@@ -388,6 +388,40 @@ pod_files_with_secret() {
 	adminctl --context "$admin" -n "$1" exec -i "$2" -- sh -c 'grep -rlF -f - /home/pod 2>/dev/null' <<<"$mcp_secret" | sed "s|^|$2:|" || true
 }
 
+# --- the locked deployment (deploy/locked) ---------------------------------------
+
+locked_ns=${E2E_LOCKED_NAMESPACE:-sandbox-locked}
+lk() { adminctl --context "$admin" -n "$locked_ns" "$@"; }
+GATEWAY=app.kubernetes.io/name=multica-sandbox-gateway
+# member_key EMAIL [KEY]: as the administrator, set the member's row in the
+# key table the gateway reads (deploy/company/sql/llm-keys.sql, database
+# llm_keys), or delete it without KEY. The key goes in on stdin.
+member_key() {
+	if [ -n "${2:-}" ]; then
+		printf "INSERT INTO llm_key (email, key) VALUES ('%s', '%s') ON CONFLICT ((lower(btrim(email)))) DO UPDATE SET key = excluded.key, updated_at = now();\n" "$1" "$2"
+	else
+		printf "DELETE FROM llm_key WHERE lower(btrim(email)) = lower('%s');\n" "$1"
+	fi | lk exec -i postgres-0 -- psql -U postgres -d llm_keys -v ON_ERROR_STOP=1 -qAt
+}
+# delete_gateway_replica SINCE: delete one gateway pod (its default grace)
+# and keep its log since SINCE, until it ends, in
+# $state/gateway-deleted-<pod>.log; print the pod's name.
+delete_gateway_replica() {
+	local pod
+	pod=$(lk get pods -l "$GATEWAY" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+	[ -n "$pod" ] || fail "no gateway replica runs"
+	lk logs -f "$pod" --since-time="$1" >"$state/gateway-deleted-$pod.log" 2>&1 &
+	sleep 1
+	lk delete pod "$pod" --wait=false >/dev/null
+	echo "$pod"
+}
+# gateway_logs SINCE: the log of every gateway replica since SINCE, the
+# replicas deleted during the run included.
+gateway_logs() {
+	cat "$state"/gateway-deleted-*.log 2>/dev/null || true
+	lk logs -l "$GATEWAY" --since-time="$1" --tail=-1 --max-log-requests=10
+}
+
 # --- teardown ----------------------------------------------------------------
 
 teardown() {

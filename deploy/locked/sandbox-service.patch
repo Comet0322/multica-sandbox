@@ -1,17 +1,7 @@
-diff --git a/.gitignore b/.gitignore
-index b496d2b..a21fc7c 100644
---- a/.gitignore
-+++ b/.gitignore
-@@ -4,3 +4,4 @@
- /bin/
- /deploy/dev/.state/
- /deploy/dev/multica-pod.yaml
-+/deploy/dev/multica-locked-pod.yaml
 diff --git a/deploy/dev/config.yaml b/deploy/dev/config.yaml
-index fdbfe3d..1af237d 100644
 --- a/deploy/dev/config.yaml
 +++ b/deploy/dev/config.yaml
-@@ -17,15 +17,18 @@ namespaces:
+@@ -17,15 +17,18 @@
    - {name: sbx-c}
    - {name: sbx-a, soft_cap: 4, owner: deployment/sandbox-pods}
    - {name: sbx-b, owner: deployment/sandbox-pods}
@@ -23,16 +13,16 @@ index fdbfe3d..1af237d 100644
    e2e-other: {key_file: /etc/sandbox-service-secrets/client-e2e-other, runtimes: [generic]}
    oma: {key_file: /etc/sandbox-service-secrets/client-oma, runtimes: [oma]}
 -  manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica], default_runtime: multica}
-+  manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica, multica-locked], default_runtime: multica}
++  manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica, multica-locked, multica-company], default_runtime: multica}
    resolver: {key_file: /etc/sandbox-service-secrets/client-resolver, resolver: true, resolve_runtimes: [generic, oma]}
  # Raise with every change to execd or runtimes (deploy/dev/up.sh rolls it out);
  # the service runs on the newest set stored in Postgres, not on this file.
 -runtimes_version: 1
-+runtimes_version: 6
++runtimes_version: 7
  runtimes:
    generic:
      template: generic-pod.yaml
-@@ -71,3 +74,16 @@ runtimes:
+@@ -71,3 +74,29 @@
        include: [workspaces, .claude, .cache]
        exclude: [.multica, tmp, .claude/skills]
        max_size: 1Gi
@@ -49,8 +39,20 @@ index fdbfe3d..1af237d 100644
 +    max: 4
 +    start_timeout: 2m
 +    expiry: {default: 24h, max: 48h}
++  # The same locked pod for sandbox-manager's manager running IN the cluster
++  # from its company base (its e2e scenario company, namespace
++  # sandbox-manager-company): the template names that manager's Service, and
++  # its egress (egress-multica-company.yaml, up.sh) that manager's pods.
++  multica-company:
++    template: multica-company-pod.yaml
++    execd: workload
++    start: on_bind
++    namespaces: [sbx-locked]
++    warm: 0
++    max: 4
++    start_timeout: 2m
++    expiry: {default: 24h, max: 48h}
 diff --git a/deploy/dev/down.sh b/deploy/dev/down.sh
-index c43fc85..e224ff1 100755
 --- a/deploy/dev/down.sh
 +++ b/deploy/dev/down.sh
 @@ -2,6 +2,6 @@
@@ -62,21 +64,19 @@ index c43fc85..e224ff1 100755
  	kubectl delete namespace "$ns" --ignore-not-found --wait=true --timeout=180s
  done
 diff --git a/deploy/dev/kustomization.yaml b/deploy/dev/kustomization.yaml
-index 7bfe3b2..8375752 100644
 --- a/deploy/dev/kustomization.yaml
 +++ b/deploy/dev/kustomization.yaml
-@@ -12,7 +12,7 @@ images:
+@@ -12,7 +12,7 @@
    - {name: sandbox-service, newName: sandbox-service, newTag: dev}
  configMapGenerator:
    - name: sandbox-service-config
 -    files: [config.yaml, generic-pod.yaml, oma-pod.yaml, multica-pod.yaml]
-+    files: [config.yaml, generic-pod.yaml, oma-pod.yaml, multica-pod.yaml, multica-locked-pod.yaml]
++    files: [config.yaml, generic-pod.yaml, oma-pod.yaml, multica-pod.yaml, multica-locked-pod.yaml, multica-company-pod.yaml]
  patches:
    - target: {kind: Deployment, name: sandbox-(service|gateway)}
      patch: |-
 diff --git a/deploy/dev/multica-locked-pod.yaml.in b/deploy/dev/multica-locked-pod.yaml.in
 new file mode 100644
-index 0000000..c8b265c
 --- /dev/null
 +++ b/deploy/dev/multica-locked-pod.yaml.in
 @@ -0,0 +1,68 @@
@@ -120,21 +120,21 @@ index 0000000..c8b265c
 +      command: ["tini", "--", "multica-pod-entrypoint-kube"]
 +      env:
 +        - {name: SANDBOX_MANAGER_URL, value: "http://MANAGER_HOST:8796"}
-+        - {name: SANDBOX_GATEWAY_URL, value: "http://gateway.sandbox-locked.svc:8080"}
++        - {name: SANDBOX_GATEWAY_URL, value: "http://multica-sandbox-gateway.sandbox-locked.svc:8080"}
 +        - {name: npm_config_registry, value: "http://package-mirror.sandbox-locked.svc:4873/"}
 +        - {name: PIP_INDEX_URL, value: "http://package-mirror.sandbox-locked.svc:4873/pypi/simple"}
 +        - {name: PIP_TRUSTED_HOST, value: "package-mirror.sandbox-locked.svc"}
 +        # npm's own check for a newer npm fetches the packument of `npm` (26 MB)
 +        # from the registry on every run: the mirror has no use for it.
 +        - {name: npm_config_update_notifier, value: "false"}
-+        - {name: OPENAI_BASE_URL, value: "http://gateway.sandbox-locked.svc:8080/llm/v1"}
++        - {name: OPENAI_BASE_URL, value: "http://multica-sandbox-gateway.sandbox-locked.svc:8080/llm/v1"}
 +        - {name: MULTICA_CLAUDE_PATH, value: "/usr/local/bin/claude-gateway"}
 +        - {name: OPENCODE_CONFIG, value: "/etc/multica-sandbox/home-template/.config/opencode/opencode-gateway.json"}
 +        - {name: GIT_TERMINAL_PROMPT, value: "0"}
 +        - {name: GIT_CONFIG_COUNT, value: "2"}
-+        - {name: GIT_CONFIG_KEY_0, value: "url.http://gateway.sandbox-locked.svc:8080/git/.insteadOf"}
++        - {name: GIT_CONFIG_KEY_0, value: "url.http://multica-sandbox-gateway.sandbox-locked.svc:8080/git/.insteadOf"}
 +        - {name: GIT_CONFIG_VALUE_0, value: "http://sandbox-dev-gitlab/"}
-+        - {name: GIT_CONFIG_KEY_1, value: "credential.http://gateway.sandbox-locked.svc:8080.helper"}
++        - {name: GIT_CONFIG_KEY_1, value: "credential.http://multica-sandbox-gateway.sandbox-locked.svc:8080.helper"}
 +        - {name: GIT_CONFIG_VALUE_1, value: "multica-task"}
 +      resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 1Gi}}
 +      # Passes until the daemon starts (no config yet), then checks it.
@@ -149,10 +149,9 @@ index 0000000..c8b265c
 +  volumes:
 +    - {name: home, emptyDir: {sizeLimit: 5Gi}}
 diff --git a/deploy/dev/up.sh b/deploy/dev/up.sh
-index ee5a4a4..c19a4e5 100755
 --- a/deploy/dev/up.sh
 +++ b/deploy/dev/up.sh
-@@ -39,10 +39,10 @@ done
+@@ -39,10 +39,10 @@
  "$kind" load docker-image --name "$cluster" sandbox-service:dev sandbox-execd:dev sandbox-dev-minio:dev busybox:1.37.0 node:22-slim postgres:16 >/dev/null
  
  echo "== namespaces"
@@ -165,7 +164,7 @@ index ee5a4a4..c19a4e5 100755
  	kubectl label namespace "$ns" --overwrite pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted >/dev/null
  done
  # A stand-in for the model (LLM) gateway, in a namespace of its own: only the
-@@ -74,10 +74,11 @@ spec:
+@@ -74,10 +74,11 @@
  LLM
  # Each runtime's own egress (render.sh RUNTIME_EGRESS), on the host at the
  # kind network's gateway: multica pods reach sandbox-manager's e2e manager
@@ -180,7 +179,7 @@ index ee5a4a4..c19a4e5 100755
  printf -- '- to: [{ipBlock: {cidr: %s/32}}]\n  ports: [{port: 8792, protocol: TCP}]\n' "$gw" >"$state/egress-oma.yaml"
  for ns in sbx-a sbx-b; do
  	# The oma runtime's pods (sbx-b) run under their own service account.
-@@ -85,7 +86,17 @@ for ns in sbx-a sbx-b; do
+@@ -85,7 +86,23 @@
  	RUNTIME_EGRESS="multica=$state/egress-multica.yaml oma=$state/egress-oma.yaml" INSTANCE=dev \
  	OBJECT_STORE_NAMESPACE=$svc "$root/deploy/namespace/render.sh" "$ns" "$svc" | kubectl apply -f - >/dev/null
  done
@@ -189,12 +188,27 @@ index ee5a4a4..c19a4e5 100755
 +# lists: the e2e manager on the host (8796), and in sandbox-manager's
 +# deploy/locked (namespace sandbox-locked) the gateway's pods (8080) and
 +# the package mirror's (4873), not LiteLLM or their Postgres beside them.
-+# No proxy: the pods reach no other host.
-+printf -- '- to: [{ipBlock: {cidr: %s/32}}]\n  ports: [{port: 8796, protocol: TCP}]\n- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandbox-locked}}, podSelector: {matchLabels: {app: gateway}}}]\n  ports: [{port: 8080, protocol: TCP}]\n- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandbox-locked}}, podSelector: {matchLabels: {app: package-mirror}}}]\n  ports: [{port: 4873, protocol: TCP}]\n' "$gw" >"$state/egress-multica-locked.yaml"
-+RUNTIME_EGRESS="multica-locked=$state/egress-multica-locked.yaml" INSTANCE=dev \
++# No proxy: the pods reach no other host. Its twin multica-company, the
++# same pod for sandbox-manager's manager in the cluster (namespace
++# sandbox-manager-company, its company base), reaches that manager's pods
++# (8790) instead of the host.
++gateway_mirror='- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandbox-locked}}, podSelector: {matchLabels: {app.kubernetes.io/name: multica-sandbox-gateway}}}]\n  ports: [{port: 8080, protocol: TCP}]\n- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandbox-locked}}, podSelector: {matchLabels: {app: package-mirror}}}]\n  ports: [{port: 4873, protocol: TCP}]\n'
++printf -- "- to: [{ipBlock: {cidr: %s/32}}]\n  ports: [{port: 8796, protocol: TCP}]\n$gateway_mirror" "$gw" >"$state/egress-multica-locked.yaml"
++printf -- "- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandbox-manager-company}}, podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-manager}}}]\n  ports: [{port: 8790, protocol: TCP}]\n$gateway_mirror" >"$state/egress-multica-company.yaml"
++RUNTIME_EGRESS="multica-locked=$state/egress-multica-locked.yaml multica-company=$state/egress-multica-company.yaml" INSTANCE=dev \
 +	"$root/deploy/namespace/render.sh" sbx-locked "$svc" | kubectl apply -f - >/dev/null
  sed "s|MANAGER_HOST|$gw|" "$here/multica-pod.yaml.in" >"$here/multica-pod.yaml"
 +sed "s|MANAGER_HOST|$gw|g" "$here/multica-locked-pod.yaml.in" >"$here/multica-locked-pod.yaml"
++sed "s|http://MANAGER_HOST:8796|http://sandbox-manager.sandbox-manager-company.svc:8080|" "$here/multica-locked-pod.yaml.in" >"$here/multica-company-pod.yaml"
  
  echo "== secrets"
  gen() { [ -s "$state/$1" ] || (umask 077 && openssl rand -hex "${2:-32}" >"$state/$1"); }
+diff --git a/.gitignore b/.gitignore
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,3 +4,5 @@
+ /bin/
+ /deploy/dev/.state/
+ /deploy/dev/multica-pod.yaml
++/deploy/dev/multica-locked-pod.yaml
++/deploy/dev/multica-company-pod.yaml

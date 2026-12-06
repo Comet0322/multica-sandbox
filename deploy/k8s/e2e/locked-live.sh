@@ -24,7 +24,6 @@ export E2E_SANDBOX_SERVICE_RUNTIME=${E2E_SANDBOX_SERVICE_RUNTIME:-multica-locked
 env_file=${E2E_LIVE_ENV_FILE:-$root/.env}
 grep -q '^ANTHROPIC_API_KEY=.' "$env_file" 2>/dev/null || { echo "no ANTHROPIC_API_KEY line in $env_file (set E2E_LIVE_ENV_FILE)" >&2; exit 2; }
 
-locked_ns=${E2E_LOCKED_NAMESPACE:-sandbox-locked}
 locked_state=${E2E_LOCKED_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-locked}
 gitlab_state=${E2E_GITLAB_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-gitlab}
 gitlab_api=${E2E_GITLAB_API:-http://127.0.0.1:18929/api/v4}
@@ -39,7 +38,6 @@ litellm=$E2E_LITELLM_URL
 model=claude-haiku-5-5-live
 member_email=e2e-member-$run@${E2E_EMAIL_DOMAIN:-dev.test}
 
-lk() { adminctl --context "$admin" -n "$locked_ns" "$@"; }
 gl() { curl -fsS -X "$1" "$gitlab_api$2" -H @"$gitlab_state/seed-header" "${@:3}"; }
 llm() { curl -fsS -X "$1" "$litellm$2" -H @"$state/litellm-header" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
 as_member() {
@@ -60,7 +58,7 @@ live_cleanup() {
 	[ -z "$gitlab_uid" ] || { gl DELETE "/users/$gitlab_uid?hard_delete=true" >/dev/null && echo "deleted GitLab user $gitlab_uid"; }
 	if [ -n "$vkey" ]; then
 		llm POST /key/delete "$(jq -nc --arg k "$vkey" '{keys: [$k]}')" >/dev/null && echo "deleted the member's LiteLLM key"
-		lk exec deploy/gateway -- sandbox-gateway key delete -email "$member_email" 2>&1 | tail -n 1
+		member_key "$member_email" && echo "deleted the member's row in the key table"
 	fi
 	if [ -n "$secret_made" ]; then
 		lk delete secret litellm-anthropic --ignore-not-found >/dev/null && echo "deleted the secret litellm-anthropic"
@@ -76,7 +74,7 @@ trap 'exit 130' INT TERM
 
 step "the locked deployment; LiteLLM with the Anthropic key"
 [ -n "$admin" ] || fail "locked-live needs the admin context"
-for d in gateway litellm package-mirror; do
+for d in multica-sandbox-gateway litellm package-mirror; do
 	lk rollout status "deployment/$d" --timeout=10s >/dev/null || fail "deployment $d in $locked_ns is not ready: run deploy/locked/up.sh"
 done
 start=$(date -u +%FT%TZ)
@@ -120,11 +118,11 @@ project=$(as_member POST /api/projects "{\"title\":\"locked live $run\"}" | jq -
 as_member POST "/api/projects/$project/resources" "$(jq -nc --arg u "$repo_url" '{resource_type: "github_repo", resource_ref: {url: $u}}')" >/dev/null ||
 	fail "could not add $repo_url to the project"
 
-step "the member's LLM key: a LiteLLM virtual key for $model only, kept by the gateway"
+step "the member's LLM key: a LiteLLM virtual key for $model only, in the administrator's key table"
 vkey=$(llm POST /key/generate "$(jq -nc --arg u "$member_email" --arg a "e2e-live-$run" --arg m "$model" '{user_id: $u, key_alias: $a, models: [$m]}')" | jq -r .key)
 [ -n "$vkey" ] && [ "$vkey" != null ] || fail "LiteLLM made no key"
 vkey_hash=$(printf %s "$vkey" | sha256sum | cut -d' ' -f1)
-printf '%s' "$vkey" | lk exec -i deploy/gateway -- sandbox-gateway key set -email "$member_email" -key-file /dev/stdin | tail -n 1
+member_key "$member_email" "$vkey"
 
 step "one issue each for opencode and Claude Code"
 ask="Find the latest CI pipeline on branch main of the GitLab project $repo_path, this issue's project repository. Use the tools of the MCP server named gateway for it, not git, curl or any other network access. Then post one comment on this issue whose first line is exactly: pipeline <id> <status> (the pipeline's id and status as the tool returned them), and stop."
@@ -141,7 +139,7 @@ comments "$ic" >"$state/comment-claude"
 call GET "/api/tasks/$to/messages" >"$state/opencode-messages.json"
 call GET "/api/tasks/$tc/messages" >"$state/claude-messages.json"
 gl GET "/projects/$repo_enc/pipelines?ref=main&per_page=1&order_by=id&sort=desc" | jq -c '.[0] | {id, status, ref, sha}' >"$state/gitlab-latest-main.json"
-lk logs deploy/gateway --since-time="$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
+gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' >"$state/gateway-audit.jsonl" || true
 audit() { jq -c --arg t "$1" --arg m "$2" "select(.task == \$t and .msg == \$m)${3:+ | select($3)}" "$state/gateway-audit.jsonl"; }
 llm_ok() { audit "$1" "llm call" '.member == "'"$member_email"'" and .path == "'"$2"'" and .model == "'"$model"'" and .status == 200' | grep -c . || true; }
 ollm=$(llm_ok "$to" /v1/chat/completions)

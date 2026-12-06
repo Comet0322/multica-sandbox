@@ -8,7 +8,7 @@ them:
 | Way out | What it gives | Where |
 | --- | --- | --- |
 | The manager | the daemon protocol (on the host, `:8796`) | `E2E_MANAGER_URL` |
-| The sandbox gateway (`gateway/`) | the LLM with the member's LiteLLM key (`/llm/`), git on the task's project (`/git/`), merge requests and CI (`/mcp`) | `gateway.sandbox-locked.svc:8080` |
+| The sandbox gateway (`gateway/`) | the LLM with the member's LiteLLM key (`/llm/`), git on the task's project (`/git/`), merge requests and CI (`/mcp`) | `multica-sandbox-gateway.sandbox-locked.svc:8080` |
 | The package mirror | npm packages, read only: Verdaccio, a proxy of npmjs, the stand-in for the company's Nexus (below, "The package mirror") | `package-mirror.sandbox-locked.svc:4873` |
 | DNS | kube-dns | |
 
@@ -16,11 +16,21 @@ Behind the gateway, out of the sandbox's reach: LiteLLM
 (`ghcr.io/berriai/litellm-database:v1.110.2`, the models `mock-gpt` and `claude-haiku-5-5` answered by
 `mock_response`, so no provider is called; and `claude-haiku-5-5-live`,
 Anthropic's real Haiku, whose key exists only while the opt-in scenario
-`locked-live` runs, `deploy/k8s/e2e/README.md`, "A real model"), one Postgres (databases `gateway`
-for the members' keys and `litellm` for virtual keys and spend), Multica's
+`locked-live` runs, `deploy/k8s/e2e/README.md`, "A real model"), one Postgres (databases `llm_keys`
+with the administrator's key table the gateway reads, and `litellm` for virtual keys and spend), Multica's
 database (read-only role `sandbox_gateway`) and the dev GitLab
 (`deploy/gitlab`, `http://sandbox-dev-gitlab` on the kind network; kind pods
 resolve that name, checked with a busybox pod).
+
+The gateway is what the company deploys: `deploy/company/base/gateway`
+through the kind overlay `gateway/` (kind's image and addresses in
+`gateway/gateway.env`), two replicas behind the Service
+`multica-sandbox-gateway`. `up.sh` makes its Secret as
+`deploy/company/README.md` names it and runs the company's SQL as kind's
+administrator: the key table in the database `llm_keys`
+(`deploy/company/sql/llm-keys.sql`, read by the role
+`sandbox_gateway_keys`), and the read-only role on Multica's database
+(`multica-readonly-role.sql`).
 
 ## The package mirror
 
@@ -114,7 +124,7 @@ its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
 
 - the runtime `multica-locked` for the client `manager`, in a namespace of its
   own, `sbx-locked`, rendered without the object store, no snapshot;
-- its egress (`RUNTIME_EGRESS`): the host's `:8796`, the pods `app=gateway`
+- its egress (`RUNTIME_EGRESS`): the host's `:8796`, the gateway's pods
   (8080) and `app=package-mirror` (4873) in `sandbox-locked`, nothing else;
   the base policy adds DNS;
 - its pod template `multica-locked-pod.yaml.in`: the multica runtime's pod
@@ -127,7 +137,12 @@ its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
   gateway, and the image's credential helper `multica-task`; its image is
   `multica-sandbox-pod:kube-fake-agents`;
 - the MCP echo port 8798 in the `multica` runtime's egress (the
-  skills-and-mcp scenario).
+  skills-and-mcp scenario);
+- the runtime `multica-company`, the same locked pod for the manager that
+  runs in the cluster from the company's base (the e2e scenario `company`,
+  namespace `sandbox-manager-company`): its template names that manager's
+  Service, `http://sandbox-manager.sandbox-manager-company.svc:8080`, and its
+  egress that manager's pods (8790) instead of the host; no warm pod.
 
 Apply it to a checkout of sandbox-service v0.3.0 and run its
 `deploy/dev/up.sh` (`KIND=<this repo>/.claude/skills/verify-sandbox-manager/scripts/kind`
