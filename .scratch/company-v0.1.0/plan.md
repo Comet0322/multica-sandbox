@@ -73,6 +73,9 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
 
 ### PR4 upgrade-rehearsal: from the company's v0.0.1 to v0.1.0
 
+Replaced (operator, 2026-12-06): hardly anyone uses v0.0.1 and the sandbox service runs, so v0.1.0 replaces it outright (deploy/RUNBOOK.md, "Replacing v0.0.1 with v0.1.0"). The rehearsal was run and passed (`upgrade-rehearsal`, local, not merged); its findings are in that section.
+
+
 - [ ] Depends on: PR1.
 - [ ] Files: `deploy/RUNBOOK.md` (an "Upgrading from v0.0.1" section), `deploy/k8s/e2e/upgrade.sh` (the rehearsal), CHANGELOG.
 - [ ] Change: the procedure: drain v0.0.1 (stop it taking tasks, let running ones finish), create the manager's database and its secrets, rebuild the pod image, switch to v0.1.0 with the sandbox service; what happens to v0.0.1's pods (adopted or deleted) and to Multica's runtimes (same IDs or new). Zero-downtime is not a goal: a drain window is accepted (decision 1).

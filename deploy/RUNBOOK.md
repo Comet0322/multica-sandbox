@@ -99,3 +99,40 @@ Tell the department's squads, before the move:
   uses an agent bound to the clean runtime.
 - **A task over the memory limit fails** with the reason in words, and only
   that task; Multica may retry it.
+
+## Replacing v0.0.1 with v0.1.0
+
+The company runs v0.0.1 (with its patch for Multica v0.11.0), hardly anyone
+uses it yet, and its sandbox service v0.3.0 is deployed. So v0.1.0 replaces
+it outright: delete the old deployment, then install the new one. There is
+no in-place upgrade and nothing carries over but Multica's runtimes, and
+those only if the identity stays the same (step 4).
+
+1. **Announce a window, and let running tasks finish or cancel them.** A
+   task v0.0.1 still runs when it stops is lost: Multica shows it running
+   until someone cancels it there. Queued tasks wait in Multica and start
+   once v0.1.0 runs.
+2. **Delete v0.0.1**: its Deployment, Role and RoleBinding, Service and
+   ConfigMaps, then its pods:
+   `kubectl delete pods -n <namespace> -l app.kubernetes.io/managed-by=sandbox-manager`.
+   v0.1.0 taking its pods from the sandbox service neither adopts nor deletes
+   them; left behind, they keep calling the manager and are refused.
+3. **Install v0.1.0 from `deploy/company/`** (its README, "Order"), in
+   sandbox service mode (`SANDBOX_SERVICE_URL`). Never start it with a pod
+   template (`SANDBOX_POD_TEMPLATE`) while v0.0.1's pods exist: in that mode
+   it deletes at its start every pod labelled
+   `app.kubernetes.io/managed-by=sandbox-manager` that its dispatch record
+   does not hold, running ones included (`internal/sandbox/adopt.go`), and
+   on a first start the record is empty.
+4. **The agents.** The runtimes' daemon ID comes from `MULTICA_SERVER_URL`
+   and the bot account, their names from `SANDBOX_MANAGER_NAME` and
+   `SANDBOX_MANAGER_CLEAN_NAME` (and `SANDBOX_MANAGER_DAEMON_ID` if set).
+   Keep all of them as v0.0.1 had them and v0.1.0 registers the same
+   runtimes: the agents keep working. Change any and new runtimes appear
+   beside the old ones, which go offline; rebind the agents (section 2).
+5. **Check**: one task end to end on each runtime, and the dispatch page.
+
+These facts come from a rehearsal run in kind on 2026-12-06 (local branch
+`upgrade-rehearsal`, evidence `/tmp/verify-sandbox-manager/20261206T044051Z-upgrade`
+and `20261206-upgrade-investigation`), kept out of the repository's checks
+since a clean replacement needs none.

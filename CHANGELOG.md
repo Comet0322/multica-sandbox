@@ -190,18 +190,11 @@ high availability.
 
 ### Upgrading
 
-- Multica: the backend must be **v0.11.0** (the company fork
-  `security/v0.11.0`); v0.6.4 is no longer supported.
-- A Postgres database for the dispatch record: `SANDBOX_DATABASE_URL` and
-  `SANDBOX_PAYLOAD_KEY_FILE` (new, required). Migrations run at start.
-- The pod image is now `multica-sandbox-pod` (`deploy/Dockerfile.pod`),
-  built from the Multica fork; rebuild it and point the pod template at it.
-- New optional settings: `SANDBOX_POD_OWNER`, `SANDBOX_POD_START_FAILURES`,
-  `SANDBOX_MODELS`, and the sandbox service client (`SANDBOX_SERVICE_URL`,
-  `SANDBOX_SERVICE_KEY`, `SANDBOX_SERVICE_RUNTIME`,
-  `SANDBOX_SERVICE_INSTANCE`). No setting was removed. docs/DEPLOYMENT.md
-  has each.
-- Still one replica with `Recreate`.
+- Replace it rather than upgrade it: deploy/RUNBOOK.md, "Replacing v0.0.1
+  with v0.1.0". What changes: Multica v0.11.0 only; a Postgres database for
+  the dispatch record (`SANDBOX_DATABASE_URL`, `SANDBOX_PAYLOAD_KEY_FILE`);
+  the pod image `multica-sandbox-pod`; pods from the sandbox service; two
+  replicas with a leader; the manifests in `deploy/company/`.
 
 [Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...HEAD
 [v0.0.1]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.0.1
