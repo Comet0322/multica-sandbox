@@ -49,7 +49,7 @@ func TestRestoredPods(t *testing.T) {
 		},
 		{
 			name: "a restored idle pod takes another key of its tenant, and ages out from when it became idle",
-			setup: setup(tenant("A", plain), warmPod("p2", "A"), restored("p1", policy.PodInfo{
+			setup: setup(tenant("A", plain), restored("p1", policy.PodInfo{
 				Phase: policy.PhaseIdle, Tenant: "A", Kind: policy.KindPool, Since: t0.Add(-23 * time.Hour),
 			}), restored("p3", policy.PodInfo{
 				Phase: policy.PhaseIdle, Tenant: "A", Kind: policy.KindPool, Since: t0.Add(-1 * time.Hour),

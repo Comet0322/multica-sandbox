@@ -68,11 +68,11 @@ func TestAPodIsReadyBeforeEachClaim(t *testing.T) {
 			},
 		},
 		{
-			name:  "a pool claim is made against an idle pod of its tenant before a warm pod",
+			name:  "a pool claim is made against a warm pod before an idle one, which takes a resume",
 			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", ""), "p1"), []step{
 				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
-				{do: requestKinds(pool{live: 2}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p1"}},
+				{do: requestKinds(pool{live: 2}, poolOnly, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
 			}),
 		},
 		{

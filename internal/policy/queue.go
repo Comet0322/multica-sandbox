@@ -193,13 +193,14 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		}
 		take := p.mayTakePod(tg.Tenant)
 		var pd *podState
-		// An idle pod is paused: resuming it runs a pod, which the tenant
-		// may take only as it may a warm one.
-		if tg.Kind == KindPool && take && p.room() {
-			pd = p.idlePod(tg.Tenant, nil)
-		}
-		if pd == nil && take {
+		if take {
 			pd = p.warmPod(tg.Tenant, nil)
+		}
+		// An idle pod is paused: resuming it takes a pod start and the
+		// restore, so it serves only when no warm pod is ready, and it
+		// runs a pod, which the tenant may take only as it may a warm one.
+		if pd == nil && tg.Kind == KindPool && take && p.room() {
+			pd = p.idlePod(tg.Tenant, nil)
 		}
 		if pd == nil {
 			if !req.NoCapacity && take {

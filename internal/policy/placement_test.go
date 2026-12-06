@@ -35,8 +35,8 @@ func TestPoolPlacement(t *testing.T) {
 			}, runs(2, "p2", poolTask("a2", "A", "issue:2"), "p2")),
 		},
 		{
-			name:  "once its hold expired, a pool runtime pod is idle and takes another key of its tenant before a warm pod",
-			setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+			name:  "once its hold expired, a pool runtime pod is idle and takes another key of its tenant when no warm pod is ready",
+			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: steps(runs(1, "p1", poolTask("a1", "A", "issue:1"), "p1"), []step{
 				{do: ended("a1"), want: []string{"end-lease a1 (done)", "pause p1 after a1"}},
 				{after: 10 * time.Minute, do: tick()},

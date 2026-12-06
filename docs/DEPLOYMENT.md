@@ -325,8 +325,9 @@ A task's **key** is its issue, else its chat session; a task with neither has
 no key and is never held. A pod runs one task at a time and never serves
 another department (workspace).
 
-- **Pool runtime.** A task takes its key's held pod, else an idle pod of its
-  department, else a warm pod, else a new pod. Pool runtime pods are shared within a
+- **Pool runtime.** A task takes its key's held pod, else a warm pod, else
+  (none ready) an idle pod of its department, which is resumed, else a new
+  pod. Pool runtime pods are shared within a
   department: once a pod's hold ended, a task of another key, even another
   person's, may land on it and sees what earlier tasks left there.
 - **Clean runtime.** A task takes its key's held pod, else a warm pod, else a
@@ -359,7 +360,7 @@ pod.
 
 A **warm pod** is new and ready and belongs to no department or kind until its
 first task. Before each claim the manager makes sure a pod exists for it (a
-warm pod, or, with room in the budget, an idle pod of the department for a
+warm pod, or, with none ready and room in the budget, an idle pod of the department for a
 pool task), so a claimed task always has somewhere to run; a task no pod can
 take stays queued in Multica.
 

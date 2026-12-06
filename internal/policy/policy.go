@@ -545,6 +545,10 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 			}
 		}
 	}
+	// A warm pod runs already; an idle one is paused and takes a resume.
+	if w := p.warmPod(ts.Tenant, claimedOn); w != nil {
+		return w, nil
+	}
 	if ts.Kind == KindPool {
 		if pd := p.idlePod(ts.Tenant, claimedOn); pd != nil {
 			if w, ok := resumable(); ok {
@@ -552,7 +556,7 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 			}
 		}
 	}
-	return p.warmPod(ts.Tenant, claimedOn), nil
+	return nil, nil
 }
 
 // idlePod is an idle pod of the tenant no other claim was made against:

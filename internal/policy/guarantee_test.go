@@ -31,10 +31,10 @@ func TestAnIdlePodIsNotResumedPastAnotherWorkspacesGuarantee(t *testing.T) {
 				}),
 		},
 		{
-			name: "with room beyond the guarantees, y resumes its idle pod",
+			name: "with room beyond the guarantees and no warm pod, y resumes its idle pod",
 			cfg:  budget(5),
 			setup: setup(tenant("g", policy.TenantSettings{Guarantee: 2}), tenant("x", plain), tenant("y", plain),
-				warmPod("p1", all...), warmPod("p2", all...), warmPod("p3", all...), warmPod("p4", all...)),
+				warmPod("p1", all...), warmPod("p2", all...), warmPod("p3", all...)),
 			steps: steps(
 				runs(1, "p1", poolTask("y1", "y", ""), "p1"),
 				[]step{{do: ended("y1"), want: []string{"end-lease y1 (done)", "pause p1 after y1"}}},

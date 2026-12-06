@@ -42,9 +42,9 @@ package; see [AGENTS.md](../AGENTS.md)).
    reads the pending list of each runtime in each workspace. The policy picks
    the department to claim for by fair share, then its oldest task of the
    highest priority.
-2. **A pod is ready first.** Nothing is claimed without a pod for it: an
-   idle pod of the department (pool runtime) when the budget has room to
-   resume it, else a warm pod. If there is none, the core asks the sandbox
+2. **A pod is ready first.** Nothing is claimed without a pod for it: a
+   warm pod, else an idle pod of the department (pool runtime) when the
+   budget has room to resume it. If there is none, the core asks the sandbox
    service for one. Until a pod is ready the task stays queued in Multica.
 3. **The task is claimed** upstream for that department's runtime of that
    kind. Its **key** is its issue, else its chat session.
