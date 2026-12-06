@@ -122,12 +122,20 @@ func servedBy(t *testing.T, up *fakeMultica, syncInterval time.Duration, hup cha
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveManager(ctx, log, pool, podLn, adminLn, hup) }()
+	go func() { done <- serveManager(ctx, log, pool, nopStore{}, podLn, adminLn, hup) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
+	})
+	eventually(t, "the replica to lead", func() bool {
+		resp, err := http.Get("http://" + podLn.Addr().String() + "/readyz")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
 	})
 	return func() []string {
 		t.Helper()

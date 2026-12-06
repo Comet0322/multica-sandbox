@@ -422,6 +422,28 @@ func (m *Manager) Run(ctx context.Context) {
 // is deleted. Call it once, before Sync and Run.
 func (m *Manager) Restore(ctx context.Context) error { return m.core.Restore(ctx) }
 
+// TakeOver takes over as the leader, before the manager serves anything:
+// what the previous leader left in the store (Restore), the account's
+// workspaces (Sync; a listing that fails stops it, so a wrong token or
+// server address is not left serving nothing), and, with lease
+// reconciliation on, the leases whose tasks ended upstream meanwhile.
+func (m *Manager) TakeOver(ctx context.Context) error {
+	if err := m.Restore(ctx); err != nil {
+		return fmt.Errorf("take over the dispatch record: %w", err)
+	}
+	if _, err := m.Sync(ctx); err != nil {
+		return fmt.Errorf("list the account's workspaces: %w", err)
+	}
+	if m.cfg.ReconcileInterval > 0 {
+		m.core.ReconcileOnce(ctx)
+	}
+	return nil
+}
+
+// Deposed is closed once a write of the dispatch record found another
+// replica leading (see core.Core.Deposed).
+func (m *Manager) Deposed() <-chan struct{} { return m.core.Deposed() }
+
 // Flush waits until the dispatch record holds every change made so far (see
 // core.Core.Flush). Call it as the manager stops, after Run, so the next run
 // takes over the latest record.

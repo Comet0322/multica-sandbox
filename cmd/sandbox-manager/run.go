@@ -37,7 +37,10 @@ type managerSettings struct {
 	// and payloadKey the AES-256 key task payloads are encrypted with there.
 	databaseURL string
 	payloadKey  []byte
-	config      manager.Config
+	// replica names this replica in the leadership: the hostname, which
+	// is the pod's name in Kubernetes, unless set.
+	replica string
+	config  manager.Config
 	// warnings name the settings that are set but no longer used.
 	warnings []string
 }
@@ -176,6 +179,15 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 	if s.databaseURL = secret("SANDBOX_DATABASE_URL"); s.databaseURL == "" {
 		fail("SANDBOX_DATABASE_URL or SANDBOX_DATABASE_URL_FILE is required: the Postgres database the manager keeps its dispatch record in")
 	}
+	// Two live replicas must not share a name: one that comes back under a
+	// dead one's name takes the leadership over at once.
+	if s.replica = strings.TrimSpace(getenv("SANDBOX_MANAGER_REPLICA")); s.replica == "" {
+		host, err := os.Hostname()
+		if err != nil || host == "" {
+			fail("SANDBOX_MANAGER_REPLICA is required: the hostname cannot be read")
+		}
+		s.replica = host
+	}
 	if path := getenv("SANDBOX_PAYLOAD_KEY_FILE"); path == "" {
 		fail("SANDBOX_PAYLOAD_KEY_FILE is required: the key task payloads are encrypted with in the database")
 	} else if key, err := payloadKey(path); err != nil {
@@ -256,8 +268,9 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 	return s, nil
 }
 
-// runManager starts the manager and looks for workspaces again on SIGHUP
-// until ctx ends.
+// runManager runs the manager as one replica: a follower until it leads,
+// then the leader until ctx ends or it loses the leadership. It looks for
+// workspaces again on SIGHUP.
 func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error {
 	for _, w := range s.warnings {
 		log.Warn(w)
@@ -270,7 +283,7 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 		defer closeAudit()
 		s.config.AuditLog = w
 	}
-	db, err := openStore(ctx, store.Config{URL: s.databaseURL, PayloadKey: s.payloadKey, Log: log})
+	db, err := openStore(ctx, store.Config{URL: s.databaseURL, PayloadKey: s.payloadKey, Replica: s.replica, Log: log})
 	if err != nil {
 		return fmt.Errorf("open the dispatch record's database (SANDBOX_DATABASE_URL): %w", err)
 	}
@@ -294,35 +307,17 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	}
 	defer adminLn.Close()
 
-	// What a previous run left is taken over from the dispatch record before
-	// anything is claimed; the pods' owner is read first.
-	if err := m.Restore(ctx); err != nil {
-		return fmt.Errorf("take over from the previous run: %w", err)
-	}
-	// The first listing must work: a wrong token or server address stops the
-	// manager now instead of leaving it serving nothing.
-	if _, err := m.Sync(ctx); err != nil {
-		return fmt.Errorf("list the account's workspaces: %w", err)
-	}
-	go db.PruneLoop(ctx)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
-	err = serveManager(ctx, log, m, podLn, adminLn, hup)
-	// What changed last is written before the database closes, so the next
-	// run takes it over.
-	flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if ferr := m.Flush(flushCtx); ferr != nil {
-		log.Error("write the dispatch record before stopping", "error", ferr)
-	}
-	return err
+	return serveManager(ctx, log, m, db, podLn, adminLn, hup)
 }
 
 // recordStore is the dispatch record's database as the command line uses
-// it.
+// it, with the leadership it holds.
 type recordStore interface {
 	core.Store
+	manager.Elector
 	PruneLoop(ctx context.Context)
 	Close()
 }
@@ -362,21 +357,27 @@ func openAudit(path string) (io.Writer, func(), error) {
 	return f, func() { _ = f.Close() }, nil
 }
 
-// serveManager serves the pod and admin APIs and looks for workspaces joined or
-// left every sync interval and each time reload fires. A sync that fails is
-// logged and changes nothing.
-func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, podLn, adminLn net.Listener, reload <-chan os.Signal) error {
+// serveManager serves the pod and admin APIs while this replica leads (503
+// meanwhile), and leads once it can (see manager.Replica): it takes over
+// what the previous leader left, then runs the manager and looks for
+// workspaces joined or left every sync interval and each time reload fires.
+// A sync that fails is logged and changes nothing.
+func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, db recordStore, podLn, adminLn net.Listener, reload <-chan os.Signal) error {
+	replica := manager.NewReplica(manager.Leadership{Elector: db}, log)
 	servers := []*http.Server{
-		{Handler: m.PodHandler(), ReadHeaderTimeout: 10 * time.Second},
-		{Handler: m.AdminHandler(), ReadHeaderTimeout: 10 * time.Second},
+		{Handler: replica.Gate(m.PodHandler()), ReadHeaderTimeout: 10 * time.Second},
+		{Handler: replica.Gate(m.AdminHandler()), ReadHeaderTimeout: 10 * time.Second},
 	}
 	listeners := []net.Listener{podLn, adminLn}
-	go m.Run(ctx)
-	syncNow := make(chan struct{}, 1)
-	go m.SyncLoop(ctx, syncNow)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	// A listener that stops serving stops the replica.
 	serveErr := make(chan error, len(servers))
 	for i, ln := range listeners {
-		go func() { serveErr <- servers[i].Serve(ln) }()
+		go func() {
+			serveErr <- servers[i].Serve(ln)
+			stop()
+		}()
 	}
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -385,20 +386,37 @@ func serveManager(ctx context.Context, log *slog.Logger, m *manager.Manager, pod
 			_ = srv.Shutdown(shutdownCtx)
 		}
 	}()
-	log.InfoContext(ctx, "sandbox manager started", "pod_listen", podLn.Addr().String(), "admin_listen", adminLn.Addr().String())
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-serveErr:
-			return fmt.Errorf("manager API stopped: %w", err)
-		case <-reload:
-			log.InfoContext(ctx, "looking for workspaces and reading the overrides file on request")
+	syncNow := make(chan struct{}, 1)
+	go func() {
+		for {
 			select {
-			case syncNow <- struct{}{}:
-			default:
+			case <-ctx.Done():
+				return
+			case <-reload:
+				log.InfoContext(ctx, "looking for workspaces and reading the overrides file on request")
+				select {
+				case syncNow <- struct{}{}:
+				default:
+				}
 			}
 		}
+	}()
+	log.InfoContext(ctx, "sandbox manager started", "pod_listen", podLn.Addr().String(), "admin_listen", adminLn.Addr().String())
+	err := replica.Lead(ctx, manager.Term{
+		TakeOver: m.TakeOver,
+		Run: func(ctx context.Context) {
+			go db.PruneLoop(ctx)
+			go m.SyncLoop(ctx, syncNow)
+			m.Run(ctx)
+		},
+		Deposed: m.Deposed(),
+		Stop:    m.Flush,
+	})
+	select {
+	case serr := <-serveErr:
+		return fmt.Errorf("manager API stopped: %w", serr)
+	default:
+		return err
 	}
 }
 

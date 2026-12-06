@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,13 +44,18 @@ func baseEnv() map[string]string {
 }
 
 // nopStore is a dispatch record that keeps nothing, for a manager that is
-// never restarted.
+// never restarted, and a leadership no other replica wants.
 type nopStore struct{}
 
 func (nopStore) Load(context.Context) (core.Record, error)                  { return core.Record{}, nil }
 func (nopStore) Write(context.Context, []core.PodRow, []core.TaskRow) error { return nil }
 func (nopStore) PruneLoop(context.Context)                                  {}
 func (nopStore) Close()                                                     {}
+func (nopStore) Acquire(context.Context, time.Duration) (int64, bool, error) {
+	return 1, true, nil
+}
+func (nopStore) Renew(context.Context, time.Duration) (bool, error) { return true, nil }
+func (nopStore) Release(context.Context) error                      { return nil }
 
 // withoutDatabase has runManager open a nopStore instead of the database,
 // until the test ends.
@@ -57,6 +63,23 @@ func withoutDatabase(t *testing.T) {
 	open := openStore
 	openStore = func(context.Context, store.Config) (recordStore, error) { return nopStore{}, nil }
 	t.Cleanup(func() { openStore = open })
+}
+
+// A replica is named by SANDBOX_MANAGER_REPLICA, else by its hostname (the
+// pod's name in Kubernetes).
+func TestLoadSettingsNamesTheReplica(t *testing.T) {
+	env := baseEnv()
+	s, err := loadSettings(envLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, _ := os.Hostname(); s.replica != host {
+		t.Fatalf("replica = %q, want the hostname %q", s.replica, host)
+	}
+	env["SANDBOX_MANAGER_REPLICA"] = " manager-b "
+	if s, err = loadSettings(envLookup(env)); err != nil || s.replica != "manager-b" {
+		t.Fatalf("replica = %q, %v; want manager-b", s.replica, err)
+	}
 }
 
 func TestLoadSettingsReadsHoldIdleAndAudit(t *testing.T) {
