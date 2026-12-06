@@ -1,5 +1,5 @@
 Type: plan
-Status: draft, waiting for the operator's go
+Status: in progress (operator's go for PR1 and PR2, 2026-12-06)
 
 # v0.1.0: the first version taken into the company
 
@@ -66,7 +66,7 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
 ### PR3 company-deploy: what the company applies
 
 - [ ] Depends on: PR2.
-- [ ] Files: `deploy/company/` (a kustomize base and an example overlay with PLACEHOLDERs: the manager with `SANDBOX_SERVICE_URL`, `SANDBOX_MODELS` naming the LiteLLM models, 2 replicas; the gateway with 2 replicas, a PodDisruptionBudget, its secrets (GitLab token, LiteLLM, seal key, key database), `GATEWAY_GITLAB_USER_MATCH=username@<domain>`, the CI-config projects; the Multica read-only role's SQL; the sandbox service's `multica-locked` runtime and egress as an example for its operators), `deploy/company/README.md` (the order to apply, who registers members' LiteLLM keys and how: `sandbox-gateway key set -email E -key-file F`), and kind's `deploy/locked` rebased on the same base.
+- [ ] Files: `deploy/company/` (a kustomize base and an example overlay with PLACEHOLDERs: the manager with `SANDBOX_SERVICE_URL`, `SANDBOX_MODELS` naming the LiteLLM models, 2 replicas; the gateway with 2 replicas, a PodDisruptionBudget, its secrets (GitLab token, LiteLLM, seal key, key database), `GATEWAY_GITLAB_USER_MATCH=username@<domain>`, the CI-config projects; the Multica read-only role's SQL; the sandbox service's `multica-locked` runtime and egress as an example for its operators), `deploy/company/README.md` (the order to apply, the administrator-owned key table the gateway reads, decision 3), and kind's `deploy/locked` rebased on the same base.
 - [ ] Change: one set of manifests, deployed in kind by the same base the company uses, so kind tests what the company applies.
 - [ ] Result: `deploy/locked/up.sh` builds from `deploy/company/` base; the gateway runs two replicas.
 - [ ] Verify: `e2e.sh locked` exit 0 on the base; one gateway replica deleted mid-run and the run still passes; `kubectl auth can-i` lists only namespace-scoped rights in the manifests.
@@ -75,7 +75,7 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
 
 - [ ] Depends on: PR1.
 - [ ] Files: `deploy/RUNBOOK.md` (an "Upgrading from v0.0.1" section), `deploy/k8s/e2e/upgrade.sh` (the rehearsal), CHANGELOG.
-- [ ] Change: the procedure: drain v0.0.1 (stop it taking tasks, let running ones finish), create the manager's database and its secrets, rebuild the pod image, switch to v0.1.0 with the sandbox service; what happens to v0.0.1's pods (adopted or deleted) and to Multica's runtimes (same IDs or new). Zero-downtime is not a goal: a drain window is accepted (see open question 1).
+- [ ] Change: the procedure: drain v0.0.1 (stop it taking tasks, let running ones finish), create the manager's database and its secrets, rebuild the pod image, switch to v0.1.0 with the sandbox service; what happens to v0.0.1's pods (adopted or deleted) and to Multica's runtimes (same IDs or new). Zero-downtime is not a goal: a drain window is accepted (decision 1).
 - [ ] Result: in kind, the stand-in for the company's version (`multica-v0.11-compat`, `3452d9c`) runs tasks; the procedure is applied; v0.1.0 runs new tasks; no task is lost or run twice, no pod is left over.
 - [ ] Verify: `upgrade.sh` exit 0 with those checks as PASS lines.
 
@@ -86,11 +86,19 @@ replicas). PR5 needs all. Review-gated: PR1 (failover and fencing), PR3
 - [ ] Change: the security scan (working tree, as the company's scan) with findings triaged, `/code-review` of the stack against `main`, the CHANGELOG entry, tags `v0.1.0` and `gateway/v0.1.0`, images built with the tag.
 - [ ] Verify: `docs/RELEASE.md` in full: go checks, gateway tests, scenarios in both modes, `failover`, `locked`, `upgrade`, at the tag.
 
-## Open questions (operator)
+## Decisions (operator, 2026-12-06)
 
-1. The upgrade: is a drain window acceptable (no new tasks for the time running ones take to finish), or must the switch take no new tasks' time at all? The plan assumes a drain.
-2. `SANDBOX_MODELS`: the model names the company's LiteLLM serves, per agent CLI (Claude Code, opencode).
-3. Who registers members' LiteLLM keys in the gateway's key database, and from where (each member, or an admin from LiteLLM's records)?
+1. The upgrade may stop the service: a drain window is accepted (PR4).
+2. `SANDBOX_MODELS` starts with Claude's three official models, for both
+   CLIs: `claude=claude-sonnet-5-5,claude-opus-5-5,claude-haiku-5-5;opencode=claude-sonnet-5-5,claude-opus-5-5,claude-haiku-5-5`
+   (Sonnet first, the default); the company replaces them later (PR3's
+   overlay).
+3. Members' LiteLLM keys: an administrator keeps a table of email to key,
+   and the gateway reads it. PR3 makes the gateway's key source that
+   administrator-owned table, read-only to the gateway (its connection,
+   table and columns in settings), in place of the gateway writing its own
+   sealed table through `sandbox-gateway key set`; the table's protection is
+   the database's grants.
 
 ## After v0.1.0: v0.2.0, without the Multica CLI
 
