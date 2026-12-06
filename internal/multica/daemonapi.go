@@ -323,8 +323,12 @@ func (a *DaemonAPI) serveDaemon(w http.ResponseWriter, r *http.Request, podID st
 // as Multica does only when the claim names the task's runtime. A daemon told
 // a runtime is not found drops it until it has registered again and claims
 // for the runtimes it still hosts; handed a task of the dropped one, it fails
-// the task as offline. Such a task stays the pod's and is handed once the
-// daemon claims for its runtime again.
+// the task as offline. Nor is a task handed while the manager does not serve
+// its runtime yet (a manager that just started or took over, before a pod
+// registered the workspace again): the daemon's first call for the task, the
+// skill bundle, would get "runtime not found" and fail it. Such a task stays
+// the pod's and is handed once the daemon claims for its runtime again and
+// the manager serves it.
 func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID string) {
 	var req struct {
 		RuntimeIDs []string `json:"runtime_ids"`
@@ -336,10 +340,13 @@ func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID str
 	tasks := []json.RawMessage{}
 	if task := a.cfg.Backend.ClaimFor(r.Context(), podID); task != nil {
 		t, _ := ParseClaimed(task)
-		if slices.Contains(req.RuntimeIDs, t.RuntimeID) {
-			tasks = append(tasks, task)
-		} else {
+		switch {
+		case !slices.Contains(req.RuntimeIDs, t.RuntimeID):
 			a.cfg.Log.Info("task kept until the pod's daemon claims for its runtime", "pod_id", podID, "task_id", t.ID, "runtime_id", t.RuntimeID)
+		case !a.cfg.Backend.RuntimeServed(t.RuntimeID):
+			a.cfg.Log.Info("task kept until a pod registers its runtime again", "pod_id", podID, "task_id", t.ID, "runtime_id", t.RuntimeID)
+		default:
+			tasks = append(tasks, task)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})

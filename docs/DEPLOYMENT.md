@@ -501,7 +501,9 @@ When a replica becomes the leader, it reads the record and takes over:
 - a running task runs on, and its pod's daemon reports through the new
   manager as before (it registers again on its next heartbeat);
 - a task `placed` on a pod, or `handed` to it and not started, is handed to
-  that pod again at its next claim, and runs;
+  that pod again, and runs, once a pod has registered the workspace again
+  (each does at its next heartbeat, every 15 seconds): until then the
+  daemon's first call for the task would find its runtime unknown;
 - a task placed on no pod waits for one, as long as a new pod may take to
   start;
 - a hold resumes with its remaining time, and an idle pod ages on from when
@@ -564,7 +566,7 @@ What the gap costs: a running task runs on and reports through the new
 leader (its daemon keeps its completion report and sends it again); the
 progress messages a pod sends during the gap are lost; a task queued in
 Multica waits. Measured on the local kind namespace (`e2e.sh failover`):
-about 16 seconds from killing the leader outright to the follower Ready,
+about 15 seconds from killing the leader outright to the follower Ready,
 bounded by the 15-second lease; about a second for a stop.
 
 A rollout starts the new replicas beside the old ones and stops the old

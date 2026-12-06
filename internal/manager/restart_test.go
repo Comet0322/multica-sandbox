@@ -130,6 +130,18 @@ func TestARestartedManagerHandsATaskNotStartedAgain(t *testing.T) {
 
 			h2 := w.manager(1, 2)
 			pods[0].h = h2
+			// Until a pod registers the workspace again, the restarted
+			// manager does not serve t1's runtime, and the daemon's first
+			// call for t1 would be refused: t1 waits.
+			if got := pods[0].pollBatch(); len(got) != 0 {
+				t.Fatalf("before the pod registered again it got %v, want nothing", got)
+			}
+			if code := pods[0].heartbeat(); code != http.StatusNotFound {
+				t.Fatalf("heartbeat after the restart: %d, want 404 so the daemon registers again", code)
+			}
+			if code, raw := pods[0].register(); code != http.StatusOK {
+				t.Fatalf("register again: %d %s", code, raw)
+			}
 			if got := pods[0].pollBatch(); !slices.Equal(got, []string{"t1"}) {
 				t.Fatalf("after the restart the pod got %v, want t1", got)
 			}
@@ -169,6 +181,9 @@ func TestARestartedManagerHandsATaskOnlyForARuntimeTheDaemonClaimsFor(t *testing
 
 	h2 := w.manager(1, 2)
 	pods[0].h = h2
+	if code, raw := pods[0].register(); code != http.StatusOK {
+		t.Fatalf("register again: %d %s", code, raw)
+	}
 	if got := pods[0].pollFor("runtime-b"); len(got) != 0 {
 		t.Fatalf("a claim for runtime-b alone got %v, want nothing: t1 is runtime-a's", got)
 	}
