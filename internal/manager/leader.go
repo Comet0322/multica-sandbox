@@ -86,6 +86,9 @@ type Replica struct {
 	mu sync.Mutex
 	// idle is why the replica serves nothing, empty while it leads.
 	idle string
+	// takingOver is closed when a takeover under way ends, nil while none
+	// is.
+	takingOver chan struct{}
 }
 
 // NewReplica returns a follower.
@@ -104,10 +107,33 @@ func NewReplica(l Leadership, log *slog.Logger) *Replica {
 	return &Replica{l: l, log: log, idle: "a follower: another replica leads"}
 }
 
+const idleTakingOver = "taking over from the previous leader"
+
 func (r *Replica) set(idle string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.idle = idle
+	switch {
+	case idle == idleTakingOver:
+		r.takingOver = make(chan struct{})
+	case r.takingOver != nil:
+		close(r.takingOver)
+		r.takingOver = nil
+	}
+}
+
+// awaitTakeOver waits for a takeover under way to end, or ctx.
+func (r *Replica) awaitTakeOver(ctx context.Context) {
+	r.mu.Lock()
+	ch := r.takingOver
+	r.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	}
 }
 
 // Idle is why the replica serves nothing, empty while it leads.
@@ -118,10 +144,17 @@ func (r *Replica) Idle() string {
 }
 
 // Gate serves h while the replica leads, and 503 with why otherwise; but
-// /healthz always, since a follower is alive.
+// /healthz always, since a follower is alive. A request that comes while the
+// replica takes over waits for it, as it would in the listener's backlog of a
+// manager starting, so a pod's daemon that calls at once is served rather
+// than refused (a refused registration holds a daemon back for a minute);
+// /readyz does not wait.
 func (r *Replica) Gate(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/healthz" {
+			if req.URL.Path != "/readyz" {
+				r.awaitTakeOver(req.Context())
+			}
 			if why := r.Idle(); why != "" {
 				http.Error(w, why, http.StatusServiceUnavailable)
 				return
@@ -146,7 +179,7 @@ func (r *Replica) Lead(ctx context.Context, t Term) error {
 	lost := make(chan error, 1)
 	go r.keep(work, since, lost)
 
-	r.set("taking over from the previous leader")
+	r.set(idleTakingOver)
 	failed := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {

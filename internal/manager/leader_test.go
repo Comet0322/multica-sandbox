@@ -194,8 +194,27 @@ func TestAFollowerServesNothingUntilItHasTakenOver(t *testing.T) {
 	if s := r.status("/readyz"); s != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz = %d while taking over, want 503", s)
 	}
+	// A pod's call meanwhile waits for the takeover, and is served.
+	served := make(chan int, 1)
+	go func() {
+		resp, err := http.Get(r.server.URL + "/api/daemon/register")
+		if err != nil {
+			served <- 0
+			return
+		}
+		resp.Body.Close()
+		served <- resp.StatusCode
+	}()
+	select {
+	case s := <-served:
+		t.Fatalf("a pod's call was answered %d while taking over, want it to wait", s)
+	case <-time.After(50 * time.Millisecond):
+	}
 	close(r.takeOver)
 	<-r.running
+	if s := <-served; s != http.StatusOK {
+		t.Fatalf("the pod's call that waited for the takeover = %d, want 200", s)
+	}
 	eventually(t, "the leader to serve", func() bool { return r.status("/readyz") == http.StatusOK })
 	if got, want := r.elector.seen(), []string{"acquire", "take over", "run"}; !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
