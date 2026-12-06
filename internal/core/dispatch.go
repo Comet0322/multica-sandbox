@@ -103,6 +103,23 @@ func (c *Core) takeQueuedLocked(pd *pod) *TaskRow {
 	return t
 }
 
+// nextLocked is the task the pod gets next: the one it was handed and has
+// not reported started (again), else the oldest placed on it; nil when
+// there is none. Callers hold c.mu.
+func (c *Core) nextLocked(podID string) (t *TaskRow, again bool) {
+	pd := c.held[podID]
+	if pd == nil {
+		return nil, false
+	}
+	if t := handedLocked(pd); t != nil {
+		return t, true
+	}
+	if len(pd.queue) > 0 {
+		return pd.queue[0], false
+	}
+	return nil, false
+}
+
 // handedLocked is the task the pod was handed and has not reported started,
 // nil when there is none.
 func handedLocked(pd *pod) *TaskRow {
@@ -297,26 +314,33 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 // It never claims upstream: only the dispatch tick does, against a pod the
 // core holds, so a polling pod with nothing placed on it causes no upstream
 // call and tasks stay queued upstream until a pod can take them.
-func (c *Core) Next(ctx context.Context, podID string) json.RawMessage {
+//
+// takes, when not nil, says whether the pod's request may carry the task's
+// payload (the source's own rule, such as a runtime the claim names); a task
+// it refuses is neither marked handed nor leased, and nil is returned.
+func (c *Core) Next(ctx context.Context, podID string, takes func(payload json.RawMessage) bool) json.RawMessage {
 	c.mu.Lock()
 	c.tickLocked()
-	var again json.RawMessage
-	var marked *TaskRow
-	if pd := c.held[podID]; pd != nil {
-		if t := handedLocked(pd); t != nil {
-			again = t.Payload
-			c.log.Info("task handed to its pod again", "pod_id", podID, "task_id", t.ID, "workspace_id", t.Tenant)
-		} else {
-			marked = c.markHandedLocked(pd)
-		}
+	next, again := c.nextLocked(podID)
+	var payload json.RawMessage
+	if next != nil {
+		payload = next.Payload
 	}
 	c.mu.Unlock()
 	c.settle(ctx)
-	if marked == nil {
-		return again
+	if next == nil || takes != nil && !takes(payload) {
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if t, a := c.nextLocked(podID); t != next || a != again {
+		return nil // changed meanwhile; the pod asks again
+	}
+	if again {
+		c.log.Info("task handed to its pod again", "pod_id", podID, "task_id", next.ID, "workspace_id", next.Tenant)
+		return next.Payload
+	}
+	marked := c.markHandedLocked(c.held[podID])
 	if !c.waitTaskLocked(ctx, marked.ID) {
 		return nil
 	}

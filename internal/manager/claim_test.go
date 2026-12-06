@@ -1,11 +1,14 @@
 package manager_test
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sandbox-manager/internal/manager"
 )
@@ -97,6 +100,35 @@ func TestLeasedPodCannotClaimASecondTask(t *testing.T) {
 	}
 	if h.upstream.queued() != 1 {
 		t.Fatal("second task should still be queued upstream")
+	}
+}
+
+// A task withheld from a claim that does not name its runtime is not the
+// pod's yet: when the pod is lost, the task waits for another pod instead of
+// failing.
+func TestATaskWithheldFromAPodIsNotFailedWithIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 1)
+	h.upstream.enqueue("t1")
+	a := h.newPod("pool-0")
+	a.start()
+	h.dispatch()
+	if got := a.pollFor("runtime-b"); len(got) != 0 {
+		t.Fatalf("a claim for runtime-b alone got %v, want nothing: t1 is runtime-a's", got)
+	}
+	if err := h.kube.CoreV1().Pods(kubeNS).Delete(context.Background(), a.id, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	b := h.newPod("pool-1")
+	b.start()
+	var got []string
+	eventually(t, "t1 on the new pod or failed", func() bool {
+		got = b.claimBatch()
+		_, failed := h.upstream.failureOf("t1")
+		return slices.Contains(got, "t1") || failed
+	})
+	if why, failed := h.upstream.failureOf("t1"); failed {
+		t.Fatalf("t1 failed with the pod that never took it: %s", why)
 	}
 }
 

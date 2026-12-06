@@ -271,7 +271,7 @@ func TestATaskClaimedAgainReplacesItsDelivery(t *testing.T) {
 			r.source.queues["A"] = append(r.source.queues["A"], again)
 			r.source.mu.Unlock()
 			r.dispatch()
-			if got := string(r.core.Next(context.Background(), "p1")); !strings.Contains(got, `"delivery":2`) {
+			if got := string(r.core.Next(context.Background(), "p1", nil)); !strings.Contains(got, `"delivery":2`) {
 				t.Fatalf("p1 got %s, want the new delivery", got)
 			}
 			if got := r.next("p2"); got != "" {

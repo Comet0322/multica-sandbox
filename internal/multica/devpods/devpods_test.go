@@ -24,7 +24,7 @@ type fakeCore struct {
 	running []string
 }
 
-func (c *fakeCore) Next(_ context.Context, pod string) json.RawMessage {
+func (c *fakeCore) Next(_ context.Context, pod string, _ func(json.RawMessage) bool) json.RawMessage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	q := c.queue[pod]

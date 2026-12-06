@@ -139,6 +139,12 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   now waits for its start timeout; an image that can never be pulled as named
   (`ErrImageNeverPull`, `InvalidImageName`, a pull the runtime answered
   `code = NotFound`) still breaks the pods at once.
+- **A task withheld from a pod's claim could fail with that pod.** A claim
+  that did not name the task's runtime, or came before the manager served
+  it again, got nothing, yet the manager counted the task handed to the
+  pod: its lease (at most 2 hours) started, and a pod lost
+  then failed a task no daemon had received. The task is now the pod's only
+  once a claim carries it; until then a lost pod's task waits for another.
 - **A removed workspace could stay draining forever.** Its drain waited for
   every failure report Multica had not taken, which with Multica failing
   them, or with `SANDBOX_POOL_RECONCILE_INTERVAL=0` after one failed send,

@@ -64,10 +64,10 @@ type Backend interface {
 	RegisterPod(ctx context.Context, podID string, reg Registration) (map[string]json.RawMessage, *PodError)
 	// HeartbeatPod takes a pod daemon's heartbeat for a runtime.
 	HeartbeatPod(ctx context.Context, podID, runtimeID string) *PodError
-	// ClaimFor returns the task placed on the pod to run next, nil when none.
-	// A task it returned that the pod has not reported started is returned
-	// again.
-	ClaimFor(ctx context.Context, podID string) json.RawMessage
+	// ClaimFor returns the task placed on the pod to run next, nil when none
+	// or when takes refuses it; a refused task is not the pod's. A task it
+	// returned that the pod has not reported started is returned again.
+	ClaimFor(ctx context.Context, podID string, takes func(task json.RawMessage) bool) json.RawMessage
 	// ServedWorkspace returns the served workspace's canonical ID.
 	ServedWorkspace(id string) (string, bool)
 	// ReposRoute is the route for reading a workspace's repos, when the pod
@@ -337,17 +337,25 @@ func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID str
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	tasks := []json.RawMessage{}
-	if task := a.cfg.Backend.ClaimFor(r.Context(), podID); task != nil {
-		t, _ := ParseClaimed(task)
+	takes := func(task json.RawMessage) bool {
+		t, err := ParseClaimed(task)
 		switch {
+		case err != nil:
+			// The task source read it when it claimed it; the daemon judges.
+			a.cfg.Log.Warn("task payload unreadable; handed as it is", "pod_id", podID, "error", err)
+			return true
 		case !slices.Contains(req.RuntimeIDs, t.RuntimeID):
 			a.cfg.Log.Info("task kept until the pod's daemon claims for its runtime", "pod_id", podID, "task_id", t.ID, "runtime_id", t.RuntimeID)
+			return false
 		case !a.cfg.Backend.RuntimeServed(t.RuntimeID):
 			a.cfg.Log.Info("task kept until a pod registers its runtime again", "pod_id", podID, "task_id", t.ID, "runtime_id", t.RuntimeID)
-		default:
-			tasks = append(tasks, task)
+			return false
 		}
+		return true
+	}
+	tasks := []json.RawMessage{}
+	if task := a.cfg.Backend.ClaimFor(r.Context(), podID, takes); task != nil {
+		tasks = append(tasks, task)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }

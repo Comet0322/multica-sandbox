@@ -39,7 +39,7 @@ type Service interface {
 
 // Core is what the pool asks and tells the core.
 type Core interface {
-	Next(ctx context.Context, pod string) json.RawMessage
+	Next(ctx context.Context, pod string, takes func(payload json.RawMessage) bool) json.RawMessage
 	Owns(pod, task string) bool
 	TaskEnded(pod, task, reason string)
 	TaskRunning(pod, task string)
@@ -329,8 +329,8 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 	return nil
 }
 
-func (b backend) ClaimFor(ctx context.Context, podID string) json.RawMessage {
-	return b.p.core.Next(ctx, podID)
+func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.RawMessage) bool) json.RawMessage {
+	return b.p.core.Next(ctx, podID, takes)
 }
 
 // ReposRoute is the route for the pod to read a workspace's repos and

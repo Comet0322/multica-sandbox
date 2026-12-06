@@ -528,7 +528,7 @@ func (r *rig) wantFails(want ...string) {
 
 // next is the task the pod picks up, "" when none.
 func (r *rig) next(pod string) string {
-	raw := r.core.Next(context.Background(), pod)
+	raw := r.core.Next(context.Background(), pod, nil)
 	if raw == nil {
 		return ""
 	}

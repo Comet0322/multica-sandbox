@@ -48,7 +48,7 @@ type Config struct {
 
 // Core is what the simulated pods ask and tell the core.
 type Core interface {
-	Next(ctx context.Context, pod string) json.RawMessage
+	Next(ctx context.Context, pod string, takes func(payload json.RawMessage) bool) json.RawMessage
 	Owns(pod, task string) bool
 	TaskRunning(pod, task string)
 	TaskEnded(pod, task, reason string)
@@ -336,7 +336,7 @@ type claimed struct {
 // not run twice.
 func (p *Pool) pick(ctx context.Context, id string) {
 	for {
-		raw := p.core.Next(ctx, id)
+		raw := p.core.Next(ctx, id, nil)
 		if raw == nil {
 			return
 		}
