@@ -1,23 +1,38 @@
 # Sandbox Manager Instructions
 
-This repository is our sandbox manager: the program that runs Multica tasks one at a time on pods it creates through the Kubernetes API, and the sandbox service that creates, watches and deletes those pods. Multica itself is a separate checkout next to it (`../multica`, on the company fork's branch `security/v0.11.0`), used only to build the stock daemon into the pod image; do not change it for the manager's sake.
+This repository is our sandbox manager: the program that runs Multica tasks one at a time on pods, which it creates itself through the Kubernetes API or takes from the sandbox service (`../sandbox-service`, its own repository, with `SANDBOX_SERVICE_URL`). It also holds the sandbox gateway (`gateway/`, its own Go module), which gives a task in a locked sandbox its member's LLM key and git by project. Multica itself is a separate checkout next to it (`../multica`, on the company fork's branch `security/v0.11.0`), used only to build the stock daemon into the pod image; do not change it for the manager's sake.
 
 ## Where the work stands
 
-The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top.
+The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top. `main` is v0.0.1 (tagged afterwards); versions are in `CHANGELOG.md` and `gateway/CHANGELOG.md`, cut with `docs/RELEASE.md`. Local branches not listed here are merged into the stack or stale.
 
 | Branch | Holds |
 | --- | --- |
 | `pod-failure-handling` | Pod failures classified, the broken state, the pods' owner Deployment; ADRs and `.scratch/` in git |
-| `multica-v0.11-compat` | Multica v0.11.0 only: the manager answers the pods' environment reports, refuses a wake socket with an Origin; kind and e2e on v0.11.0 |
+| `multica-v0.11-compat` | Multica v0.11.0 only: environment reports answered, a wake socket with an Origin refused |
 | `models-from-env` | The model picker answered from `SANDBOX_MODELS` |
-| `rename-pod-image` | `deploy/Dockerfile.pod` and the image `multica-sandbox-pod`; simulated pods named devpods |
-| `two-services-ha-step1` (top) | The dispatch record in Postgres (`internal/store`), one daemon task slot per pod, the rollout evaluation plan |
+| `rename-pod-image` | `deploy/Dockerfile.pod`, the image `multica-sandbox-pod`; simulated pods named devpods |
+| `two-services-ha-step1` | The dispatch record in Postgres (`internal/store`), one daemon task slot per pod |
+| `sandbox-service-client` | Pods from the sandbox service (`internal/sandbox/remote.go`) |
+| `e2e-remote-scenarios` | The scenarios against the sandbox service |
+| `versions` | `CHANGELOG.md`, `docs/RELEASE.md`, `-version`; tag `v0.1.0` |
+| `verify-in-worktrees` | The verify skill from a git worktree (`deploy/k8s/dev/state-dir.sh`) |
+| `gateway-core-stack` | The gateway: task token to task, member and project; the LLM proxy; ADR 0010 |
+| `skills-and-mcp` | The `skills-and-mcp` scenario; the remote task-slot fix |
+| `git-gateway-stack` | The gateway's git proxy and MCP (merge requests, CI); the dev GitLab |
+| `locked-sandbox` | The `locked` scenario: `deploy/locked` (gateway, LiteLLM, squid), runtime `multica-locked` |
+| `gitlab-slim` | The dev GitLab sized for a workstation |
+| `git-access` | CI from a protected project, gated on `agent/`; git needs the member's own GitLab rights |
+| `real-agent` | Real opencode and Claude Code in the locked sandbox; `multica repo checkout` there |
+| `restart-flake` | A claim gets a task only for a runtime it names |
+| `release-v0.2.0` | Tags `v0.2.0` and `gateway/v0.1.0` |
+| `gitlab-username` | GitLab users found by username (`username@<domain>`); `.env` ignored |
+| `live-haiku` | `e2e.sh locked-live`: a real model (opt-in, the operator's key in `.env`) |
+| `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main` and its CHANGELOG entry |
 
-Other local branches are already merged into `main`.
-
-- Active effort: `.scratch/two-services-with-ha/`, the manager and the sandbox service as two services, each highly available. Read `map.md` first. The Multica v0.11 compatibility and step 1 are done; next is step 2, leader election with two manager replicas (issue 01 holds the proposal, no brief yet). The sandbox service (steps 3 and 4) moved to its own repository, `../sandbox-service`; this manager becomes its client once it exists.
-- Once deployed in the company: `.scratch/rollout-evaluation/plan.md`, how to load-test, tune and judge the manager against one fixed runtime per department, baseline first.
+- Done: `.scratch/full-path-and-gateway/` (plan.md, every PR ticked). Not yet run on the stack: the `security-scan` skill and `/code-review`, which a handover needs.
+- HA: `.scratch/two-services-with-ha/`, read `map.md` first. Step 1 is done; step 2, leader election with two manager replicas, is next (issue 01 holds the proposal, no brief yet). The manager runs one replica.
+- Later: `.scratch/without-multica-cli/` (the manager drives the agent through ACP, Multica operations through an MCP; research done). `.scratch/rollout-evaluation/plan.md` once deployed in the company.
 
 ## Boundaries
 
@@ -27,6 +42,7 @@ Other local branches are already merged into `main`.
 - `internal/policy` imports nothing else of this module and knows no Kubernetes or Multica: a workspace is a tenant, and a task's key (its issue, else its chat session) comes from the caller (`internal/policy/imports_test.go`).
 - `internal/sandbox` imports nothing else of this module (`internal/sandbox/imports_test.go`).
 - `internal/store` keeps the core's dispatch record in Postgres (`core.Store`) and imports only the core and the policy (`internal/store/imports_test.go`).
+- `gateway/` is the Go module `sandbox-gateway`, apart from the manager: it requires neither `sandbox-manager` nor a Multica module (`gateway/module_test.go`), and the root module never builds it. Its policy is a pure table over the facts read at its boundaries (`gateway/multica`, `gateway/forge`). The manager holds no git or LLM credential (ADR 0002); the gateway does (ADR 0010).
 
 ## Checks
 
