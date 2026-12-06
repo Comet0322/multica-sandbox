@@ -53,6 +53,18 @@ The manager on the sandbox service v0.3.0 for what it is built for
   after it (the D'Hondt rule). Compared before the claim, a weight-2
   workspace tied with a weight-1 one at half its excess and lost the tie to
   older tasks, which kept it under its share in the load run `contention`.
+- **A pod starting in the room made for a workspace counts for it.** When
+  a claim with the budget full deletes an idle pod, the pod that starts in
+  its room counts toward that workspace's standing until a pod is acquired,
+  and the idle pod that goes is of the workspace that stands highest. A
+  burst at 0 pods stayed first in fair order while its pods started, and
+  each of its claims deleted another idle pod, some of workspaces under
+  their share with tasks queued (load run `contention`).
+- **No idle pod is deleted while a pod started for no one is starting**
+  (in the room a pause or an ended hold left): it reaches the first claim
+  sooner than a pod started then. The idle pod's workspace, with tasks
+  queued, waited a fresh start for the pod it had. In `contention`, 45 idle
+  pods were deleted for room instead of 63.
 - **A task's end claims the next task at once**, on the pending lists the
   last tick read, instead of at the next dispatch tick: a freed pod waited
   0.95 s (median) for it, and the workspace's share showed the gap.

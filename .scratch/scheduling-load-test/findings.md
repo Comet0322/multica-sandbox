@@ -137,8 +137,7 @@ Measured (head `004c5fd`, the policy and checker at L5):
   (`roomFor`) until the pods starting cover all of e's 50 queued tasks,
   not e's share of 1.2. Pods starting count for no workspace, so e stays
   first while 4 pods start; two of them were a's idle pods, with a 1.4 under
-  its entitlement and 2 queued. Open, not fixed: it costs a 4 samples and
-  does not decide the share check.
+  its entitlement and 2 queued. Fixed below (`f41a293`).
 - **Waits: the bounds are below what the documented rule gives at this
   load.** Serving each workspace exactly its entitlement (rounded, FIFO,
   no pod start) gives p95 b 6.2 min, c 7.2 min, e max 10.1 min, against
@@ -154,3 +153,63 @@ Then at `ca8cf6a`: `e2e.sh scenarios` against the sandbox service
 (`20261206T191800Z-locked`) on its MCP session order, the gateway's two
 replicas' logs read one pod after the other, fixed by sorting the audit
 (`ca8cf6a`), and passed (`20261206T191936Z-locked`).
+
+## Starting pods counted (f41a293, d8993a1), 2026-12-07
+
+Two faults in `roomFor`, the deletion of an idle pod to make room with the
+budget full, each with a policy test from the run's shape
+(`internal/policy/starting_test.go`):
+
+- **A pod starting in the room made for a workspace counted for no one**
+  (`f41a293`). The policy now records the workspace each deletion was for;
+  that start counts in its standing until a pod is acquired (oldest first,
+  and never more starts than the budget's room outside the policy's pods).
+  It counts in fair order and in which idle pod goes: the idle pod of the
+  workspace with nothing queued, else of the one that stands highest, else
+  the one idle longest (was: idle longest). Occupancy, the quota, the budget
+  and the guarantee checks count pods as before. In the rerun, e's burst
+  deleted one idle pod (c's, 301.7 s) and took its pod at 308 s. a's
+  misses not explained by an entitlement change went from 4 to 0.
+- **An idle pod went while a pod started for no one was starting**
+  (`d8993a1`, found in the rerun at `f41a293`, `20261206T201616Z`). At
+  381 s and 407 s, c's and e's idle pods, both with tasks queued, were
+  deleted for b while pods started in the room of a pause or an ended hold
+  were on their way. b took one of those, and c and e waited a fresh start
+  for the pod they had (e at 0 for 5 samples). The gate "the pods starting
+  cover the work in sight" never holds under a backlog. `roomFor` now also
+  leaves the idle pods alone while more pods are starting than the starts
+  it made for workspaces. Deletions for room in `contention`: 66, 63, then
+  45.
+
+Every profile at `d8993a1`, one at a time:
+
+| Profile | Before | At d8993a1 | Evidence |
+| --- | --- | --- | --- |
+| s1-equal | PASS (c 100%, `112022Z`) | FAIL once (c 94%), then PASS twice (all 100%). The base `3869d1d` also failed once (a, c 95%) and passed once: variance at the threshold, every miss within 47 s of an entitlement change | `205645Z`, `215157Z`, `215653Z`; base `220151Z`, `220650Z` |
+| s2-weights | PASS | PASS; all 100% | `210147Z` |
+| s4-quota | PASS | PASS; all 100% | `210850Z` |
+| s5-elephant | PASS; elephant p95 5.3 min | PASS; elephant p95 4.8 min, mice under 45 s | `211545Z` |
+| s7-ties | PASS | PASS; all 100% | `212129Z` |
+| s8-priority | PASS; 0 of 87 out of priority | PASS; 0 of 87 | `212441Z` |
+| s3-guarantee | PASS; reserved wait 7.3 s, lent 9.4 s | PASS; x, y 100%; reserved wait 7.7 s, lent 8.7 s | `213013Z` |
+| s6-holds | PASS; 14 of 17 follow-ups on their held pod | PASS; 14 of 16 | `213748Z` |
+| contention | FAIL share (a 91%, b 94%, d 88%, e 87%), waits; drained at 1103 s | FAIL share (a 95%, b 93%, c 100%, d 91%, e 95%), waits (b p95 8.2 min, c 7.0, e max 10.3); drained, 302 of 302, the last at 1090 s | `203740Z` |
+| real-small (sandbox service) | PASS | PASS; at most 4 live; failover 15.1 s | `214513Z` |
+
+The evidence is under `/tmp/verify-sandbox-manager/20261206T<time>-load-<profile>`.
+`e2e.sh scenarios` against the sandbox service passed at `d8993a1`
+(`20261206T214851Z-scenarios`).
+
+- **Contention's share, as expected.** Re-judged offline with L2's 47 s
+  grace, as above: a, c, d and e are 100% within, b 99.3%. The only misses
+  no entitlement change explains are b at 290 to 292 s: b's tasks ended
+  under their holds, their pods paused, and b, first in fair order, took
+  the pod already starting at 293.3 s. Deleting an idle pod would have
+  started one later. That is the pause plus a 5 s start, not a fault.
+- **Contention's waits** stand as before: the bounds are below what the
+  documented rule gives at this load (see above).
+- **s1-equal at the threshold.** With fixed 20 s tasks, every workspace's
+  tasks end together, and a workspace whose queue refills (entitlement up)
+  falls 1.3 under for a pod start. 5 or more such samples of 110 fail it.
+  The base fails it too. L2's grace would judge these misses; not taken.
+
