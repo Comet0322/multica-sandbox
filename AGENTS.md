@@ -4,7 +4,7 @@ This repository is our sandbox manager: the program that runs Multica tasks one 
 
 ## Where the work stands
 
-The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top. `main` is v0.0.1, tagged afterwards: the version the company runs (with its own Multica v0.11.0 patch). The stack is unreleased; it becomes v0.1.0, the first version taken into the company, once it has HA and the company's deployment (`CHANGELOG.md`, `gateway/CHANGELOG.md`, cut with `docs/RELEASE.md`). Local branches not listed here are merged into the stack or stale.
+The work is a linear stack of branches on `main`, merged bottom first. New work branches from the top. `main` is v0.0.1, tagged afterwards: the version the company runs (with its own Multica v0.11.0 patch). The stack's top, `release-v0.1.0-final`, is tagged `v0.1.0` and `gateway/v0.1.0` (local, not pushed): the first version taken into the company, which builds the images itself from the source (`CHANGELOG.md`, `gateway/CHANGELOG.md`, `docs/RELEASE.md`). Local branches not listed here are merged into the stack or stale (the `*-stack` branches are the stack's rebased copies of same-named ones).
 
 | Branch | Holds |
 | --- | --- |
@@ -25,14 +25,32 @@ The work is a linear stack of branches on `main`, merged bottom first. New work 
 | `git-access` | CI from a protected project, gated on `agent/`; git needs the member's own GitLab rights |
 | `real-agent` | Real opencode and Claude Code in the locked sandbox; `multica repo checkout` there |
 | `restart-flake` | A claim gets a task only for a runtime it names |
-| `release-v0.2.0` | The full release check at `73090de` (its tags were withdrawn) |
+| `release-v0.2.0` | An earlier release check at `73090de` (its tags were withdrawn; not the v0.2.0 below) |
 | `gitlab-username` | GitLab users found by username (`username@<domain>`); `.env` ignored |
 | `live-haiku` | `e2e.sh locked-live`: a real model (opt-in, the operator's key in `.env`) |
-| `changelog-v0.0.1` (top) | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
+| `changelog-v0.0.1` | Tag `v0.0.1` on `main`; the stack's changelog as one Unreleased entry |
+| `package-mirror-stack` | The locked sandbox reaches packages through a mirror (Verdaccio for Nexus); squid gone |
+| `ha-leader-stack` | Two manager replicas, one leader in Postgres, every write fenced by its term |
+| `company-deploy-stack` | `deploy/company/`: the kustomize base the company applies; the gateway reads an administrator's key table |
+| `follower-forwards-stack` | Both replicas Ready, the follower forwards to the leader |
+| `release-v0.1.0` | A PodDisruptionBudget for the manager |
+| `review-fixes` | The `/code-review` findings fixed |
+| `start-timeout` | A pod that does not start is given up after a minute; the README's architecture diagram |
+| `scan-fixes-stack` | The security scan's findings fixed or accepted (`.scratch/two-services-with-ha/security-scan-2026-12-06.md`) |
+| `release-v0.1.0-final` (top) | v0.1.0 in the changelogs, its known scheduling issues; tags `v0.1.0`, `gateway/v0.1.0` |
 
-- Done: `.scratch/full-path-and-gateway/` (plan.md, every PR ticked). Not yet run on the stack: the `security-scan` skill and `/code-review`, which a handover needs.
+Off the stack, on `release-v0.1.0-final`'s base, not merged:
+
+| Branch | Holds |
+| --- | --- |
+| `load-test` | The scheduling load harness (`deploy/k8s/e2e/load.sh`, simulated pods) and its findings (`.scratch/scheduling-load-test/findings.md`) |
+| `v0.2.0-sandbox-service` | v0.2.0 in progress: the manager on the sandbox service's pause and resume and warm pools (`.scratch/v0.2.0-sandbox-service/plan.md`) |
+| `upgrade-rehearsal` | The v0.0.1 to v0.1.0 upgrade rehearsal, run and passed, replaced by a clean replacement (`deploy/RUNBOOK.md`) |
+
+- Done: `.scratch/full-path-and-gateway/` and `.scratch/company-v0.1.0/` (v0.1.0, with the security scan and `/code-review` run on the stack).
 - HA: `.scratch/two-services-with-ha/`, read `map.md` first. Steps 1 and 2 are done: the manager runs two replicas, one leader elected in Postgres (`step-2.md`, branch `ha-leader`, PR1 of `.scratch/company-v0.1.0/plan.md`).
-- Later: `.scratch/without-multica-cli/` (the manager drives the agent through ACP, Multica operations through an MCP; research done). `.scratch/rollout-evaluation/plan.md` once deployed in the company.
+- Next: v0.2.0, the manager on the sandbox service's full lifecycle (`.scratch/v0.2.0-sandbox-service/`), and the load findings' fixes.
+- Later: v0.3.0 drops the Multica CLI, `.scratch/without-multica-cli/` (the manager drives the agent through ACP, Multica operations through an MCP; research done). `.scratch/rollout-evaluation/plan.md` once deployed in the company.
 
 ## Boundaries
 
