@@ -1,0 +1,3 @@
+# Per-workspace overrides, one entry per workspace slug (docs/DEPLOYMENT.md,
+# "Per-workspace overrides"). Read again on every sync. None by default.
+{}

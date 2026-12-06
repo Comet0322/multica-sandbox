@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [manager.yaml]
+configMapGenerator:
+  # The settings that are not secrets; an overlay merges its own
+  # (MULTICA_SERVER_URL and SANDBOX_SERVICE_URL are required).
+  - name: sandbox-manager-settings
+    envs: [settings.env]
+  - name: sandbox-manager-overrides
+    files: [overrides.yaml]

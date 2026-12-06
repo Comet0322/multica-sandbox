@@ -1,0 +1,28 @@
+# For the sandbox service's operators: the entries of its config.yaml (v0.3.0)
+# for the manager's locked runtime, as kind runs them
+# (deploy/locked/sandbox-service.patch). Merge them into the service's own
+# config.yaml; raise its runtimes_version by one. PLACEHOLDER names.
+
+namespaces:
+  # The locked runtime in a namespace of its own: its NetworkPolicies (and,
+  # in the mesh, its Sidecar) then concern its pods only. Render its bundle
+  # with RUNTIME_EGRESS=multica-locked=egress-multica-locked.yaml
+  # (deploy/namespace/render.sh SANDBOX_NS SERVICE_NS).
+  - {name: multica-locked-sandboxes, soft_cap: 40, owner: deployment/sandbox-pods} # PLACEHOLDER
+
+clients:
+  # The manager's client: the key in SANDBOX_SERVICE_KEY (the manager's
+  # Secret, sandbox-service-key), the runtime in SANDBOX_SERVICE_RUNTIME.
+  sandbox-manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica-locked], default_runtime: multica-locked}
+
+runtimes:
+  multica-locked:
+    template: multica-locked-pod.yaml
+    execd: workload
+    start: on_bind
+    namespaces: [multica-locked-sandboxes] # PLACEHOLDER
+    warm: 2
+    max: 40 # PLACEHOLDER: at least the manager's SANDBOX_MAX_PODS
+    start_timeout: 3m
+    expiry: {default: 24h, max: 48h}
+    # No snapshot: the namespace has no egress to the object store.

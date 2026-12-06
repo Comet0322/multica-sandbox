@@ -1,0 +1,18 @@
+# The company's overlay: copy this directory, replace every PLACEHOLDER, and
+# apply it with kubectl apply -k after the secrets exist
+# (deploy/company/README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: multica # PLACEHOLDER: the namespace of the manager and the gateway
+resources:
+  - ../../base
+images:
+  - {name: multica-sandbox-manager, newName: registry.example.com/multica-sandbox-manager, newTag: v0.1.0} # PLACEHOLDER registry
+  - {name: multica-sandbox-gateway, newName: registry.example.com/multica-sandbox-gateway, newTag: v0.1.0} # PLACEHOLDER registry
+configMapGenerator:
+  - name: sandbox-manager-settings
+    behavior: merge
+    envs: [manager.env]
+  - name: multica-sandbox-gateway-settings
+    behavior: merge
+    envs: [gateway.env]

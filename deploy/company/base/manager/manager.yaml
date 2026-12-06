@@ -1,0 +1,110 @@
+# The manager, taking its pods from the sandbox service (SANDBOX_SERVICE_URL):
+# two replicas of one Deployment, one leading (docs/DEPLOYMENT.md, "Two
+# replicas, one leader"). It needs no Kubernetes rights: the sandbox service
+# creates and deletes the pods, so the pod mounts no service account token.
+# Its settings are the ConfigMap sandbox-manager-settings (settings.env and
+# the overlay), its secrets the Secret sandbox-manager (deploy/company/README.md).
+#
+# Never give the manager's own pod the label
+# app.kubernetes.io/managed-by=sandbox-manager: the manager treats every pod
+# carrying it as one of its own pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-manager
+  labels:
+    app.kubernetes.io/name: sandbox-manager
+spec:
+  # Only Ready replicas, which is the leader alone: the pods' daemons and the
+  # agents' relays reach it, never the follower.
+  selector:
+    app.kubernetes.io/name: sandbox-manager
+  ports:
+    # The pod listener; the locked runtime's pod template names it in
+    # SANDBOX_MANAGER_URL (http://sandbox-manager.<namespace>.svc:8080).
+    - name: pods
+      port: 8080
+      targetPort: pods
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-manager
+  labels:
+    app.kubernetes.io/name: sandbox-manager
+spec:
+  replicas: 2
+  # The follower is never Ready, so a rollout that waited for a new replica
+  # to be Ready before stopping the leader would wait forever: the new
+  # replicas start beside the old ones, which stop at once; the old leader
+  # releases the leadership as it stops, and a new replica takes over as soon
+  # as it runs. No PodDisruptionBudget, for the same reason.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 100%, maxUnavailable: 100%}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox-manager
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      # The replicas on different nodes when there are several.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-manager
+      containers:
+        - name: manager
+          image: multica-sandbox-manager:v0.1.0 # the overlay names the registry (deploy/Dockerfile.manager)
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: sandbox-manager-settings}
+          env:
+            - {name: SANDBOX_POOL_TOKEN_FILE, value: /etc/sandbox-manager/secret/pool-token}
+            - {name: SANDBOX_DATABASE_URL_FILE, value: /etc/sandbox-manager/secret/database-url}
+            - {name: SANDBOX_PAYLOAD_KEY_FILE, value: /etc/sandbox-manager/secret/payload-key}
+            - {name: SANDBOX_SERVICE_KEY_FILE, value: /etc/sandbox-manager/secret/sandbox-service-key}
+            - {name: SANDBOX_WORKSPACE_OVERRIDES_FILE, value: /etc/sandbox-manager/config/overrides.yaml}
+            - {name: SANDBOX_MANAGER_LISTEN, value: ":8790"}
+            # Reach the admin API with kubectl port-forward deploy/sandbox-manager 8791.
+            - {name: SANDBOX_POOL_ADMIN_LISTEN, value: "127.0.0.1:8791"}
+            - {name: SANDBOX_AUDIT_FILE, value: "-"}
+          ports:
+            - {name: pods, containerPort: 8790}
+          livenessProbe:
+            httpGet: {path: /healthz, port: pods}
+            periodSeconds: 15
+          # Ready only while leading: the Service follows the leader within
+          # a second of its taking over.
+          readinessProbe:
+            httpGet: {path: /readyz, port: pods}
+            periodSeconds: 1
+            failureThreshold: 1
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: secret, mountPath: /etc/sandbox-manager/secret, readOnly: true}
+            - {name: config, mountPath: /etc/sandbox-manager/config, readOnly: true}
+      volumes:
+        - name: secret
+          secret: {secretName: sandbox-manager, defaultMode: 0440}
+        - name: config
+          configMap: {name: sandbox-manager-overrides}

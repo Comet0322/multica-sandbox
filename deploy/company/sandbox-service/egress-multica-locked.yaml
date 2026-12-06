@@ -1,0 +1,22 @@
+# The locked runtime's own egress when its namespace is NOT in the Istio
+# mesh: RUNTIME_EGRESS=multica-locked=<this file> for the sandbox service's
+# deploy/namespace/render.sh. The service's base policy adds DNS; nothing
+# else is open. NetworkPolicy ports are the pods' ports, not the Services'.
+# PLACEHOLDER: the namespace of the manager and the gateway, Nexus's
+# addresses and port.
+#
+# Nexus by address: a NetworkPolicy names no host. check-nexus-egress.py
+# resolves Nexus's URL and fails, naming the new addresses, when these
+# blocks no longer cover them; run it at deploy and on a schedule.
+- to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: multica}} # PLACEHOLDER
+      podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-manager}}
+  ports: [{port: 8790, protocol: TCP}]
+- to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: multica}} # PLACEHOLDER
+      podSelector: {matchLabels: {app.kubernetes.io/name: multica-sandbox-gateway}}
+  ports: [{port: 8080, protocol: TCP}]
+# Nexus: its addresses, or its load balancer's.
+- to:
+    - ipBlock: {cidr: 192.0.2.10/32} # PLACEHOLDER
+  ports: [{port: 443, protocol: TCP}] # PLACEHOLDER

@@ -1,0 +1,108 @@
+# The sandbox gateway (gateway/): the only service a locked sandbox reaches
+# besides the manager and the package repository. Stateless: it reads
+# Multica's database and the administrator's key table, both read-only, and
+# forwards /llm/ to LiteLLM and /git/ and /mcp to GitLab with its token. Two
+# replicas behind one Service; either serves any call. Its stdout is the
+# audit (one JSON line per call), stderr its log. It needs no Kubernetes
+# rights. Settings: the ConfigMap multica-sandbox-gateway-settings; secrets:
+# the Secret multica-sandbox-gateway (deploy/company/README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: multica-sandbox-gateway
+  labels:
+    app.kubernetes.io/name: multica-sandbox-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: multica-sandbox-gateway
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: multica-sandbox-gateway
+  labels:
+    app.kubernetes.io/name: multica-sandbox-gateway
+spec:
+  replicas: 2
+  # One new replica Ready before an old one stops: the gateway always serves.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: multica-sandbox-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: multica-sandbox-gateway
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The preStop pause (5 s) and the gateway's own drain of calls in
+      # flight (up to 30 s) after SIGTERM.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: multica-sandbox-gateway
+      containers:
+        - name: gateway
+          image: multica-sandbox-gateway:v0.1.0 # the overlay names the registry (gateway/Dockerfile)
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: multica-sandbox-gateway-settings}
+          env:
+            - {name: GATEWAY_LISTEN, value: ":8080"}
+            - {name: GATEWAY_MULTICA_DATABASE_URL_FILE, value: /etc/sandbox-gateway/multica-database-url}
+            - {name: GATEWAY_KEYS_DATABASE_URL_FILE, value: /etc/sandbox-gateway/keys-database-url}
+            - {name: GATEWAY_GITLAB_TOKEN_FILE, value: /etc/sandbox-gateway/gitlab-token}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+          # A deleted replica keeps serving while the Service stops sending
+          # it new calls; then it stops listening and finishes those in
+          # flight (a clone, a streamed answer).
+          lifecycle:
+            preStop:
+              exec: {command: ["sleep", "5"]}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: secret, mountPath: /etc/sandbox-gateway, readOnly: true}
+      volumes:
+        - name: secret
+          secret: {secretName: multica-sandbox-gateway, defaultMode: 0440}
+---
+# A voluntary disruption (a node drain) leaves one replica serving.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: multica-sandbox-gateway
+  labels:
+    app.kubernetes.io/name: multica-sandbox-gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: multica-sandbox-gateway

@@ -1,0 +1,23 @@
+# The locked runtime's own egress when its namespace IS in the Istio mesh:
+# Nexus is allowed by hostname (istio/nexus.yaml: the namespace's Sidecar in
+# REGISTRY_ONLY and a ServiceEntry for Nexus's host), so the NetworkPolicy
+# opens Nexus's port to any address and the sidecar keeps the pod to the
+# registered hosts. RUNTIME_EGRESS=multica-locked=<this file> for the
+# sandbox service's deploy/namespace/render.sh; the base policy adds DNS.
+#
+# This holds only while every locked pod has its sidecar: the pod template
+# sets sidecar.istio.io/inject: "true" (multica-locked-pod.yaml), and the
+# mesh must use the Istio CNI plugin (Pod Security "restricted" forbids
+# istio-init's NET_ADMIN). A pod without a sidecar would reach any host on
+# that port. Where that cannot be guaranteed, use egress-multica-locked.yaml.
+# PLACEHOLDER: the namespace of the manager and the gateway, Nexus's port.
+- to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: multica}} # PLACEHOLDER
+      podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-manager}}
+  ports: [{port: 8790, protocol: TCP}]
+- to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: multica}} # PLACEHOLDER
+      podSelector: {matchLabels: {app.kubernetes.io/name: multica-sandbox-gateway}}
+  ports: [{port: 8080, protocol: TCP}]
+# Nexus, by hostname through the sidecar.
+- ports: [{port: 443, protocol: TCP}] # PLACEHOLDER

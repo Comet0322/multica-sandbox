@@ -1,0 +1,68 @@
+# The locked runtime's pod template, for the sandbox service's operators
+# (its config.yaml names it; config.yaml here shows the entry). The same pod
+# as kind's (deploy/locked/sandbox-service.patch, multica-locked-pod.yaml.in),
+# with the company's addresses. Its only ways out (egress-multica-locked.yaml)
+# are the manager, the sandbox gateway, Nexus and DNS; it has no proxy, and
+# its environment points every tool at the service that answers it:
+#   - SANDBOX_MANAGER_URL: the manager's Service (the leader serves);
+#   - npm_config_registry and PIP_INDEX_URL: Nexus's proxy (or group)
+#     repositories, read only (deploy/locked/README.md, "What the company's
+#     Nexus needs");
+#   - OPENAI_BASE_URL, OPENCODE_CONFIG, MULTICA_CLAUDE_PATH: the agent CLIs
+#     reach the LLM and the gateway's MCP with the task token
+#     (deploy/locked/README.md, "The agent's credential");
+#   - git: the URLs Multica's projects list (the company's GitLab) go to the
+#     gateway's /git/, and the image's credential helper answers with the
+#     task token.
+# PLACEHOLDER: the image, the namespaces in the URLs, Nexus's URLs, GitLab's host.
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app.kubernetes.io/name: multica-locked-sandbox
+    # Only when the sandbox namespace is in the Istio mesh and Nexus is
+    # allowed by hostname (egress-multica-locked-mesh.yaml): the sidecar is
+    # what keeps the pod to the registered hosts, so it must be injected.
+    # sidecar.istio.io/inject: "true"
+spec:
+  hostname: sandbox
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 10
+  securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 2000, fsGroup: 2000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: daemon
+      image: registry.example.com/multica-sandbox-pod:v0.1.0 # PLACEHOLDER: deploy/Dockerfile.pod
+      imagePullPolicy: IfNotPresent
+      command: ["tini", "--", "multica-pod-entrypoint-kube"]
+      env:
+        - {name: SANDBOX_MANAGER_URL, value: "http://sandbox-manager.multica.svc.cluster.local:8080"} # PLACEHOLDER namespace
+        - {name: SANDBOX_GATEWAY_URL, value: "http://multica-sandbox-gateway.multica.svc.cluster.local:8080"} # PLACEHOLDER namespace
+        - {name: npm_config_registry, value: "https://nexus.example.com/repository/npm-proxy/"} # PLACEHOLDER
+        - {name: PIP_INDEX_URL, value: "https://nexus.example.com/repository/pypi-proxy/simple"} # PLACEHOLDER
+        - {name: npm_config_update_notifier, value: "false"}
+        - {name: OPENAI_BASE_URL, value: "http://multica-sandbox-gateway.multica.svc.cluster.local:8080/llm/v1"} # PLACEHOLDER namespace
+        - {name: MULTICA_CLAUDE_PATH, value: "/usr/local/bin/claude-gateway"}
+        - {name: OPENCODE_CONFIG, value: "/etc/multica-sandbox/home-template/.config/opencode/opencode-gateway.json"}
+        - {name: GIT_TERMINAL_PROMPT, value: "0"}
+        - {name: GIT_CONFIG_COUNT, value: "3"}
+        - {name: GIT_CONFIG_KEY_0, value: "url.http://multica-sandbox-gateway.multica.svc.cluster.local:8080/git/.insteadOf"} # PLACEHOLDER namespace
+        - {name: GIT_CONFIG_VALUE_0, value: "https://gitlab.example.com/"} # PLACEHOLDER: GitLab's URL as Multica's projects list it
+        - {name: GIT_CONFIG_KEY_1, value: "url.http://multica-sandbox-gateway.multica.svc.cluster.local:8080/git/.insteadOf"} # PLACEHOLDER namespace
+        - {name: GIT_CONFIG_VALUE_1, value: "git@gitlab.example.com:"} # PLACEHOLDER: the same, in SSH form
+        - {name: GIT_CONFIG_KEY_2, value: "credential.http://multica-sandbox-gateway.multica.svc.cluster.local:8080.helper"} # PLACEHOLDER namespace
+        - {name: GIT_CONFIG_VALUE_2, value: "multica-task"}
+      resources:
+        requests: {cpu: 500m, memory: 1Gi}
+        limits: {memory: 4Gi, ephemeral-storage: 12Gi}
+      # Passes until the daemon starts (no config yet), then checks it.
+      livenessProbe:
+        exec:
+          command: ["sh", "-c", "[ ! -s /home/pod/.multica/config.json ] || curl -fsS -o /dev/null --max-time 4 http://127.0.0.1:19514/health"]
+        initialDelaySeconds: 30
+        periodSeconds: 15
+        failureThreshold: 4
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: home, mountPath: /home/pod}]
+  volumes:
+    - {name: home, emptyDir: {sizeLimit: 10Gi}}

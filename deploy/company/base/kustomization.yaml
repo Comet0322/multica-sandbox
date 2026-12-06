@@ -1,0 +1,9 @@
+# What the company applies in the manager's namespace: the manager (two
+# replicas, pods from the sandbox service) and the sandbox gateway (two
+# replicas). Namespace-scoped objects only; no RBAC, no service account
+# token. deploy/company/README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - manager
+  - gateway
