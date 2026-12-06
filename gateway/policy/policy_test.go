@@ -87,6 +87,10 @@ func TestDecide(t *testing.T) {
 		"push with no issue":                 {live, push(repoA, agentX), false, policy.ReasonNoIssue},
 		"push, issue in no project":          {issueNoProject, push(repoA, agentX), false, policy.ReasonNoProject},
 		"push from an ended task":            {ended, push(repoA, agentX), false, policy.ReasonTaskEnded},
+		"push with a push option": {inProject, policy.Request{Kind: policy.Push, Repo: repoA, Updates: []policy.RefUpdate{agentX},
+			PushOptions: []string{"merge_request.create", "merge_request.target=main"}}, false, `push options (git push -o) are refused: "merge_request.create"`},
+		"push with ci.skip": {inProject, policy.Request{Kind: policy.Push, Repo: repoA, Updates: []policy.RefUpdate{agentX},
+			PushOptions: []string{"ci.skip"}}, false, `push options (git push -o) are refused: "ci.skip"`},
 
 		// The project that holds the CI configuration: read, never changed.
 		"clone the CI config project":           {ciConfig, read(repoA), true, ""},

@@ -152,6 +152,9 @@ type Request struct {
 	// Updates lists the refs a Push changes. The advertisement before a
 	// push, and git's probe before a large one, change none.
 	Updates []RefUpdate
+	// PushOptions are the options a Push sends the forge (git push -o),
+	// such as GitLab's merge_request.create.
+	PushOptions []string
 	// Branch is the source branch of an OpenMergeRequest, without
 	// refs/heads/.
 	Branch string
@@ -257,6 +260,15 @@ var byKind = map[Kind][]rule{
 			if u.Delete {
 				return fmt.Sprintf("deleting %s is refused", u.Ref)
 			}
+		}
+		return ""
+	}, func(_ TaskFacts, r Request) string {
+		// The forge acts on them as the gateway's user: GitLab's
+		// merge_request.* would open a merge request into any branch and
+		// merge it, ci.* would steer the pipeline. Merge requests go through
+		// the MCP.
+		if len(r.PushOptions) > 0 {
+			return fmt.Sprintf("push options (git push -o) are refused: %q", r.PushOptions[0])
 		}
 		return ""
 	}},

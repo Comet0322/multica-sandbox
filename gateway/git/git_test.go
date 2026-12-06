@@ -66,6 +66,8 @@ func newForge(t *testing.T) *forge {
 		bare := filepath.Join(f.root, repo)
 		gitIn(t, f.root, "clone", "-q", "--bare", seed, bare)
 		gitIn(t, bare, "config", "http.receivepack", "true")
+		// GitLab takes push options (merge_request.create, ci.skip, …).
+		gitIn(t, bare, "config", "receive.advertisePushOptions", "true")
 	}
 	backend := &cgi.Handler{
 		Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
@@ -254,10 +256,16 @@ func TestCloneAndPushThroughTheGateway(t *testing.T) {
 	inClone("", "tag", "v1")
 	out, ok = inClone("mat_live", "push", "origin", "v1")
 	expect("push a tag", out, ok, false, "(sandbox gateway: only branches under agent/ may be pushed, not refs/tags/v1)")
+	// GitLab would open a merge request into any branch, as the gateway's
+	// user, and merge it once its pipeline passes.
+	out, ok = inClone("mat_live", "push", "-o", "merge_request.create", "-o", "merge_request.target=main",
+		"-o", "merge_request.merge_when_pipeline_succeeds", "origin", "HEAD:agent/o")
+	expect("push agent/o with push options", out, ok, false,
+		`[remote rejected] HEAD -> agent/o (sandbox gateway: push options (git push -o) are refused: "merge_request.create")`)
 	if got := f.ref(t, "group/app-a.git", "refs/heads/main"); got != main {
 		t.Errorf("main moved to %s", got)
 	}
-	for _, ref := range []string{"refs/heads/agent/y", "refs/tags/v1"} {
+	for _, ref := range []string{"refs/heads/agent/y", "refs/tags/v1", "refs/heads/agent/o"} {
 		if f.ref(t, "group/app-a.git", ref) != "" {
 			t.Errorf("%s reached the forge", ref)
 		}

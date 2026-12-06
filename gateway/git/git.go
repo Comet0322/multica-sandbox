@@ -2,8 +2,9 @@
 // pushes http://<gateway>/git/<project path>.git with its Multica task token
 // as the HTTP password (the user name is ignored); the proxy asks the policy
 // and forwards to the forge with the gateway's own token. A push's ref
-// updates, the pkt-lines at the start of its body, are read and decided
-// before any of it is forwarded; the pack behind them then streams through.
+// updates and push options, the pkt-lines at the start of its body, are read
+// and decided before any of it is forwarded; the pack behind them then
+// streams through.
 package git
 
 import (
@@ -148,7 +149,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse(rec, http.StatusBadRequest, c.reason)
 			return
 		}
-		req.Updates, caps = cmds.updates, cmds.caps
+		req.Updates, req.PushOptions, caps = cmds.updates, cmds.options, cmds.caps
 		for _, u := range cmds.updates {
 			if u.Delete {
 				c.refs = append(c.refs, "delete "+u.Ref)
@@ -326,42 +327,32 @@ const maxPkt = 65520
 // maxCommandBytes bounds the command list of one push.
 const maxCommandBytes = 1 << 20
 
-// commands is the command list at the start of a receive-pack request.
+// commands is the command list at the start of a receive-pack request, and
+// the push options after it.
 type commands struct {
 	raw     []byte // the bytes read, to forward unchanged
 	updates []policy.RefUpdate
 	caps    map[string]bool
+	options []string
 }
 
 // readCommands reads pkt-lines up to the flush that ends the command list:
 //
 //	*shallow (old SP new SP ref NUL caps) *(old SP new SP ref) flush
 //
-// A signed push (push-cert) is refused. A lone flush is git's probe before
-// a large push: no updates.
+// then, when the client announced push-options, the options up to the next
+// flush. A signed push (push-cert) is refused. A lone flush is git's probe
+// before a large push: no updates.
 func readCommands(r io.Reader) (commands, error) {
 	c := commands{caps: map[string]bool{}}
 	for {
-		var head [4]byte
-		if _, err := io.ReadFull(r, head[:]); err != nil {
-			return c, fmt.Errorf("a pkt-line length: %w", err)
-		}
-		c.raw = append(c.raw, head[:]...)
-		n, err := strconv.ParseUint(string(head[:]), 16, 16)
+		line, err := c.readPkt(r)
 		if err != nil {
-			return c, fmt.Errorf("a pkt-line length %q", head[:])
+			return c, err
 		}
-		if n == 0 {
-			return c, nil
+		if line == nil {
+			break
 		}
-		if n <= 4 || n > maxPkt || len(c.raw)+int(n) > maxCommandBytes {
-			return c, fmt.Errorf("a pkt-line of length %d", n)
-		}
-		line := make([]byte, n-4)
-		if _, err := io.ReadFull(r, line); err != nil {
-			return c, fmt.Errorf("a pkt-line: %w", err)
-		}
-		c.raw = append(c.raw, line...)
 		s := strings.TrimSuffix(string(line), "\n")
 		if strings.HasPrefix(s, "shallow ") && len(c.updates) == 0 {
 			continue
@@ -383,6 +374,40 @@ func readCommands(r io.Reader) (commands, error) {
 		}
 		c.updates = append(c.updates, policy.RefUpdate{Ref: f[2], Delete: strings.Trim(f[1], "0") == ""})
 	}
+	for c.caps["push-options"] {
+		line, err := c.readPkt(r)
+		if err != nil || line == nil {
+			return c, err
+		}
+		c.options = append(c.options, strings.TrimSuffix(string(line), "\n"))
+	}
+	return c, nil
+}
+
+// readPkt reads one pkt-line, keeping its bytes in c.raw, and returns its
+// data: nil for a flush.
+func (c *commands) readPkt(r io.Reader) ([]byte, error) {
+	var head [4]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return nil, fmt.Errorf("a pkt-line length: %w", err)
+	}
+	c.raw = append(c.raw, head[:]...)
+	n, err := strconv.ParseUint(string(head[:]), 16, 16)
+	if err != nil {
+		return nil, fmt.Errorf("a pkt-line length %q", head[:])
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	if n <= 4 || n > maxPkt || len(c.raw)+int(n) > maxCommandBytes {
+		return nil, fmt.Errorf("a pkt-line of length %d", n)
+	}
+	line := make([]byte, n-4)
+	if _, err := io.ReadFull(r, line); err != nil {
+		return nil, fmt.Errorf("a pkt-line: %w", err)
+	}
+	c.raw = append(c.raw, line...)
+	return line, nil
 }
 
 // isOID: a SHA-1 or SHA-256 object name in hex.

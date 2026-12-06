@@ -9,6 +9,15 @@ Not released yet: it becomes `gateway/v0.1.0` with the manager's first
 version taken into the company (`gateway/v0.1.0`, cut on 2026-12-06 with a
 manager v0.2.0 that was never deployed, was withdrawn).
 
+- Fixed: a push's options (`git push -o`) reached GitLab unchecked, so
+  `-o merge_request.create -o merge_request.target=<branch>
+  -o merge_request.merge_when_pipeline_succeeds` had GitLab, as the
+  gateway's user, open a merge request into any branch and merge it once
+  its pipeline passed. The gateway now reads them with the ref updates and
+  refuses every push that carries one (`[remote rejected] … (sandbox
+  gateway: push options (git push -o) are refused: …)`); merge requests go
+  through the MCP.
+
 - The members' keys come from a table an administrator keeps (email to
   LiteLLM key), which the gateway reads read-only on every LLM call:
   `GATEWAY_KEYS_DATABASE_URL_FILE`, `GATEWAY_KEYS_TABLE`,

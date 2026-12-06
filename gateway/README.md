@@ -30,8 +30,10 @@ its environment). For each call the gateway:
    - push: the same with Developer or higher, the repository must not be
      one that holds the projects' CI configuration
      (`GATEWAY_GITLAB_CI_CONFIG_PROJECTS`), and
-     every ref it updates must be a branch under `agent/`; deleting a ref
-     and pushing a tag are refused;
+     every ref it updates must be a branch under `agent/`; deleting a ref,
+     pushing a tag and push options (`git push -o`, which GitLab carries
+     out as the gateway's user: `merge_request.create`,
+     `merge_request.target`, `ci.variable`, …) are refused;
    - opening a merge request: the same rules as a push, from a branch
      under `agent/`, into the project's default branch. Its description
      ends with the gateway's own line: `Requested by <name> (<email>) in
