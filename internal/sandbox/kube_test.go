@@ -510,6 +510,28 @@ func TestKubeBreaksAtOnceOnAPodThatCanNeverStart(t *testing.T) {
 	h.eventually("the warm pods back", func() bool { return len(h.pods()) >= 3 })
 }
 
+// A pull that failed is retried by the kubelet: through a short registry
+// outage the pod waits for its start timeout and the pods do not break.
+func TestKubeWaitsOutAPullThatFailed(t *testing.T) {
+	h := newKubeHarness(t, sandbox.KubeConfig{WarmPods: 1, MaxPods: 2, StartTimeout: time.Hour})
+	h.eventually("a warm pod", func() bool { return len(h.pods()) == 1 })
+	name := h.pods()[0].Name
+	h.setStatus(name, corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: "daemon", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+			Reason: "ImagePullBackOff", Message: `Back-off pulling image "registry.example/pod:1": ErrImagePull: failed to pull and unpack image "registry.example/pod:1": failed to resolve reference "registry.example/pod:1": failed to do request: Head "https://registry.example/v2/pod/manifests/1": dial tcp 10.0.0.9:443: connect: connection refused`}},
+	}}})
+	h.eventually("the pull's failure seen", func() bool {
+		pods := h.svc.Inventory().Pods
+		return len(pods) == 1 && strings.Contains(pods[0].Reason, "ImagePullBackOff")
+	})
+	if inv := h.svc.Inventory(); inv.Pods[0].State != sandbox.PodStarting || inv.Broken != "" || len(inv.Failures) != 0 {
+		t.Fatalf("after one failed pull: pod %+v, broken %q, failures %+v; want the pod still starting", inv.Pods[0], inv.Broken, inv.Failures)
+	}
+	if got := h.ready(); len(got) != 1 || got[0] != name {
+		t.Fatalf("ready = %v, want %s once its pull got through", got, name)
+	}
+}
+
 func TestKubeBreaksAfterStartFailuresInARow(t *testing.T) {
 	h := newKubeHarness(t, sandbox.KubeConfig{WarmPods: 1, MaxPods: 2, StartTimeout: time.Minute, StartFailures: 3})
 	for i := 1; i <= 3; i++ {

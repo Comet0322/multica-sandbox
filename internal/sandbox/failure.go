@@ -113,12 +113,15 @@ func apiFailure(phase FailurePhase, what string, err error) Failure {
 }
 
 // The container waiting reasons that mean the pod will never start as it is.
+// A failed pull (pullWaiting) is one only when the runtime found no such
+// image ("rpc error: code = NotFound"): the kubelet retries a pull, and an
+// unreachable or refusing registry may come back. Nor is RegistryUnavailable
+// or CreateContainerError, which the kubelet retries too. Such a pod waits
+// for its start timeout.
 var (
-	imageWaiting = map[string]bool{
-		"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true,
-		"ErrImageNeverPull": true, "RegistryUnavailable": true,
-	}
-	configWaiting = map[string]bool{"CreateContainerConfigError": true, "CreateContainerError": true}
+	imageWaiting  = map[string]bool{"InvalidImageName": true, "ErrImageNeverPull": true}
+	pullWaiting   = map[string]bool{"ErrImagePull": true, "ImagePullBackOff": true}
+	configWaiting = map[string]bool{"CreateContainerConfigError": true}
 )
 
 // startBlocked reports why a starting pod will never start as it is (its
@@ -135,7 +138,7 @@ func startBlocked(pd *corev1.Pod) (Failure, bool) {
 			msg += ": " + strings.TrimSpace(w.Message)
 		}
 		switch {
-		case imageWaiting[w.Reason]:
+		case imageWaiting[w.Reason] || pullWaiting[w.Reason] && strings.Contains(w.Message, "code = NotFound"):
 			return Failure{Phase: PhaseStart, Kind: FailImage, What: "the pod's image cannot be pulled: " + msg, Advice: adviceImage}, true
 		case configWaiting[w.Reason]:
 			return Failure{Phase: PhaseStart, Kind: FailInvalidTemplate, What: "the pod's container cannot be created: " + msg, Advice: adviceInvalid}, true

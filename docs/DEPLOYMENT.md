@@ -386,11 +386,11 @@ to 5m):
 
 | Kind | Cause | Permanent | What to do |
 | --- | --- | --- | --- |
-| `image` | The image cannot be pulled (`ErrImagePull`, `ImagePullBackOff`, `ErrImageNeverPull`, `InvalidImageName`); the pod is deleted as soon as this shows | yes | Check the image in the pod template and that the nodes can pull it |
+| `image` | The image can never be pulled as named (`ErrImageNeverPull`, `InvalidImageName`, or a pull the runtime answered `code = NotFound`); the pod is deleted as soon as this shows | yes | Check the image in the pod template and that the nodes can pull it |
 | `invalid-template` | Kubernetes rejects the pod, or its container cannot be created (`CreateContainerConfigError`) | yes | Fix the pod template and restart the manager |
 | `refused` | Kubernetes refuses the manager's credentials | yes | Check the manager's rights on pods |
 | `unschedulable` | No node took the pod within the start timeout | no | Free capacity on the nodes, or lower `SANDBOX_MAX_PODS` or the pod's requests |
-| `start-timeout` | The pod did not get ready within the start timeout for another reason | no | Check the pod's events and logs |
+| `start-timeout` | The pod did not get ready within the start timeout for another reason, such as a pull or a container create that kept failing (`ErrImagePull` and `ImagePullBackOff` other than NotFound, `RegistryUnavailable`, `CreateContainerError`, which the kubelet retries: a short registry outage passes) | no | Check the pod's events and logs |
 | `api` | Another failed Kubernetes API call | no | It is retried |
 
 ### When no pod starts

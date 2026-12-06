@@ -14,11 +14,12 @@ import (
 
 func TestFailuresAreClassified(t *testing.T) {
 	pods := schema.GroupResource{Resource: "pods"}
-	waiting := func(reason string) *corev1.Pod {
+	waitingFor := func(reason, message string) *corev1.Pod {
 		return &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-			Name: "daemon", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: "detail"}},
+			Name: "daemon", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}},
 		}}}}
 	}
+	waiting := func(reason string) *corev1.Pod { return waitingFor(reason, "detail") }
 	terminated := func(reason string, code int32) *corev1.Pod {
 		pd := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
 			Name: "daemon", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: reason, ExitCode: code}},
@@ -58,7 +59,10 @@ func TestFailuresAreClassified(t *testing.T) {
 		{"api down", apiFailure(PhaseCreate, "create pod p", errors.New("connection refused")),
 			FailAPI, false, "create pod p: connection refused", "It is retried"},
 		{"image never pulled", blocked(waiting("ErrImageNeverPull")), FailImage, true, "the pod's image cannot be pulled: ErrImageNeverPull: detail", "Check the image"},
-		{"image backoff", blocked(waiting("ImagePullBackOff")), FailImage, true, "the pod's image cannot be pulled", "Check the image"},
+		{"invalid image name", blocked(waiting("InvalidImageName")), FailImage, true, "the pod's image cannot be pulled", "Check the image"},
+		// What the kind node's containerd says of a tag its registry lacks.
+		{"no such tag", blocked(waitingFor("ImagePullBackOff", `Back-off pulling image "registry.k8s.io/pause:0.0.0-x": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "registry.k8s.io/pause:0.0.0-x": failed to resolve reference "registry.k8s.io/pause:0.0.0-x": registry.k8s.io/pause:0.0.0-x: not found`)),
+			FailImage, true, "the pod's image cannot be pulled: ImagePullBackOff: Back-off pulling", "Check the image"},
 		{"bad config", blocked(waiting("CreateContainerConfigError")), FailInvalidTemplate, true, "the pod's container cannot be created", "Fix the pod template"},
 		{"no node", startTimedOut("p", time.Minute, notScheduled+"0/3 nodes are available"), FailUnschedulable, false,
 			"pod p did not start within 1m0s: not scheduled: 0/3 nodes are available", "lower SANDBOX_MAX_PODS"},
@@ -86,8 +90,12 @@ func TestFailuresAreClassified(t *testing.T) {
 	}
 }
 
+// A pull or a container create that failed is retried by the kubelet, and a
+// short registry or runtime outage passes: the pod waits for its start
+// timeout.
 func TestWaitingThatMayStillStartIsNotBlocked(t *testing.T) {
-	for _, reason := range []string{"ContainerCreating", "PodInitializing", ""} {
+	for _, reason := range []string{"ContainerCreating", "PodInitializing", "",
+		"ErrImagePull", "ImagePullBackOff", "RegistryUnavailable", "CreateContainerError"} {
 		pd := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 			Name: "daemon", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}},
 		}}}}

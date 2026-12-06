@@ -49,7 +49,9 @@ step "bot account in two workspaces (departments a and b)"
 bot_account a b
 wsa=${workspaces[0]} wsb=${workspaces[1]}
 template "$image" >"$state/pod.yaml"
-missing_image=multica-sandbox-pod:e2e-missing-$run
+# A tag the pod image's repository lacks: a registry answers NotFound, which
+# breaks the pods at once as ErrImageNeverPull does in kind.
+missing_image=${image%:*}:e2e-missing-$run
 template "$missing_image" >"$state/pod-broken.yaml"
 overrides 'a: {hold_timeout: 20s}'
 

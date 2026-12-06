@@ -127,6 +127,13 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   a task only when it names the task's runtime, as from Multica. v0.0.1
   answers claims the same way (inferred from its code; not reproduced on
   it).
+- **A short registry outage broke the pods.** A starting pod whose image pull
+  failed once (`ErrImagePull`, `ImagePullBackOff`, `RegistryUnavailable`) or
+  whose container create failed (`CreateContainerError`) was deleted at once
+  and the pods counted as broken, though the kubelet retries both. Such a pod
+  now waits for its start timeout; an image that can never be pulled as named
+  (`ErrImageNeverPull`, `InvalidImageName`, a pull the runtime answered
+  `code = NotFound`) still breaks the pods at once.
 
 ### Pins
 
