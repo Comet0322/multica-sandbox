@@ -14,7 +14,8 @@ diff --git a/deploy/dev/config.yaml b/deploy/dev/config.yaml
    oma: {key_file: /etc/sandbox-service-secrets/client-oma, runtimes: [oma]}
 -  manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica], default_runtime: multica}
 +  manager: {key_file: /etc/sandbox-service-secrets/client-manager, runtimes: [multica, multica-locked, multica-company], default_runtime: multica}
-   resolver: {key_file: /etc/sandbox-service-secrets/client-resolver, resolver: true, resolve_runtimes: [generic, oma]}
+-  resolver: {key_file: /etc/sandbox-service-secrets/client-resolver, resolver: true, resolve_runtimes: [generic, oma]}
++  resolver: {key_file: /etc/sandbox-service-secrets/client-resolver, resolver: true, resolve_runtimes: [generic, oma, multica-locked]}
  # Raise with every change to execd or runtimes (deploy/dev/up.sh rolls it out);
  # the service runs on the newest set stored in Postgres, not on this file.
 -runtimes_version: 1

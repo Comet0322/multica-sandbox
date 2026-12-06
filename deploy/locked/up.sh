@@ -25,6 +25,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 state=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-locked}
 gitlab_state=${GITLAB_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-gitlab}
+# The sandbox service's dev state (its deploy/dev/.state): the resolver
+# client's key, with which the gateway binds tokens to their sandbox.
+service_state=${SANDBOX_SERVICE_STATE:-$root/../sandbox-service/deploy/dev/.state}
 cluster=${KIND_CLUSTER:-sandbox-dev}
 kind=${KIND:-$(command -v kind || echo "$root/.claude/skills/verify-sandbox-manager/scripts/kind")}
 ctx=kind-$cluster
@@ -34,6 +37,7 @@ images=(ghcr.io/berriai/litellm-database:v1.110.2 verdaccio/verdaccio:6.11.2 pos
 k() { kubectl --context "$ctx" -n "$ns" "$@"; }
 
 [ -s "$gitlab_state/gateway-token" ] || { echo "no GitLab token in $gitlab_state: run deploy/gitlab/up.sh first" >&2; exit 1; }
+[ -s "$service_state/client-resolver" ] || { echo "no resolver key in $service_state (set SANDBOX_SERVICE_STATE to the sandbox service's deploy/dev/.state)" >&2; exit 1; }
 mkdir -p "$state" && chmod 700 "$state"
 umask 077
 for f in postgres-password gateway-keys-password litellm-db-password multica-ro-password; do
@@ -65,6 +69,7 @@ secret litellm --from-literal=master-key="$(cat "$state/litellm-master-key")" \
 	--from-literal=database-url="postgres://litellm:$(cat "$state/litellm-db-password")@postgres.$ns.svc:5432/litellm?sslmode=disable"
 # The gateway's three secrets, as deploy/company/README.md names them.
 secret multica-sandbox-gateway --from-file=gitlab-token="$gitlab_state/gateway-token" \
+	--from-file=sandbox-resolver-key="$service_state/client-resolver" \
 	--from-literal=keys-database-url="postgres://sandbox_gateway_keys:$(cat "$state/gateway-keys-password")@postgres.$ns.svc:5432/llm_keys?sslmode=disable" \
 	--from-literal=multica-database-url="postgres://sandbox_gateway:$(cat "$state/multica-ro-password")@multica-pg.multica-sandbox.svc:5432/multica?sslmode=disable"
 
@@ -100,7 +105,7 @@ k apply -f "$state/gateway.rendered.yaml" >/dev/null
 # its tag across builds: each Deployment carries a hash of its manifest, the
 # secrets and the gateway image's ID, so it rolls when one of them moved and
 # only then.
-secrets_sum=$(cat "$state"/*-password "$state/litellm-master-key" "$gitlab_state/gateway-token" | sha256sum | cut -c1-12)
+secrets_sum=$(cat "$state"/*-password "$state/litellm-master-key" "$gitlab_state/gateway-token" "$service_state/client-resolver" | sha256sum | cut -c1-12)
 gateway_id=$(docker image inspect -f '{{.Id}}' "$gateway_image")
 for d in litellm package-mirror multica-sandbox-gateway; do
 	case $d in
