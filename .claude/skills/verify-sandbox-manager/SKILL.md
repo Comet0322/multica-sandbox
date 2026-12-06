@@ -17,6 +17,7 @@ Helpers are in `.claude/skills/verify-sandbox-manager/scripts/`; run them from a
 | Dispatch, pods, the daemon protocol, calls to Multica, settings, `deploy/` | `$V/go-checks.sh`, then `$V/e2e.sh smoke` |
 | Restart and the dispatch record, policy (budget, holds, guarantees), pod failures, owner; and before any handover | `$V/e2e.sh scenarios` (about 5 minutes) |
 | The sandbox gateway (`gateway/`), `deploy/locked`, `deploy/gitlab`, or the fake agent's locked mode | `$V/e2e.sh locked` against the sandbox service (`deploy/k8s/e2e/README.md`, "Locked sandbox") |
+| A real agent on a real model in the locked sandbox (opt-in: calls Anthropic with the operator's key, costs cents) | `$V/e2e.sh locked-live` with `E2E_LIVE_ENV_FILE` (`deploy/k8s/e2e/README.md`, "A real model") |
 | The pod image's inputs (`deploy/Dockerfile.pod`, `deploy/pod`, `deploy/fake`, `deploy/home`) | `$V/pod-image.sh` first, then the check above; for `locked`, `$V/pod-image.sh fake-agents` and delete the locked runtime's idle pods |
 | The admin API or the dispatch page | [features/admin-api-and-dispatch-page.md](features/admin-api-and-dispatch-page.md) |
 
@@ -74,6 +75,6 @@ After a manual `manager.sh` run, stop the PID you started and delete its pods (s
 | --- | --- |
 | `$V/doctor.sh` | Read-only readiness check; exit 1 on any `FAIL` |
 | `$V/go-checks.sh` | `gofmt`, `go vet`, `go test -race -count=1 ./...` with the store tests against Postgres; fails if they skip |
-| `$V/e2e.sh smoke\|scenarios\|locked` | The end-to-end check with evidence and a leftovers check |
+| `$V/e2e.sh smoke\|scenarios\|locked\|locked-live` | The end-to-end check with evidence and a leftovers check |
 | `$V/pod-image.sh [fake-agents]` | Build `multica-sandbox-pod:kube-fake` (or `kube-fake-agents`, the fake beside real opencode and Claude Code, for the locked runtime) from `MULTICA_SRC` and load it into kind |
 | `$V/kind` | Stand-in for the `kind` CLI on an existing cluster |

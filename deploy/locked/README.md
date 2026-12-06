@@ -13,7 +13,9 @@ no network but these, and its agent gets everything through them:
 
 Behind the gateway, out of the sandbox's reach: LiteLLM
 (`ghcr.io/berriai/litellm-database:v1.110.2`, the models `mock-gpt` and `claude-haiku-5-5` answered by
-`mock_response`, so no provider is called), one Postgres (databases `gateway`
+`mock_response`, so no provider is called; and `claude-haiku-5-5-live`,
+Anthropic's real Haiku, whose key exists only while the opt-in scenario
+`locked-live` runs, `deploy/k8s/e2e/README.md`, "A real model"), one Postgres (databases `gateway`
 for the members' keys and `litellm` for virtual keys and spend), Multica's
 database (read-only role `sandbox_gateway`) and the dev GitLab
 (`deploy/gitlab`, `http://sandbox-dev-gitlab` on the kind network; kind pods
@@ -88,14 +90,16 @@ reaches with `SANDBOX_FAKE_EXEC` in its custom environment.
 
 ## What stays open
 
-- A real model: the agents' behaviour with one (Claude Code calling an MCP
-  tool, either CLI using git through the gateway on its own) is unproven;
-  only the mock's scripted tool calls are.
-- Claude Code on LiteLLM's `/v1/messages`: with the mock, LiteLLM answers a
-  streaming request with one JSON body and logs no spend for it; Claude Code
-  2.1.330 then asks again without streaming (two calls in the gateway's
-  audit, one row in LiteLLM's spend log; inferred from those two, not from
-  Claude Code's own log). A real model's stream is untried here.
+- A real model, proven only by the opt-in `locked-live`
+  (`deploy/k8s/e2e/README.md`, "A real model"): Haiku through LiteLLM made
+  opencode and Claude Code call the gateway's MCP tool on their own and
+  answer from it, and Claude Code's `/v1/messages` streamed (the gateway's
+  audit, `content_type` `text/event-stream`). Still unproven with one: either
+  CLI using git through the gateway on its own, and Claude Code without
+  `ENABLE_TOOL_SEARCH=false` and `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`.
+- With the mock, LiteLLM answers Claude Code's streaming `/v1/messages`
+  with one JSON body and logs no spend for it; Claude Code 2.1.330 then asks
+  again without streaming. The real model streams, and each call is logged.
 - The helper's fallback trusts that a pod runs one task at a time (one daemon
   task slot, `MULTICA_DAEMON_MAX_CONCURRENT_TASKS=1`): with two, the daemon's
   clone could carry the other task's token.

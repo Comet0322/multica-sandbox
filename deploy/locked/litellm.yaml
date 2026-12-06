@@ -1,10 +1,13 @@
 # LiteLLM, the company's LLM proxy, with models that answer from
-# mock_response: no provider is ever called and no provider key exists.
-# mock-gpt serves the fake agent; claude-haiku-5-5 is the model the pod
-# image's opencode config names, for opencode as a real agent CLI. Its mock
-# acts as an agent that uses tools (mock_tools.py): `multica repo checkout`
-# through opencode's shell, then the gateway's MCP tool get_pipeline_status,
-# then its text.
+# mock_response, so no provider is called: mock-gpt serves the fake agent;
+# claude-haiku-5-5 is the model the pod image's opencode config names, for
+# opencode as a real agent CLI. Its mock acts as an agent that uses tools
+# (mock_tools.py): `multica repo checkout` through opencode's shell, then the
+# gateway's MCP tool get_pipeline_status, then its text.
+# One more model, claude-haiku-5-5-live, is Anthropic's real Haiku, for the
+# opt-in scenario locked-live (deploy/k8s/e2e/locked-live.sh) only: its key
+# comes from the secret litellm-anthropic, which only that scenario makes,
+# and only a virtual key that names the model may call it.
 # Virtual keys and spend live in its database (secret litellm: database-url,
 # master-key). The NodePort lets the host (the e2e scenario) make virtual keys
 # and read spend with the master key; sandbox pods cannot reach it (their
@@ -29,6 +32,12 @@ data:
           mock_response: "hello from the mock model behind LiteLLM"
           input_cost_per_token: 0.000001
           output_cost_per_token: 0.000002
+      - model_name: claude-haiku-5-5-live
+        litellm_params:
+          model: anthropic/claude-haiku-5-5
+          api_key: os.environ/ANTHROPIC_API_KEY
+          input_cost_per_token: 0.0000001
+          output_cost_per_token: 0.0000005
     litellm_settings:
       telemetry: false
       callbacks: mock_tools.handler
@@ -43,7 +52,8 @@ data:
     # repository with `multica repo checkout`, then the MCP server
     # "gateway"'s tool get_pipeline_status (opencode names it
     # gateway_get_pipeline_status), then the model's text. A request with no
-    # tools (opencode's title) gets the text.
+    # tools (opencode's title) gets the text. A real model's request is left
+    # alone.
     #
     # LiteLLM v1.110.2 answers a mocked /v1/messages (Claude Code's) with one
     # fixed message ID, which it also keys the spend log by: every such call
@@ -75,6 +85,8 @@ data:
 
     class MockTools(CustomLogger):
         async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+            if data.get("model") != "claude-haiku-5-5":
+                return data
             offered = {(t.get("function") or {}).get("name") for t in data.get("tools") or []}
             done = sum(1 for m in data.get("messages") or [] if m.get("role") == "tool")
             if done < len(STEPS) and STEPS[done][0] in offered:
@@ -118,6 +130,7 @@ spec:
             - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: litellm, key: database-url}}}
             - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
             - {name: LITELLM_TELEMETRY, value: "False"}
+            - {name: ANTHROPIC_API_KEY, valueFrom: {secretKeyRef: {name: litellm-anthropic, key: ANTHROPIC_API_KEY, optional: true}}}
           ports: [{containerPort: 4000}]
           readinessProbe:
             httpGet: {path: /health/readiness, port: 4000}

@@ -2,7 +2,7 @@
 # Run deploy/k8s/e2e/smoke.sh or scenarios.sh against the kind namespace,
 # keep the evidence, and check the run left nothing behind.
 #
-#   .claude/skills/verify-sandbox-manager/scripts/e2e.sh smoke|scenarios|locked
+#   .claude/skills/verify-sandbox-manager/scripts/e2e.sh smoke|scenarios|locked|locked-live
 #
 # Evidence goes to $VERIFY_EVIDENCE/<UTC time>-<check>/ (default
 # ${TMPDIR:-/tmp}/verify-sandbox-manager): run.log (the script's output),
@@ -13,7 +13,7 @@
 # run left a managed pod or a listener behind.
 set -uo pipefail
 check=${1:-}
-case $check in smoke | scenarios | locked) ;; *) echo "usage: $0 smoke|scenarios|locked" >&2; exit 2 ;; esac
+case $check in smoke | scenarios | locked | locked-live) ;; *) echo "usage: $0 smoke|scenarios|locked|locked-live" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 command -v kind >/dev/null || PATH=$here:$PATH

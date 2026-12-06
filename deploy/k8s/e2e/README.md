@@ -10,6 +10,7 @@ pods, the daemon, the backend and the Kubernetes API are real.
 | `smoke.sh` | One pool task and one clean task complete on real pods; no pod detail reaches Multica | under a minute |
 | `scenarios.sh` | Every scenario below | about 5 minutes |
 | `locked.sh` | A task in a locked sandbox (see [Locked sandbox](#locked-sandbox)); against the sandbox service only | about 3 minutes |
+| `locked-live.sh` | Opt-in, calls Anthropic: opencode and Claude Code in a locked sandbox on the real Haiku (see [A real model](#a-real-model)) | about 5 minutes |
 
 The scenarios, in the order they run:
 
@@ -172,6 +173,39 @@ The runtime's image is `multica-sandbox-pod:kube-fake-agents`
 (`kubectl -n sbx-locked delete pod -l app.kubernetes.io/managed-by=sandbox-service`
 when no run is active): an idle pod made before the load keeps the old image
 and serves the next task with the old fake agent.
+
+## A real model
+
+`locked-live.sh` is opt-in: it calls Anthropic's `claude-haiku-5-5` with the
+operator's API key, so it costs money (cents). It needs what `locked.sh`
+needs, and `E2E_LIVE_ENV_FILE`, a file with a line `ANTHROPIC_API_KEY=...`
+(default `.env` at the checkout's root, gitignored). The key goes from that
+file into the secret `litellm-anthropic` through a pipe, never an argument;
+LiteLLM restarts to read it into its model `claude-haiku-5-5-live`
+(`deploy/locked/litellm.yaml`). On exit the secret is deleted and LiteLLM
+restarts without it. `locked.sh` never makes the secret, and its keys cannot
+name the live model.
+
+A member, Reporter of `app-a` in GitLab, has a virtual key for
+`claude-haiku-5-5-live` only, and assigns two issues in a project listing
+`app-a`: one to opencode (its config gets the live model through
+`OPENCODE_CONFIG_CONTENT`), one to Claude Code (the agent's model, with
+`deploy/SANDBOX.md`'s settings for a backend other than Anthropic's API). Each
+issue asks for the latest CI pipeline on `main` through the MCP server
+`gateway`, answered in a comment `pipeline <id> <status>`. Nothing is scripted:
+the model picks the tool.
+
+| PASS | Proven by |
+| --- | --- |
+| locked live opencode, claude | Multica (the task completed; the comment), GitLab's API (the latest pipeline on `main` is the one the comment names), the gateway's audit (the LLM calls as the member with the live model, 200; the MCP `tools/call` the model made, `ok`) and LiteLLM's spend log (rows of the live model on the member's key with prompt and completion tokens) |
+| locked live claude stream | the gateway's audit: Claude Code's `/v1/messages` answered as `text/event-stream` (`content_type`) |
+| locked live privacy | neither the Anthropic key (whole or its first 12 characters) nor the virtual key is in any evidence file |
+
+The evidence (in `E2E_STATE`): `gateway-audit.jsonl`, `litellm-spend.json`,
+`litellm-key-info.json`, `litellm.log`, `gitlab-latest-main.json`,
+`comment-opencode`, `comment-claude`, `opencode-messages.json`,
+`claude-messages.json`. Run it as `$V/e2e.sh locked-live` with the variables
+of `locked.sh` (`.claude/skills/verify-sandbox-manager`).
 
 ## Refusals
 
