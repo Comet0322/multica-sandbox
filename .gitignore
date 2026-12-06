@@ -1,3 +1,8 @@
 # Claude Code: the project skills are committed; agent worktrees and personal settings stay local.
 /.claude/worktrees/
 /.claude/settings.local.json
+
+# Local secrets (e.g. ANTHROPIC_API_KEY for live model checks); never committed.
+.env
+.env.*
+!.env.example
