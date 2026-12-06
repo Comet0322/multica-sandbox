@@ -105,6 +105,8 @@ type Core struct {
 	writing             bool
 	wrote               chan struct{}
 	storeProblem        string
+	// deposed is closed once a write found the record taken over.
+	deposed chan struct{}
 }
 
 // New builds the core. Connect gives it its sides before it serves anything.
@@ -137,7 +139,7 @@ func New(cfg Config) (*Core, error) {
 	c := &Core{cfg: cfg, log: cfg.Log, clock: cfg.Clock, store: cfg.Store, held: map[string]*pod{},
 		leases: map[string]*lease{}, claimed: map[string]*TaskRow{}, tenants: map[string]*tenant{},
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
-		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{})}
+		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{})}
 	pol, err := policy.New(policy.Config{
 		Now:           c.now,
 		RemovedReason: cfg.RemovedReason,

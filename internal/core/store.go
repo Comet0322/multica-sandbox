@@ -121,6 +121,10 @@ func (c *Core) wroteLocked(snap uint64, err error) {
 	}()
 	if err != nil {
 		c.lastFailed = snap
+		if errors.Is(err, ErrDeposed) && !c.isDeposedLocked() {
+			c.log.Error("the dispatch record was taken over by another run; this one stops", "error", err)
+			close(c.deposed)
+		}
 		if c.storeProblem == "" {
 			c.log.Error("write the dispatch record; nothing is claimed or handed to a pod until it is written", "error", err)
 		}
@@ -198,6 +202,20 @@ func (c *Core) Flush(ctx context.Context) error {
 		return err
 	}
 	return errors.New(c.storeProblem)
+}
+
+// Deposed is closed once a write found the record taken over by another run
+// (ErrDeposed). The core claims nothing and hands no pod a task from then
+// on, since nothing it changes is written; whoever runs it stops it.
+func (c *Core) Deposed() <-chan struct{} { return c.deposed }
+
+func (c *Core) isDeposedLocked() bool {
+	select {
+	case <-c.deposed:
+		return true
+	default:
+		return false
+	}
 }
 
 // StoreProblem is why the dispatch record cannot be written, empty while it

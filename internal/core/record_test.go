@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -119,5 +120,40 @@ func TestATaskTheRecordDoesNotSayHandedIsNotStarted(t *testing.T) {
 	}
 	if _, fails, _ := r.source.snapshot(); len(fails) != 0 {
 		t.Fatalf("fails = %v, want none", fails)
+	}
+}
+
+// A write the store fences, because another run took the record over,
+// deposes the core: Deposed closes, and from then on nothing is claimed and
+// no pod is handed a task. A write that merely fails deposes nothing.
+func TestAFencedWriteDeposesTheCore(t *testing.T) {
+	r := newRig(t, core.Config{}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.pool.add("p2", "A")
+	r.source.add("A", "t1", "alice", 0)
+	r.dispatch()
+
+	r.store.failWith(errors.New("connection refused"))
+	r.dispatch()
+	select {
+	case <-r.core.Deposed():
+		t.Fatal("a failed write deposed the core")
+	default:
+	}
+
+	r.store.failWith(fmt.Errorf("write the dispatch record: %w", core.ErrDeposed))
+	if got := r.next("p1"); got != "" {
+		t.Fatalf("p1 was handed %q after the record was taken over", got)
+	}
+	select {
+	case <-r.core.Deposed():
+	case <-time.After(time.Second):
+		t.Fatal("a fenced write did not depose the core")
+	}
+	claims, _, _ := r.source.snapshot()
+	r.source.add("A", "t2", "alice", 0)
+	r.dispatch()
+	if after, _, _ := r.source.snapshot(); len(after) != len(claims) {
+		t.Fatalf("claimed %v after the core was deposed", after[len(claims):])
 	}
 }

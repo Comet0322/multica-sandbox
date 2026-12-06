@@ -63,9 +63,15 @@ type Store interface {
 	// they were claimed. A payload it cannot read is loaded as none.
 	Load(ctx context.Context) (Record, error)
 	// Write saves the rows, each replacing the row of the same ID: all of
-	// them, or none when it returns an error.
+	// them, or none when it returns an error. Once another run took the
+	// record over, it writes nothing and returns an error wrapping
+	// ErrDeposed.
 	Write(ctx context.Context, pods []PodRow, tasks []TaskRow) error
 }
+
+// ErrDeposed is a Store's answer to a write once another run took the record
+// over: this core no longer leads, and writes nothing more.
+var ErrDeposed = errors.New("the dispatch record was taken over by another run")
 
 // Record is the dispatch record as a Store loads it.
 type Record struct {
