@@ -1,18 +1,11 @@
 // Command sandbox-gateway serves agents in locked sandboxes an LLM with the
-// key of the member behind their task, git on the repositories of their
-// task's project, and an MCP for merge requests and CI status; it keeps the
-// members' LLM keys.
-//
-//	sandbox-gateway                         serve (settings in README.md)
-//	sandbox-gateway key set -email E -key-file F
-//	sandbox-gateway key delete -email E
+// key of the member behind their task, read from a table an administrator
+// keeps, git on the repositories of their task's project, and an MCP for
+// merge requests and CI status. Settings in README.md.
 package main
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,9 +35,6 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, env func(string) string, stdout, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "key" {
-		return keyCommand(ctx, args[1:], env, stdout)
-	}
 	if len(args) > 0 {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -68,20 +58,23 @@ func secretFile(env func(string) string, name string) (string, error) {
 	return s, nil
 }
 
-func openKeys(ctx context.Context, env func(string) string) (*keys.Store, error) {
-	dbURL, err := secretFile(env, "GATEWAY_DATABASE_URL_FILE")
+// openKeys opens the administrator's key table the settings name.
+func openKeys(ctx context.Context, env func(string) string) (*keys.Source, error) {
+	dbURL, err := secretFile(env, "GATEWAY_KEYS_DATABASE_URL_FILE")
 	if err != nil {
 		return nil, err
 	}
-	sealB64, err := secretFile(env, "GATEWAY_SEAL_KEY_FILE")
-	if err != nil {
-		return nil, err
+	t := keys.Table{Name: env("GATEWAY_KEYS_TABLE"), EmailColumn: env("GATEWAY_KEYS_EMAIL_COLUMN"), KeyColumn: env("GATEWAY_KEYS_KEY_COLUMN")}
+	if t.Name == "" {
+		t.Name = "llm_key"
 	}
-	seal, err := base64.StdEncoding.DecodeString(sealB64)
-	if err != nil || len(seal) != 32 {
-		return nil, errors.New("GATEWAY_SEAL_KEY_FILE must hold 32 bytes in base64 (openssl rand -base64 32)")
+	if t.EmailColumn == "" {
+		t.EmailColumn = "email"
 	}
-	return keys.Open(ctx, dbURL, seal)
+	if t.KeyColumn == "" {
+		t.KeyColumn = "key"
+	}
+	return keys.Open(ctx, dbURL, t)
 }
 
 func upstream(env func(string) string, name string) (*url.URL, error) {
@@ -149,16 +142,16 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 		return err
 	}
 	defer tasks.Close()
-	store, err := openKeys(ctx, env)
+	keyTable, err := openKeys(ctx, env)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer keyTable.Close()
 
 	mux := http.NewServeMux()
 	mux.Handle(llm.Prefix+"/", llm.New(llm.Config{
 		Tasks:    tasks,
-		Keys:     store,
+		Keys:     keyTable,
 		Upstream: llmUpstream,
 		Audit:    audit,
 		Log:      log,
@@ -188,53 +181,4 @@ func serve(ctx context.Context, env func(string) string, stdout, stderr io.Write
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdown)
-}
-
-func keyCommand(ctx context.Context, args []string, env func(string) string, stdout io.Writer) error {
-	if len(args) == 0 || (args[0] != "set" && args[0] != "delete") {
-		return errors.New("usage: key set -email E -key-file F | key delete -email E")
-	}
-	fs := flag.NewFlagSet("key "+args[0], flag.ContinueOnError)
-	email := fs.String("email", "", "the member's email in Multica")
-	keyFile := fs.String("key-file", "", "the file that holds the member's LLM key (set only)")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
-	if !strings.Contains(*email, "@") {
-		return errors.New("-email is required")
-	}
-	var key string
-	if args[0] == "set" {
-		if *keyFile == "" {
-			return errors.New("-key-file is required: a key is never taken from the command line")
-		}
-		b, err := os.ReadFile(*keyFile)
-		if err != nil {
-			return err
-		}
-		if key = strings.TrimSpace(string(b)); key == "" {
-			return fmt.Errorf("%s is empty", *keyFile)
-		}
-	}
-	store, err := openKeys(ctx, env)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	if args[0] == "set" {
-		if err := store.Set(ctx, *email, key); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "set the LLM key of %s\n", *email)
-		return nil
-	}
-	found, err := store.Delete(ctx, *email)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("%s has no LLM key", *email)
-	}
-	fmt.Fprintf(stdout, "deleted the LLM key of %s\n", *email)
-	return nil
 }

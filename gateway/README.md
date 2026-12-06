@@ -16,8 +16,9 @@ its environment). For each call the gateway:
    issue and the issue's project, the project's repositories, and the member
    Multica authorizes the run as (`multica/`; the query and why:
    `.scratch/full-path-and-gateway/identity.md`);
-2. for an LLM call, reads that member's LLM key from its own database
-   (`keys/`): one key per member, the member's LiteLLM virtual key;
+2. for an LLM call, reads that member's LLM key from a table an
+   administrator keeps (`keys/`, below "The members' keys"): one row per
+   member email, the member's LiteLLM virtual key;
 3. asks the policy (`policy/`, a pure function), which denies an unknown
    token (401), an ended task, or a task with no member (403), then applies
    the rules of the kind of call, each denial with its reason:
@@ -164,8 +165,10 @@ Never a body, a token or a key. Errors go to stderr.
 | --- | --- | --- |
 | `GATEWAY_LISTEN` | `127.0.0.1:8080` (image: `:8080`) | Address to serve on |
 | `GATEWAY_MULTICA_DATABASE_URL_FILE` | required | File holding the Postgres URL of Multica's database. Every transaction on it is read-only; the role needs `SELECT` on `task_token`, `agent_task_queue`, `issue`, `"user"`, `project_resource`, `workspace` |
-| `GATEWAY_DATABASE_URL_FILE` | required | File holding the Postgres URL of the gateway's own key database; its schema is migrated at start |
-| `GATEWAY_SEAL_KEY_FILE` | required | File holding 32 random bytes in base64 (`openssl rand -base64 32`); keys are sealed with it (AES-256-GCM). Changing it makes every stored key unreadable |
+| `GATEWAY_KEYS_DATABASE_URL_FILE` | required | File holding the Postgres URL of the database with the administrator's key table (below). Every transaction on it is read-only; the role needs `SELECT` on that table only |
+| `GATEWAY_KEYS_TABLE` | `llm_key` | The key table, `table` or `schema.table` |
+| `GATEWAY_KEYS_EMAIL_COLUMN` | `email` | Its column of the member's email, as Multica has it (compared without case or surrounding space) |
+| `GATEWAY_KEYS_KEY_COLUMN` | `key` | Its column of the member's LiteLLM virtual key |
 | `GATEWAY_LLM_UPSTREAM` | required | Base URL of the LLM upstream (LiteLLM): `/llm/<path>` goes to `<base>/<path>`. Budgets, rate limits, models, retries and spend are LiteLLM's (`.scratch/full-path-and-gateway/llm-gateway.md`) |
 | `GATEWAY_GITLAB_URL` | unset: no `/git/`, no `/mcp` | Base URL of the GitLab the gateway calls |
 | `GATEWAY_GITLAB_TOKEN_FILE` | required with `GATEWAY_GITLAB_URL` | File holding the gateway's GitLab token: the personal access token of one user with high rights but no admin (Maintainer or Owner of the agents' projects), scopes `api`, `read_repository`, `write_repository`. It reads members' roles, clones, pushes and opens merge requests. Keep the default branches protected in GitLab too (see below) |
@@ -180,6 +183,29 @@ A read-only role for Multica's database, created by its administrator:
 CREATE ROLE sandbox_gateway LOGIN PASSWORD '…';
 GRANT SELECT ON task_token, agent_task_queue, issue, "user", project_resource, workspace TO sandbox_gateway;
 ```
+
+### The members' keys
+
+An administrator keeps the members' LiteLLM virtual keys in a table of
+their own, one row per member: the email Multica has for the member and the
+key. The gateway reads it on every LLM call (no copy, no cache: a key the
+administrator changes or deletes counts at the next call) and never writes
+it. Its role gets `SELECT` on that table and nothing else, so the table's
+protection is the database's grants: who may read it, who may change it.
+`deploy/company/sql/llm-keys.sql` makes one:
+
+```sql
+CREATE TABLE llm_key (email text PRIMARY KEY, key text NOT NULL);
+GRANT SELECT ON llm_key TO sandbox_gateway_keys;
+```
+
+Any table with those two columns works; name it and them in
+`GATEWAY_KEYS_TABLE`, `GATEWAY_KEYS_EMAIL_COLUMN` and
+`GATEWAY_KEYS_KEY_COLUMN`. The gateway checks at start that it can read
+them and stops, naming the table, when it cannot. A member with no row, or
+an empty key, gets `the gateway holds no LLM key for <email>`; two rows for
+one email (differing only in case) is an error for that member's calls,
+never a guess.
 
 ### GitLab beside the gateway
 
@@ -246,20 +272,13 @@ protected config.
 ```sh
 cd gateway
 go build ./cmd/sandbox-gateway
-GATEWAY_MULTICA_DATABASE_URL_FILE=… GATEWAY_DATABASE_URL_FILE=… GATEWAY_SEAL_KEY_FILE=… \
+GATEWAY_MULTICA_DATABASE_URL_FILE=… GATEWAY_KEYS_DATABASE_URL_FILE=… \
   GATEWAY_LLM_UPSTREAM=http://litellm:4000 GATEWAY_GITLAB_URL=… GATEWAY_GITLAB_TOKEN_FILE=… ./sandbox-gateway
 ```
 
-A member's LiteLLM virtual key, with the same database and seal key settings
-(the key is read from a file, never from the command line):
-
-```sh
-./sandbox-gateway key set -email ana@example.com -key-file ./ana.key
-./sandbox-gateway key delete -email ana@example.com
-```
-
-Image: `docker build -t multica-sandbox-gateway:<tag> gateway`. In kind,
-behind a locked sandbox with LiteLLM and a package proxy:
+Image: `docker build -t multica-sandbox-gateway:<tag> gateway`. The
+company's manifests: `deploy/company/` (two replicas, stateless). In kind,
+behind a locked sandbox with LiteLLM and a package mirror:
 `deploy/locked/` (README there).
 
 ## Check it

@@ -106,12 +106,12 @@ node=$(sed -E 's|.*@([^/]*)/.*|\1|' "$state/manager-db-url")
 sed -n 's/^DATABASE_URL=//p' "$state/backend.env" | sed "s|@multica-pg:5432|@$node|" >"$work/multica-url"
 mpsql "CREATE SCHEMA $schema"
 echo "$(cat "$state/manager-db-url")&search_path=$schema" >"$work/db-url"
-openssl rand -base64 32 >"$work/seal"
+mpsql "CREATE TABLE $schema.llm_key (email text NOT NULL, key text NOT NULL)"
 set -a
 # shellcheck disable=SC1091
 . "$gitlab_state/env"
 set +a
-GATEWAY_DATABASE_URL_FILE=$work/db-url GATEWAY_SEAL_KEY_FILE=$work/seal GATEWAY_MULTICA_DATABASE_URL_FILE=$work/multica-url \
+GATEWAY_KEYS_DATABASE_URL_FILE=$work/db-url GATEWAY_MULTICA_DATABASE_URL_FILE=$work/multica-url \
 	GATEWAY_LISTEN=$gw "$work/sandbox-gateway" >"$work/audit.jsonl" 2>"$work/gateway.log" &
 gwpid=$!
 for _ in $(seq 50); do curl -fsS "http://$gw/healthz" >/dev/null 2>&1 && break; sleep 0.2; done

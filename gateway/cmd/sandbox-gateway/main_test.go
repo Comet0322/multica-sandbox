@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,24 +10,13 @@ import (
 	"sandbox-gateway/internal/pgtest"
 )
 
-func TestKeyCommandRefusesBadArguments(t *testing.T) {
-	env := func(string) string { return "" }
-	for name, tc := range map[string]struct {
-		args []string
-		want string
-	}{
-		"no subcommand":   {[]string{"key"}, "usage"},
-		"no key file":     {[]string{"key", "set", "-email", "a@b.c"}, "never taken from the command line"},
-		"a key on argv":   {[]string{"key", "set", "-email", "a@b.c", "-key", "sk-litellm"}, "flag provided but not defined: -key"},
-		"no email":        {[]string{"key", "delete"}, "-email is required"},
-		"unknown command": {[]string{"serve-all"}, "unknown command"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := run(t.Context(), tc.args, env, &bytes.Buffer{}, &bytes.Buffer{})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("run(%q) = %v, want an error with %q", tc.args, err, tc.want)
-			}
-		})
+func TestRunRefusesACommand(t *testing.T) {
+	// The key subcommand is gone: an administrator keeps the keys.
+	for _, args := range [][]string{{"key", "set", "-email", "a@b.c"}, {"serve-all"}} {
+		err := run(t.Context(), args, func(string) string { return "" }, &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "unknown command") {
+			t.Errorf("run(%q) = %v, want unknown command", args, err)
+		}
 	}
 }
 
@@ -52,37 +40,34 @@ func TestServeRefusesBadSettings(t *testing.T) {
 	}
 }
 
-func TestKeySetAndDelete(t *testing.T) {
-	url, conn := pgtest.Schema(t)
-	dir := t.TempDir()
-	write := func(name, s string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	settings := map[string]string{
-		"GATEWAY_DATABASE_URL_FILE": write("db-url", url+"\n"),
-		"GATEWAY_SEAL_KEY_FILE":     write("seal", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))+"\n"),
-	}
-	env := func(k string) string { return settings[k] }
-	keyFile := write("key", "sk-litellm-cmd\n")
-	var out bytes.Buffer
-	if err := run(t.Context(), []string{"key", "set", "-email", "ana@example.com", "-key-file", keyFile}, env, &out, &out); err != nil {
+// The key table's settings: its connection is required, and a table the
+// gateway cannot read stops it at start, naming the table.
+func TestServeRefusesAKeyTableItCannotRead(t *testing.T) {
+	url, _ := pgtest.Schema(t)
+	dbURL := filepath.Join(t.TempDir(), "db-url")
+	if err := os.WriteFile(dbURL, []byte(url+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var n int
-	if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM llm_key WHERE email = 'ana@example.com'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("llm_key holds %d rows (%v)", n, err)
-	}
-	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com"}, env, &out, &out); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(t.Context(), []string{"key", "delete", "-email", "ana@example.com"}, env, &out, &out); err == nil {
-		t.Error("deleting a key that is gone succeeded")
-	}
-	if strings.Contains(out.String(), "sk-litellm-cmd") {
-		t.Errorf("the output carries the key: %s", out.String())
+	base := map[string]string{"GATEWAY_LLM_UPSTREAM": "http://litellm.example:4000", "GATEWAY_MULTICA_DATABASE_URL_FILE": dbURL}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"no key database": {map[string]string{}, "GATEWAY_KEYS_DATABASE_URL_FILE is required"},
+		"no such table": {map[string]string{"GATEWAY_KEYS_DATABASE_URL_FILE": dbURL, "GATEWAY_KEYS_TABLE": "admin.member_keys"},
+			"read the key table admin.member_keys (email, key)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := func(k string) string {
+				if v, ok := tc.env[k]; ok {
+					return v
+				}
+				return base[k]
+			}
+			err := run(t.Context(), nil, env, &bytes.Buffer{}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("serve = %v, want an error with %q", err, tc.want)
+			}
+		})
 	}
 }

@@ -9,6 +9,13 @@ Not released yet: it becomes `gateway/v0.1.0` with the manager's first
 version taken into the company (`gateway/v0.1.0`, cut on 2026-12-06 with a
 manager v0.2.0 that was never deployed, was withdrawn).
 
+- The members' keys come from a table an administrator keeps (email to
+  LiteLLM key), which the gateway reads read-only on every LLM call:
+  `GATEWAY_KEYS_DATABASE_URL_FILE`, `GATEWAY_KEYS_TABLE`,
+  `GATEWAY_KEYS_EMAIL_COLUMN`, `GATEWAY_KEYS_KEY_COLUMN`. Removed: the
+  gateway's own sealed key table and its migration, `GATEWAY_DATABASE_URL_FILE`,
+  `GATEWAY_SEAL_KEY_FILE`, and `sandbox-gateway key set` / `key delete`
+  (README, "The members' keys"). Nothing to migrate: no gateway was deployed.
 - An LLM call's audit line carries `content_type`, the answer's media type:
   `text/event-stream` shows a streamed answer.
 - `deploy/locked` maps members to GitLab users by username

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live check of the gateway on the host against the kind namespace's Multica
-# database and a fake LLM upstream (cmd/fake-llm). The key database is a
+# database and a fake LLM upstream (cmd/fake-llm). The key table is in a
 # schema of its own in the manager's dev database, dropped at the end.
 #
 #   gateway/scripts/live-check.sh TOKEN_FILE MEMBER_EMAIL
@@ -32,13 +32,15 @@ node=$(sed -E 's|.*@([^/]*)/.*|\1|' "$state/manager-db-url")
 sed -n 's/^DATABASE_URL=//p' "$state/backend.env" | sed "s|@multica-pg:5432|@$node|" >"$work/multica-url"
 mpsql "CREATE SCHEMA $schema"
 echo "$(cat "$state/manager-db-url")&search_path=$schema" >"$work/db-url"
-openssl rand -base64 32 >"$work/seal"
+# The administrator's key table (deploy/company/sql/llm-keys.sql), the key
+# on stdin, never in argv.
+mpsql "CREATE TABLE $schema.llm_key (email text NOT NULL, key text NOT NULL)"
 member_key="sk-live-check-$(openssl rand -hex 8)"
-echo "$member_key" >"$work/member-key"
-export GATEWAY_DATABASE_URL_FILE=$work/db-url GATEWAY_SEAL_KEY_FILE=$work/seal \
+printf "INSERT INTO $schema.llm_key VALUES ('%s', '%s');\n" "$member" "$member_key" |
+	kubectl --context kind-sandbox-dev -n multica-sandbox exec -i multica-pg-0 -- psql -U sandbox_manager -d sandbox_manager -qAt
+export GATEWAY_KEYS_DATABASE_URL_FILE=$work/db-url \
 	GATEWAY_MULTICA_DATABASE_URL_FILE=$work/multica-url GATEWAY_LISTEN=$gw \
 	GATEWAY_LLM_UPSTREAM=http://$up
-"$work/sandbox-gateway" key set -email "$member" -key-file "$work/member-key"
 
 "$work/fake-llm" -listen "$up" 2>"$work/upstream.log" &
 uppid=$!
