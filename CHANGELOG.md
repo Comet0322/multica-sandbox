@@ -139,6 +139,12 @@ deployment. Until then nothing here is tagged: two tags cut on the way
   now waits for its start timeout; an image that can never be pulled as named
   (`ErrImageNeverPull`, `InvalidImageName`, a pull the runtime answered
   `code = NotFound`) still breaks the pods at once.
+- **A removed workspace could stay draining forever.** Its drain waited for
+  every failure report Multica had not taken, which with Multica failing
+  them, or with `SANDBOX_POOL_RECONCILE_INTERVAL=0` after one failed send,
+  never ended: the workspace's runtime stayed registered. The drain now gives
+  up on those reports once its timeout (10 minutes) has passed a second time,
+  logs each, and disconnects the workspace.
 - **With pods from the sandbox service, one failed listing stayed the pods'
   problem.** The inventory and the dispatch page showed it until a new pod
   got ready, which with every warm pod ready could be never; the next

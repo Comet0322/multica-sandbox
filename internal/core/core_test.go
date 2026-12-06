@@ -205,10 +205,10 @@ func TestARemovedTenantDrainsAndIsClosed(t *testing.T) {
 }
 
 // A removed tenant whose drain timed out is closed only once the source took
-// the failure reports of the tasks the drain ended: once closed, it could
-// take none.
+// the failure reports of the tasks the drain ended (once closed, it could
+// take none), or a second drain timeout passed.
 func TestADrainWaitsForItsFailureReports(t *testing.T) {
-	r := newRig(t, core.Config{DrainTimeout: 10 * time.Millisecond}, tenant("A", policy.TenantSettings{}))
+	r := newRig(t, core.Config{DrainTimeout: 200 * time.Millisecond}, tenant("A", policy.TenantSettings{}))
 	r.pool.add("p1", "A")
 	r.source.add("A", "t1", "alice", 0)
 	r.dispatch()
@@ -228,6 +228,29 @@ func TestADrainWaitsForItsFailureReports(t *testing.T) {
 		_, _, closed := r.source.snapshot()
 		return slices.Equal(closed, []string{"A"})
 	})
+}
+
+// A drain does not wait forever for failure reports the source does not
+// take, sent again or not (reconciliation off): a second drain timeout
+// after the first, it gives up on them and closes the tenant.
+func TestADrainGivesUpOnFailureReportsAfterASecondTimeout(t *testing.T) {
+	r := newRig(t, core.Config{DrainTimeout: 20 * time.Millisecond}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.source.add("A", "t1", "alice", 0)
+	r.dispatch()
+	r.next("p1")
+	r.source.failWith(errors.New("upstream unavailable"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.core.SetTenants(ctx, nil)
+	r.wantFails("A t1 the workspace was removed from the sandbox pool while this task was running")
+	eventually(t, "A to be closed", func() bool {
+		_, _, closed := r.source.snapshot()
+		return slices.Equal(closed, []string{"A"})
+	})
+	if n := r.core.PendingFailReports(); n != 0 {
+		t.Fatalf("pending reports = %d after the drain gave up on them, want 0", n)
+	}
 }
 
 func TestATenantBackBeforeItsDrainEndedIsNotClosed(t *testing.T) {

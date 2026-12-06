@@ -11,7 +11,8 @@ import (
 // sends it after the write, then every reconciliation pass (ReconcileOnce)
 // sends it again, beside the lease reconciliation, while the source returns
 // an error. A report is sent by one goroutine at a time. A restarted core sends again the reports a previous
-// run left pending, once it knows its tenants.
+// run left pending, once it knows its tenants. A removed tenant's drain
+// gives up on its reports once its drain timeout passed twice.
 
 // report is a failure report the source has not taken.
 type report struct {
@@ -77,6 +78,21 @@ func (c *Core) retryFailures(ctx context.Context) {
 	reports := c.releaseLocked(false)
 	c.mu.Unlock()
 	c.sendReports(ctx, reports)
+}
+
+// dropReportsLocked gives up on a tenant's failure reports the source has
+// not taken. Callers hold c.mu.
+func (c *Core) dropReportsLocked(tenant string) {
+	for id, r := range c.failing {
+		if r.tenant != tenant {
+			continue
+		}
+		c.log.Warn("gave up failing task upstream: the removed workspace's drain timed out twice; it stays open in Multica until its own timeout",
+			"task_id", id, "workspace_id", tenant, "reason", r.reason)
+		delete(c.failing, id)
+		r.row.FailPending = false
+		c.saveTaskLocked(r.row)
+	}
 }
 
 // PendingFailReports counts the failure reports the source has not taken.

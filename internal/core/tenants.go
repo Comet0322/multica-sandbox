@@ -26,7 +26,8 @@ type TenantChanges struct {
 // SetTenants replaces the served tenants with list. A new tenant is claimed
 // from at once. A removed one is no longer claimed from; its leased tasks run
 // on, and once they ended, or DrainTimeout passed and their leases were
-// ended, the source is told to close it (Close). The drain runs until ctx
+// ended, and the source took their failure reports, or DrainTimeout passed
+// again, the source is told to close it (Close). The drain runs until ctx
 // ends. A tenant that comes back before its drain ended carries on as it was.
 func (c *Core) SetTenants(ctx context.Context, list []Tenant) TenantChanges {
 	var res TenantChanges
@@ -100,13 +101,16 @@ func (c *Core) tenantBusyLocked(id string) bool {
 }
 
 // drainFrom waits for the work of a tenant removed as removal number gen to
-// end, then tells the source to close it. It stops without touching anything
-// once the tenant is served again or removed anew (gen moved on).
+// end, then tells the source to close it. Once DrainTimeout passed it ends
+// the tenant's leases, and once it passed again it gives up on the failure
+// reports the source has not taken. It stops without touching anything once
+// the tenant is served again or removed anew (gen moved on).
 func (c *Core) drainFrom(ctx context.Context, rec *tenant, gen int) {
 	timeout := time.NewTimer(c.cfg.DrainTimeout)
 	defer timeout.Stop()
 	tick := time.NewTicker(c.cfg.DrainPoll)
 	defer tick.Stop()
+	leasesEnded := false
 	for {
 		c.mu.Lock()
 		current := rec.removed && rec.drainGen == gen
@@ -124,7 +128,17 @@ func (c *Core) drainFrom(ctx context.Context, rec *tenant, gen int) {
 			return
 		case <-tick.C:
 		case <-timeout.C:
+			if leasesEnded {
+				c.mu.Lock()
+				if rec.removed && rec.drainGen == gen {
+					c.dropReportsLocked(rec.id)
+				}
+				c.mu.Unlock()
+				continue
+			}
 			c.endDrainingLeases(ctx, rec)
+			leasesEnded = true
+			timeout.Reset(c.cfg.DrainTimeout)
 		}
 	}
 	c.mu.Lock()
