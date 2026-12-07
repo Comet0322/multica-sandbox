@@ -187,7 +187,7 @@ func (s *Source) listWorkspaces(ctx context.Context) ([]WorkspaceConfig, error) 
 	}
 	out := make([]WorkspaceConfig, 0, len(listed))
 	for _, w := range listed {
-		out = append(out, WorkspaceConfig{WorkspaceID: w.ID, Slug: w.Slug, RuntimeName: s.defaultName()})
+		out = append(out, WorkspaceConfig{WorkspaceID: w.ID, Name: w.Name, Slug: w.Slug, RuntimeName: s.defaultName()})
 	}
 	return out, nil
 }

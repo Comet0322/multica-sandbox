@@ -125,10 +125,12 @@ func (c *Client) AdoptHeaders(headers map[string]string) {
 	}
 }
 
-// ListedWorkspace is a workspace the bot account belongs to. The daemon
-// listing carries no slug; the member listing does.
+// ListedWorkspace is a workspace the bot account belongs to. Both listings
+// carry its name; the daemon listing carries no slug, the member listing
+// does.
 type ListedWorkspace struct {
 	ID   string `json:"id"`
+	Name string `json:"name"`
 	Slug string `json:"slug"`
 }
 

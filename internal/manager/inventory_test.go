@@ -205,3 +205,71 @@ func TestUnchangedSyncLogsNoReload(t *testing.T) {
 		t.Fatalf("a real change is logged: %d lines", n)
 	}
 }
+
+// workspaceNamed is the inventory's entry for a served workspace.
+func workspaceNamed(t *testing.T, inv manager.Inventory, id string) manager.WorkspaceInfo {
+	t.Helper()
+	for _, w := range inv.Workspaces {
+		if w.WorkspaceID == id {
+			return w
+		}
+	}
+	t.Fatalf("workspace %s is not in the inventory: %+v", id, inv.Workspaces)
+	return manager.WorkspaceInfo{}
+}
+
+// The inventory and the dispatch page name a workspace as Multica does, and
+// keep the runtime name members see apart.
+func TestInventoryNamesAWorkspaceByItsMulticaName(t *testing.T) {
+	t.Parallel()
+	up := newSyncMultica(t, wsA)
+	up.setName(wsA, "Acme Platform")
+	h := newSyncHarness(t, up)
+	if _, err := h.pool.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w := workspaceNamed(t, h.inventory(), wsA); w.Name != "Acme Platform" || w.RuntimeName != "Pool" {
+		t.Fatalf("inventory names the workspace %q with runtime %q, want %q and %q", w.Name, w.RuntimeName, "Acme Platform", "Pool")
+	}
+	v := h.dispatchView()
+	if len(v.Workspaces) != 1 || v.Workspaces[0].Name != "Acme Platform" || v.Workspaces[0].RuntimeName != "Pool" {
+		t.Fatalf("dispatch view names %+v, want Acme Platform with runtime Pool", v.Workspaces)
+	}
+}
+
+// A workspace renamed upstream shows its new name after the next sync, which
+// is no change to its settings.
+func TestSyncShowsARenamedWorkspace(t *testing.T) {
+	t.Parallel()
+	up := newSyncMultica(t, wsA)
+	up.setName(wsA, "Acme")
+	h := newSyncHarness(t, up)
+	if _, err := h.pool.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	up.setName(wsA, "Acme Renamed")
+	if got := workspaceNamed(t, h.inventory(), wsA).Name; got != "Acme" {
+		t.Fatalf("named %q before the sync, want Acme", got)
+	}
+	res, err := h.pool.Sync(context.Background())
+	if err != nil || len(res.Added)+len(res.Removed)+len(res.Updated)+len(res.Unapplied) != 0 {
+		t.Fatalf("sync after a rename: %+v, %v", res, err)
+	}
+	if w := workspaceNamed(t, h.inventory(), wsA); w.Name != "Acme Renamed" || w.RuntimeName != "Pool" {
+		t.Fatalf("after the rename: name %q, runtime name %q", w.Name, w.RuntimeName)
+	}
+}
+
+// A server that lists no name leaves the runtime name to stand for it.
+func TestInventoryFallsBackToTheRuntimeNameWithoutAWorkspaceName(t *testing.T) {
+	t.Parallel()
+	up := newSyncMultica(t, wsA)
+	up.setName(wsA, "")
+	h := newSyncHarness(t, up)
+	if _, err := h.pool.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w := workspaceNamed(t, h.inventory(), wsA); w.Name != "Pool" || w.RuntimeName != "Pool" {
+		t.Fatalf("name %q, runtime name %q, want both Pool", w.Name, w.RuntimeName)
+	}
+}

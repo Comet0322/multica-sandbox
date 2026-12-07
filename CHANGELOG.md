@@ -111,6 +111,12 @@ The manager on the sandbox service v0.3.0 for what it is built for
   sent to the next leader; a call that comes while it steps down waits for
   that leader. The handover itself is not delayed. v0.1.0 has the same
   fault.
+- **The inventory and the dispatch page name a workspace by its name in
+  Multica.** They showed the manager's runtime name for every workspace
+  (the page, with no slug, showed the same name on every row). `name` is now
+  the workspace's name, taken from the listing and updated by the next sync
+  after a rename; the runtime name is `runtime_name`. Against a server that
+  lists no names, `name` is the runtime name.
 
 ### Migration
 

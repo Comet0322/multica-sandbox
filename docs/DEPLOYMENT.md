@@ -821,7 +821,7 @@ The admin listener serves, read-only:
   `initiators`, `created_at`, `last_seen`, `hold_until`,
   `hold_remaining_seconds`, `idle_since` and `reason` (why a failed pod
   failed, or why a starting pod still waits); and each workspace (`workspaces`,
-  then `draining`) with its `slug`, `name`, `leased`, `quota`,
+  then `draining`) with its `slug`, `name` (its name in Multica), `runtime_name`, `leased`, `quota`,
   `hold_timeout`, `guarantee`, `lending_limit`, `guarantee_in_effect`, `weight`,
   `occupied_pods`, `holding_pods`, `idle_pods`, `target_pods`, `queued` and
   `upstream` (its latest claim or heartbeat to Multica).

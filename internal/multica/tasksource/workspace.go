@@ -16,6 +16,9 @@ import (
 // that PAT.
 type WorkspaceConfig struct {
 	WorkspaceID string
+	// Name is the workspace's name in Multica, as the listing gives it; empty
+	// when the server does not give one.
+	Name string
 	// RuntimeName is the runtime name members see in this workspace.
 	RuntimeName string
 	// Quota is the most pods the workspace's running tasks may occupy at
@@ -59,12 +62,13 @@ func (w WorkspaceConfig) Settings() policy.TenantSettings {
 	return policy.TenantSettings{Quota: w.Quota, HoldTimeout: w.HoldTimeout, Guarantee: w.Guarantee, LendingLimit: w.LendingLimit, Weight: w.Weight}
 }
 
-// setSettings takes next's slug and settings, the ones a reload may change
-// while the workspace is served, and reports whether a setting changed.
+// setSettings takes next's name, slug and settings, the ones a reload may
+// change while the workspace is served, and reports whether a setting
+// changed. A rename is not a setting.
 func (w *WorkspaceConfig) setSettings(next WorkspaceConfig) bool {
 	changed := w.Quota != next.Quota || !equalDuration(w.HoldTimeout, next.HoldTimeout) ||
 		w.Guarantee != next.Guarantee || w.LendingLimit != next.LendingLimit || w.Weight != next.Weight
-	w.Slug, w.Quota, w.HoldTimeout = next.Slug, next.Quota, next.HoldTimeout
+	w.Name, w.Slug, w.Quota, w.HoldTimeout = next.Name, next.Slug, next.Quota, next.HoldTimeout
 	w.Guarantee, w.LendingLimit, w.Weight = next.Guarantee, next.LendingLimit, next.Weight
 	return changed
 }

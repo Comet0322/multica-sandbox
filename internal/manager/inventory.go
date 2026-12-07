@@ -12,9 +12,13 @@ import (
 type WorkspaceInfo struct {
 	WorkspaceID string `json:"workspace_id"`
 	// Slug is empty until an overrides file asks for slugs.
-	Slug   string `json:"slug,omitempty"`
-	Name   string `json:"name"`
-	Leased int    `json:"leased"`
+	Slug string `json:"slug,omitempty"`
+	// Name is the workspace's name in Multica; the runtime name when the
+	// server gives none.
+	Name string `json:"name"`
+	// RuntimeName is the runtime name members see in the workspace.
+	RuntimeName string `json:"runtime_name"`
+	Leased      int    `json:"leased"`
 	// Quota is 0 when the workspace has no cap.
 	Quota int `json:"quota"`
 	// HoldTimeout is the setting in effect, the pool default or the
@@ -136,8 +140,12 @@ func (m *Manager) workspaceInfo(ws tasksource.WorkspaceView, leased map[string]i
 	}
 	id := ws.Config.WorkspaceID
 	s := shares[id]
+	name := ws.Config.Name
+	if name == "" {
+		name = ws.Config.RuntimeName
+	}
 	return WorkspaceInfo{
-		WorkspaceID: id, Slug: ws.Config.Slug, Name: ws.Config.RuntimeName,
+		WorkspaceID: id, Slug: ws.Config.Slug, Name: name, RuntimeName: ws.Config.RuntimeName,
 		Leased: leased[id], Quota: ws.Config.Quota, Upstream: ws.Upstream, HoldTimeout: hold.String(),
 		Guarantee: ws.Config.Guarantee, LendingLimit: ws.Config.LendingLimit, GuaranteeInEffect: s.GuaranteeInEffect, Weight: max(ws.Config.Weight, 1),
 		OccupiedPods: s.Occupied, HoldingPods: s.Holding, IdlePods: s.Idle, TargetPods: s.Target, Queued: s.Queued,

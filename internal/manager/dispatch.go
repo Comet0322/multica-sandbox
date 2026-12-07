@@ -72,7 +72,10 @@ type DispatchPool struct {
 type DispatchWorkspace struct {
 	WorkspaceID string `json:"workspace_id"`
 	Slug        string `json:"slug,omitempty"`
+	// Name is the workspace's name in Multica, RuntimeName the runtime name
+	// members see in it (see WorkspaceInfo).
 	Name        string `json:"name"`
+	RuntimeName string `json:"runtime_name"`
 	Draining    bool   `json:"draining,omitempty"`
 	// Guarantee is as configured, GuaranteeInEffect scaled to the live pods.
 	Guarantee         int `json:"guarantee"`
@@ -206,7 +209,7 @@ func dispatchView(inv Inventory, tasks map[string][]DispatchTask, now time.Time)
 	}
 	add := func(ws WorkspaceInfo, draining bool) {
 		w := DispatchWorkspace{
-			WorkspaceID: ws.WorkspaceID, Slug: ws.Slug, Name: ws.Name, Draining: draining,
+			WorkspaceID: ws.WorkspaceID, Slug: ws.Slug, Name: ws.Name, RuntimeName: ws.RuntimeName, Draining: draining,
 			Guarantee: ws.Guarantee, GuaranteeInEffect: ws.GuaranteeInEffect, Weight: ws.Weight, Quota: ws.Quota,
 			TargetPods: ws.TargetPods, OccupiedPods: ws.OccupiedPods, HoldingPods: ws.HoldingPods, IdlePods: ws.IdlePods,
 			Leased: ws.Leased, Queued: ws.Queued,

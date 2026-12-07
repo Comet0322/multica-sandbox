@@ -238,7 +238,7 @@ function el(tag, attrs, ...kids) {
 	return n;
 }
 
-function label(w) { return w.slug || w.name || w.workspace_id.slice(0, 8); }
+function label(w) { return w.name || w.slug || w.workspace_id.slice(0, 8); }
 function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 // shortID is the end of an ID: task IDs are time-ordered, so they share
 // their start.

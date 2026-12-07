@@ -35,6 +35,10 @@ type syncMultica struct {
 	mu sync.Mutex
 	// workspaces is what the account belongs to.
 	workspaces []string
+	// names is the name the listing gives a workspace; one not in it is
+	// named "ws " and the ID's first four characters, and an empty name is
+	// left out, as by an older server.
+	names map[string]string
 	// listStatus, when non-zero, makes the listing answer with that status.
 	listStatus int
 	// noDaemonList makes /api/daemon/workspaces answer 404, as an older server.
@@ -114,7 +118,15 @@ func (m *syncMultica) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		list := []map[string]any{}
 		for _, id := range m.workspaces {
-			list = append(list, map[string]any{"id": id, "name": "ws " + id[:4]})
+			name, ok := m.names[id]
+			if !ok {
+				name = "ws " + id[:4]
+			}
+			entry := map[string]any{"id": id}
+			if name != "" {
+				entry["name"] = name
+			}
+			list = append(list, entry)
 		}
 		writeJSON(w, list)
 	case r.URL.Path == "/api/daemon/register":
@@ -161,6 +173,16 @@ func (m *syncMultica) setWorkspaces(ids ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.workspaces = ids
+}
+
+// setName renames a workspace upstream.
+func (m *syncMultica) setName(id, name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.names == nil {
+		m.names = map[string]string{}
+	}
+	m.names[id] = name
 }
 
 func (m *syncMultica) setListStatus(status int) {
