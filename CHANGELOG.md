@@ -25,6 +25,8 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-07
+
 The manager on the sandbox service v0.3.0 for what it is built for
 (`.scratch/v0.2.0-sandbox-service/plan.md`, ADR 0011).
 
@@ -114,6 +116,23 @@ The manager on the sandbox service v0.3.0 for what it is built for
 
 - None. The dispatch record's held pods are read as paused sandboxes (a
   v0.1.0 record's are paused on takeover); its idle pods keep running.
+
+### Pins
+
+- Multica fork: `738d38669` (`security/v0.11.0`), unchanged from v0.1.0.
+- Go: `go 1.26.10`, toolchain `go1.27.4`; images built with
+  `golang:1.27.4-alpine`. Unchanged from v0.1.0.
+
+### Compatibility
+
+- Multica v0.11.0 backend.
+- sandbox service **v0.3.0**: scenarios, failover and company pass against
+  it; a held pod is a paused sandbox there, so this version needs the
+  sandbox service.
+- The release check (docs/RELEASE.md): see the tag's message.
+- Security scan of the release (working tree, as the company's scanner):
+  `.scratch/v0.2.0-sandbox-service/security-scan-2026-12-07.md`.
+- sandbox gateway `gateway/v0.1.0`.
 
 ### Deploying
 
@@ -352,6 +371,7 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.0.1
