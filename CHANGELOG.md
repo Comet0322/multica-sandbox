@@ -25,6 +25,28 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-07
+
+### Fixed
+
+- **The inventory and the dispatch page name a workspace by its name in
+  Multica.** They showed the manager's runtime name for every workspace
+  (the page, with no slug, showed the same name on every row). `name` is now
+  the workspace's name, taken from the listing and updated by the next sync
+  after a rename; the runtime name is `runtime_name`. Against a server that
+  lists no names, `name` is the runtime name.
+
+### Pins, Migration, Compatibility
+
+- As v0.2.0: no migration; Multica v0.11.0 and sandbox service v0.3.0.
+- The release check: see the tag's message.
+
+### Deploying
+
+- `/v1/inventory` and `/v1/dispatch`: a workspace's `name` is now its
+  name in Multica; whatever read the runtime name from `name` reads
+  `runtime_name`.
+
 ## [v0.2.0] - 2026-12-07
 
 The manager on the sandbox service v0.3.0 for what it is built for
@@ -111,12 +133,6 @@ The manager on the sandbox service v0.3.0 for what it is built for
   sent to the next leader; a call that comes while it steps down waits for
   that leader. The handover itself is not delayed. v0.1.0 has the same
   fault.
-- **The inventory and the dispatch page name a workspace by its name in
-  Multica.** They showed the manager's runtime name for every workspace
-  (the page, with no slug, showed the same name on every row). `name` is now
-  the workspace's name, taken from the listing and updated by the next sync
-  after a rename; the runtime name is `runtime_name`. Against a server that
-  lists no names, `name` is the runtime name.
 
 ### Migration
 
@@ -377,7 +393,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...HEAD
+[v0.2.1]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/Comet0322/multica-sandbox/releases/tag/v0.0.1
