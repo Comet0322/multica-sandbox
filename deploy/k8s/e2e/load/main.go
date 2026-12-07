@@ -203,7 +203,7 @@ func report(args []string) error {
 		return err
 	}
 	summary := Summary(v)
-	if err := os.WriteFile(filepath.Join(*out, "criteria.txt"), []byte(summary), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(*out, "criteria.txt"), []byte(summary), 0o600); err != nil {
 		return err
 	}
 	fmt.Print(summary)

@@ -3,9 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"html"
-	"html/template"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -105,8 +104,52 @@ func trimNum(v float64) string {
 	}
 }
 
-// SVG renders the chart and its legend.
-func (c Chart) SVG() template.HTML {
+// The chart as data for the "chart" template: every number already
+// formatted, so the template only places it.
+type chartView struct {
+	ID, Title, Data string
+	Empty           bool
+	W, H            int
+	Bands           []bandView
+	YTicks          []ruled
+	XTicks          []svgText
+	Axis            svgLine
+	XLabel          svgText
+	YLabel          svgText // Y is the translate's y; the label is rotated
+	Paths           []pathView
+	Refs, Marks     []ruled
+	Cross           svgLine
+	Legend          []Series
+}
+
+type svgLine struct{ X1, X2, Y1, Y2 string }
+
+type svgText struct{ X, Y, Text string }
+
+// ruled is a line and its label: a grid tick, a reference line, an event.
+type ruled struct {
+	Line svgLine
+	Text svgText
+}
+
+type bandView struct {
+	Class, X, Y, W, H, Title string
+	Label                    *svgText
+}
+
+// pathView is a stacked area or a line, with its dots when it has few points.
+type pathView struct {
+	Class  string
+	Slot   int
+	D      string
+	Dashed bool
+	Dots   [][2]string
+}
+
+func f1(v float64) string { return fmt.Sprintf("%.1f", v) }
+
+// view lays the chart out.
+func (c Chart) view() chartView {
 	if c.W == 0 {
 		c.W = 900
 	}
@@ -137,10 +180,10 @@ func (c Chart) SVG() template.HTML {
 	for _, h := range c.HLines {
 		ymax = math.Max(ymax, h.Y)
 	}
-	var b strings.Builder
+	v := chartView{ID: c.ID, Title: c.Title, W: c.W, H: c.H, Legend: c.Series}
 	if math.IsInf(xmin, 1) {
-		fmt.Fprintf(&b, `<p class="empty">%s: no data</p>`, html.EscapeString(c.Title))
-		return template.HTML(b.String())
+		v.Empty = true
+		return v
 	}
 	if ymax <= ymin {
 		ymax = ymin + 1
@@ -152,6 +195,7 @@ func (c Chart) SVG() template.HTML {
 	pw, ph := float64(c.W-padL-padR), float64(c.H-padT-padB)
 	sx := func(x float64) float64 { return padL + (x-xmin)/(xmax-xmin)*pw }
 	sy := func(y float64) float64 { return padT + ph - (y-ymin)/(ymax-ymin)*ph }
+	top, bottom, left, right := strconv.Itoa(padT), f1(padT+ph), strconv.Itoa(padL), f1(padL+pw)
 
 	data := map[string]any{"xfmt": c.XFmt, "x0": xmin, "x1": xmax, "l": padL, "w": pw}
 	var js []map[string]any
@@ -160,35 +204,31 @@ func (c Chart) SVG() template.HTML {
 	}
 	data["series"] = js
 	raw, _ := json.Marshal(data)
+	v.Data = string(raw)
 
-	fmt.Fprintf(&b, `<figure class="chart" id="%s"><figcaption>%s</figcaption>`, c.ID, html.EscapeString(c.Title))
-	fmt.Fprintf(&b, `<svg viewBox="0 0 %d %d" role="img" aria-label="%s" data-chart='%s'>`, c.W, c.H, html.EscapeString(c.Title), html.EscapeString(string(raw)))
 	for _, bd := range c.Bands {
 		x0, x1 := sx(math.Max(bd.From, xmin)), sx(math.Min(bd.Until, xmax))
 		if x1 <= x0 {
 			continue
 		}
-		cls := "band"
+		b := bandView{Class: "band", X: f1(x0), Y: top, W: f1(x1 - x0), H: f1(ph), Title: bd.Label}
 		if bd.Gap {
-			cls = "gap"
+			b.Class = "gap"
+		} else if bd.Label != "" {
+			b.Label = &svgText{X: f1(x0 + 3), Y: strconv.Itoa(padT + 10), Text: bd.Label}
 		}
-		fmt.Fprintf(&b, `<rect class="%s" x="%.1f" y="%d" width="%.1f" height="%.1f"><title>%s</title></rect>`, cls, x0, padT, x1-x0, ph, html.EscapeString(bd.Label))
-		if !bd.Gap && bd.Label != "" {
-			fmt.Fprintf(&b, `<text class="bandlabel" x="%.1f" y="%d">%s</text>`, x0+3, padT+10, html.EscapeString(bd.Label))
-		}
+		v.Bands = append(v.Bands, b)
 	}
 	for _, t := range niceTicks(ymin, ymax, 5) {
 		y := sy(t)
-		fmt.Fprintf(&b, `<line class="grid" x1="%d" x2="%.1f" y1="%.1f" y2="%.1f"/><text class="tick" x="%d" y="%.1f" text-anchor="end">%s</text>`,
-			padL, padL+pw, y, y, padL-6, y+4, trimNum(t))
+		v.YTicks = append(v.YTicks, ruled{svgLine{left, right, f1(y), f1(y)}, svgText{strconv.Itoa(padL - 6), f1(y + 4), trimNum(t)}})
 	}
 	for _, t := range niceTicks(xmin, xmax, 8) {
-		x := sx(t)
-		fmt.Fprintf(&b, `<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`, x, padT+ph+16, fmtX(c.XFmt, t))
+		v.XTicks = append(v.XTicks, svgText{f1(sx(t)), f1(padT + ph + 16), fmtX(c.XFmt, t)})
 	}
-	fmt.Fprintf(&b, `<line class="axis" x1="%d" x2="%.1f" y1="%.1f" y2="%.1f"/>`, padL, padL+pw, padT+ph, padT+ph)
-	fmt.Fprintf(&b, `<text class="axislabel" x="%.1f" y="%d" text-anchor="middle">%s</text>`, padL+pw/2, c.H-2, html.EscapeString(c.XLabel))
-	fmt.Fprintf(&b, `<text class="axislabel" transform="translate(12 %.1f) rotate(-90)" text-anchor="middle">%s</text>`, padT+ph/2, html.EscapeString(c.YLabel))
+	v.Axis = svgLine{left, right, bottom, bottom}
+	v.XLabel = svgText{f1(padL + pw/2), strconv.Itoa(c.H - 2), c.XLabel}
+	v.YLabel = svgText{"12", f1(padT + ph/2), c.YLabel}
 
 	if c.Stacked {
 		for i := len(ys) - 1; i >= 0; i-- {
@@ -207,7 +247,7 @@ func (c Chart) SVG() template.HTML {
 				}
 				fmt.Fprintf(&path, "L%.1f %.1f ", sx(s.X[j]), sy(lo))
 			}
-			fmt.Fprintf(&b, `<path class="area s%d" d="%sZ"/>`, s.Slot, path.String())
+			v.Paths = append(v.Paths, pathView{Class: "area", Slot: s.Slot, D: path.String() + "Z"})
 		}
 	} else {
 		for _, s := range ys {
@@ -221,24 +261,20 @@ func (c Chart) SVG() template.HTML {
 				fmt.Fprintf(&path, "%s%.1f %.1f ", map[bool]string{true: "L", false: "M"}[pen], sx(s.X[j]), sy(s.Y[j]))
 				pen = true
 			}
-			dash := ""
-			if s.Dashed {
-				dash = ` stroke-dasharray="5 4"`
-			}
-			fmt.Fprintf(&b, `<path class="line s%d" d="%s"%s/>`, s.Slot, path.String(), dash)
+			p := pathView{Class: "line", Slot: s.Slot, D: path.String(), Dashed: s.Dashed}
 			if len(s.X) <= 12 {
 				for j := range s.X {
 					if !math.IsNaN(s.Y[j]) {
-						fmt.Fprintf(&b, `<circle class="dot s%d" cx="%.1f" cy="%.1f" r="4"/>`, s.Slot, sx(s.X[j]), sy(s.Y[j]))
+						p.Dots = append(p.Dots, [2]string{f1(sx(s.X[j])), f1(sy(s.Y[j]))})
 					}
 				}
 			}
+			v.Paths = append(v.Paths, p)
 		}
 	}
 	for _, h := range c.HLines {
 		y := sy(h.Y)
-		fmt.Fprintf(&b, `<line class="ref" x1="%d" x2="%.1f" y1="%.1f" y2="%.1f"/><text class="reflabel" x="%.1f" y="%.1f" text-anchor="end">%s</text>`,
-			padL, padL+pw, y, y, padL+pw-4, y-4, html.EscapeString(h.Label))
+		v.Refs = append(v.Refs, ruled{svgLine{left, right, f1(y), f1(y)}, svgText{f1(padL + pw - 4), f1(y - 4), h.Label}})
 	}
 	for i, m := range c.Marks {
 		if m.X < xmin || m.X > xmax {
@@ -246,17 +282,28 @@ func (c Chart) SVG() template.HTML {
 		}
 		// Labels step down in turn: events often come seconds apart.
 		x := sx(m.X)
-		fmt.Fprintf(&b, `<line class="mark" x1="%.1f" x2="%.1f" y1="%d" y2="%.1f"/><text class="marklabel" x="%.1f" y="%d">%s</text>`,
-			x, x, padT, padT+ph, x+3, padT+24+14*(i%3), html.EscapeString(m.Label))
+		v.Marks = append(v.Marks, ruled{svgLine{f1(x), f1(x), top, bottom}, svgText{f1(x + 3), strconv.Itoa(padT + 24 + 14*(i%3)), m.Label}})
 	}
-	fmt.Fprintf(&b, `<line class="cross" x1="0" x2="0" y1="%d" y2="%.1f" visibility="hidden"/>`, padT, padT+ph)
-	b.WriteString(`</svg><div class="legend">`)
-	for _, s := range c.Series {
-		fmt.Fprintf(&b, `<span><i class="sw s%d%s"></i>%s</span>`, s.Slot, map[bool]string{true: " dashed", false: ""}[s.Dashed], html.EscapeString(s.Name))
-	}
-	b.WriteString(`</div></figure>`)
-	return template.HTML(b.String())
+	v.Cross = svgLine{"0", "0", top, bottom}
+	return v
 }
+
+// chartTmpl draws a chartView; the page template includes it.
+const chartTmpl = `{{define "chart"}}{{if .Empty}}<p class="empty">{{.Title}}: no data</p>{{else -}}
+<figure class="chart" id="{{.ID}}"><figcaption>{{.Title}}</figcaption><svg viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Title}}" data-chart='{{.Data}}'>
+{{- range .Bands}}<rect class="{{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Title}}</title></rect>
+{{- with .Label}}<text class="bandlabel" x="{{.X}}" y="{{.Y}}">{{.Text}}</text>{{end}}{{end}}
+{{- range .YTicks}}<line class="grid" x1="{{.Line.X1}}" x2="{{.Line.X2}}" y1="{{.Line.Y1}}" y2="{{.Line.Y2}}"/><text class="tick" x="{{.Text.X}}" y="{{.Text.Y}}" text-anchor="end">{{.Text.Text}}</text>{{end}}
+{{- range .XTicks}}<text class="tick" x="{{.X}}" y="{{.Y}}" text-anchor="middle">{{.Text}}</text>{{end}}
+{{- with .Axis}}<line class="axis" x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y1}}" y2="{{.Y2}}"/>{{end}}
+{{- with .XLabel}}<text class="axislabel" x="{{.X}}" y="{{.Y}}" text-anchor="middle">{{.Text}}</text>{{end}}
+{{- with .YLabel}}<text class="axislabel" transform="translate({{.X}} {{.Y}}) rotate(-90)" text-anchor="middle">{{.Text}}</text>{{end}}
+{{- range .Paths}}<path class="{{.Class}} s{{.Slot}}" d="{{.D}}"{{if .Dashed}} stroke-dasharray="5 4"{{end}}/>
+{{- $slot := .Slot}}{{range .Dots}}<circle class="dot s{{$slot}}" cx="{{index . 0}}" cy="{{index . 1}}" r="4"/>{{end}}{{end}}
+{{- range .Refs}}<line class="ref" x1="{{.Line.X1}}" x2="{{.Line.X2}}" y1="{{.Line.Y1}}" y2="{{.Line.Y2}}"/><text class="reflabel" x="{{.Text.X}}" y="{{.Text.Y}}" text-anchor="end">{{.Text.Text}}</text>{{end}}
+{{- range .Marks}}<line class="mark" x1="{{.Line.X1}}" x2="{{.Line.X2}}" y1="{{.Line.Y1}}" y2="{{.Line.Y2}}"/><text class="marklabel" x="{{.Text.X}}" y="{{.Text.Y}}">{{.Text.Text}}</text>{{end}}
+{{- with .Cross}}<line class="cross" x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y1}}" y2="{{.Y2}}" visibility="hidden"/>{{end -}}
+</svg><div class="legend">{{range .Legend}}<span><i class="sw s{{.Slot}}{{if .Dashed}} dashed{{end}}"></i>{{.Name}}</span>{{end}}</div></figure>{{end}}{{end}}`
 
 // stack turns layers into cumulative tops; the layers share X.
 func stack(ss []Series) []Series {

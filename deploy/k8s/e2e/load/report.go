@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -54,22 +53,11 @@ type page struct {
 	Waits                                      []WaitStats
 	Steps                                      []StepStats
 	Counts                                     map[string]int
-	Charts                                     []template.HTML
-	Panels                                     []template.HTML
-	Cumulative                                 []template.HTML
-	StepCharts                                 []template.HTML
+	Charts                                     []chartView
+	Panels                                     []chartView
+	Cumulative                                 []chartView
+	StepCharts                                 []chartView
 	Notes                                      []string
-	SeriesCSS                                  template.CSS
-}
-
-// seriesCSS colours each series slot from its CSS variable.
-func seriesCSS() template.CSS {
-	var b strings.Builder
-	for i := range 9 {
-		fmt.Fprintf(&b, ".line.s%[1]d{stroke:var(--series-%[1]d)}.sw.s%[1]d.dashed{border-color:var(--series-%[1]d)}"+
-			".area.s%[1]d,.dot.s%[1]d{fill:var(--series-%[1]d)}.sw.s%[1]d{background:var(--series-%[1]d)}\n", i)
-	}
-	return template.CSS(b.String())
 }
 
 // Report writes the HTML report.
@@ -117,8 +105,7 @@ func Report(h *History, v Verdict, w io.Writer) error {
 	}
 	pg := page{Title: "Load: " + h.P.Name, Profile: h.P.Name, Description: h.P.Description, Mode: h.P.Mode,
 		Started: time.Unix(int64(h.Run.T0), 0).UTC().Format(time.RFC3339), Duration: secs(h.Run.End - h.Run.T0),
-		Pass: v.Pass, Criteria: v.Criteria, Waits: v.Waits, Steps: v.Steps, Counts: v.Counts, Notes: v.Notes,
-		SeriesCSS: seriesCSS()}
+		Pass: v.Pass, Criteria: v.Criteria, Waits: v.Waits, Steps: v.Steps, Counts: v.Counts, Notes: v.Notes}
 
 	occ := Chart{ID: "occupied", Title: "Pods occupied per workspace (running, held, idle), stacked", XLabel: "time since start (m:ss)",
 		YLabel: "pods", Stacked: true, Bands: bands, Marks: marks, XFmt: "time",
@@ -129,7 +116,7 @@ func Report(h *History, v Verdict, w io.Writer) error {
 		occ.Series = append(occ.Series, Series{Name: g.Name, X: xs, Y: sum(g, func(w WSample) int { return w.Occ }), Slot: g.Slot})
 		queue.Series = append(queue.Series, Series{Name: g.Name, X: xs, Y: sum(g, func(w WSample) int { return w.Queued }), Slot: g.Slot})
 	}
-	pg.Charts = append(pg.Charts, occ.SVG(), queue.SVG())
+	pg.Charts = append(pg.Charts, occ.view(), queue.view())
 
 	// Occupied against the calculator's entitlement and the manager's own
 	// target, per workspace.
@@ -149,7 +136,7 @@ func Report(h *History, v Verdict, w io.Writer) error {
 				{Name: "calculator", X: e.T, Y: e.E, Slot: 0, Dashed: true},
 				{Name: "manager target", X: xs, Y: sum(g, func(w WSample) int { return w.Target }), Slot: 0},
 			}}
-		pg.Panels = append(pg.Panels, c.SVG())
+		pg.Panels = append(pg.Panels, c.view())
 	}
 
 	// Cumulative arrived, claimed and ended, per workspace group.
@@ -170,7 +157,7 @@ func Report(h *History, v Verdict, w io.Writer) error {
 		c := Chart{ID: "cum-" + g.Name, Title: "Workspace " + g.Name + ": tasks queued, claimed, ended (cumulative)",
 			XLabel: "time since start (m:ss)", YLabel: "tasks", W: 440, H: 220, Marks: marks, XFmt: "time",
 			Series: []Series{cumulative("queued", arr, 1), cumulative("claimed", clm, 2), cumulative("ended", end, 3)}}
-		pg.Cumulative = append(pg.Cumulative, c.SVG())
+		pg.Cumulative = append(pg.Cumulative, c.view())
 	}
 
 	// Wait distribution (queued to claimed) per group, as a CDF.
@@ -195,7 +182,7 @@ func Report(h *History, v Verdict, w io.Writer) error {
 		s.X, s.Y = append(s.X, ws[len(ws)-1]), append(s.Y, 1)
 		cdf.Series = append(cdf.Series, s)
 	}
-	pg.Charts = append(pg.Charts, cdf.SVG())
+	pg.Charts = append(pg.Charts, cdf.view())
 
 	if len(v.Steps) > 0 {
 		pg.StepCharts = stepCharts(h, v)
@@ -212,7 +199,7 @@ func cumulative(name string, ts []float64, slot int) Series {
 	return s
 }
 
-func stepCharts(h *History, v Verdict) []template.HTML {
+func stepCharts(h *History, v Verdict) []chartView {
 	dim := "step"
 	if h.P.Steps.Dimension != "" {
 		dim = "step (" + h.P.Steps.Dimension + ")"
@@ -263,19 +250,20 @@ func stepCharts(h *History, v Verdict) []template.HTML {
 				{Name: "inventory", X: x, Y: col(func(s StepStats) float64 { return s.InvP95 }), Slot: 2},
 			}},
 	}
-	var out []template.HTML
+	var out []chartView
 	for _, c := range charts {
 		c.XLabel, c.Marks, c.YMin, c.W, c.H = dim, marks, &zero, 440, 240
-		out = append(out, c.SVG())
+		out = append(out, c.view())
 	}
 	return out
 }
 
-var pageTmpl = template.Must(template.New("page").Funcs(template.FuncMap{
+var pageTmpl = template.Must(template.Must(template.New("page").Funcs(template.FuncMap{
 	"secs": secs, "num": trimNum,
-	"pct": func(f float64) string { return fmt.Sprintf("%.0f%%", 100*f) },
-	"ms":  func(f float64) string { return trimNum(1000 * f) },
-}).Parse(`<!doctype html>
+	"pct":   func(f float64) string { return fmt.Sprintf("%.0f%%", 100*f) },
+	"ms":    func(f float64) string { return trimNum(1000 * f) },
+	"slots": func() []int { return []int{0, 1, 2, 3, 4, 5, 6, 7, 8} },
+}).Parse(chartTmpl)).Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
 <style>
@@ -308,8 +296,8 @@ svg{width:100%;height:auto;display:block}
 .cross{stroke:var(--muted);stroke-width:1}
 .line{fill:none;stroke-width:2;stroke-linejoin:round}
 .area{stroke:var(--surface);stroke-width:1}
-{{.SeriesCSS}}
-.dot{stroke:var(--panel);stroke-width:2}
+{{range slots}}.line.s{{.}}{stroke:var(--series-{{.}})}.sw.s{{.}}.dashed{border-color:var(--series-{{.}})}.area.s{{.}},.dot.s{{.}}{fill:var(--series-{{.}})}.sw.s{{.}}{background:var(--series-{{.}})}
+{{end}}.dot{stroke:var(--panel);stroke-width:2}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--ink2);margin-top:4px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .sw.dashed{background:none!important;border-top:2px dashed;height:0;width:14px;border-radius:0;vertical-align:3px}
@@ -331,14 +319,14 @@ Verdict: {{if .Pass}}<span class="verdict pass">PASS</span>{{else}}<span class="
 {{end}}</tbody></table></div>
 
 <h2>Pods and queues over time</h2>
-{{range .Charts}}{{.}}{{end}}
+{{range .Charts}}{{template "chart" .}}{{end}}
 
 {{if .Panels}}<h2>Occupied vs entitled, per workspace</h2>
 <p class="meta">The calculator is the fair share from the documented rules (guarantees kept, the rest by weight among workspaces with work waiting, capped by quota), written apart from the manager's policy; "manager target" is the manager's own target_pods.</p>
-<div class="grid2">{{range .Panels}}{{.}}{{end}}</div>{{end}}
+<div class="grid2">{{range .Panels}}{{template "chart" .}}{{end}}</div>{{end}}
 
 <h2>Queued, claimed and ended, cumulative</h2>
-<div class="grid2">{{range .Cumulative}}{{.}}{{end}}</div>
+<div class="grid2">{{range .Cumulative}}{{template "chart" .}}{{end}}</div>
 
 <h2>Waits per workspace</h2>
 <div class="scroll"><table><thead><tr><th>Workspace</th><th>Tasks</th><th>Claimed</th><th>Claim p50</th><th>p95</th><th>p99</th><th>max</th><th>Start p50</th><th>p95</th><th>p99</th><th>max</th></tr></thead><tbody>
@@ -348,7 +336,7 @@ Verdict: {{if .Pass}}<span class="verdict pass">PASS</span>{{else}}<span class="
 <p class="meta">Claim: from the time Multica queued the task to the manager's claim (dispatch record). Start: to Multica's started_at (the pod's start report). Exact nearest-rank percentiles.</p>
 
 {{if .Steps}}<h2>Stress ramp</h2>
-<div class="grid2">{{range .StepCharts}}{{.}}{{end}}</div>
+<div class="grid2">{{range .StepCharts}}{{template "chart" .}}{{end}}</div>
 <div class="scroll"><table><thead><tr><th>Step</th><th>From</th><th>Workspaces</th><th>Offered/s</th><th>Claimed/s</th><th>Completed/s</th><th>Wait p50</th><th>p95</th><th>p99</th><th>Queue mean</th><th>Queue rise</th><th>Little</th><th>Tick ms</th><th>Tick worst ms</th><th>Pending ms</th><th>Claim ms</th><th>Write ms</th><th>CPU %</th><th>RSS MiB</th><th>Past the knee</th></tr></thead><tbody>
 {{range .Steps}}<tr><td class="num">{{.K}}</td><td class="num">{{secs .From}}</td><td class="num">{{.Workspaces}}</td><td class="num">{{num .Offered}}</td><td class="num">{{num .Claimed}}</td><td class="num">{{num .Completed}}</td>
 <td class="num">{{secs .WaitP50}}</td><td class="num">{{secs .WaitP95}}</td><td class="num">{{secs .WaitP99}}</td><td class="num">{{num .QueueMean}}</td><td class="num">{{num .QueueRise}}</td>
