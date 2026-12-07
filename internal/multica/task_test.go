@@ -7,7 +7,7 @@ import (
 	"sandbox-manager/internal/multica"
 )
 
-func TestWithPodPluginToken(t *testing.T) {
+func TestWithPodPluginTicket(t *testing.T) {
 	for _, c := range []struct{ name, in, want string }{
 		{"connections get the pod's token",
 			`{"id":"t1","remote_mcp_daemon_token":"mdt_x","remote_mcp_connections":[{"a":1}]}`,
@@ -28,7 +28,7 @@ func TestWithPodPluginToken(t *testing.T) {
 		{"not an object, valid JSON, is untouched", `null`, `null`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := string(multica.WithPodPluginToken(json.RawMessage(c.in), "pod_tok"))
+			got := string(multica.WithPodPluginTicket(json.RawMessage(c.in), "pod_tok"))
 			if got != c.want {
 				t.Errorf("got  %s\nwant %s", got, c.want)
 			}

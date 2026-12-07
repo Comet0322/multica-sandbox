@@ -358,7 +358,7 @@ func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID str
 		// The daemon calls for plugin MCP credentials and plugin hooks with
 		// the token the claim names; it gets the pod's own, so the calls
 		// are the pod's and the workspace's daemon token stays out of the pod.
-		tasks = append(tasks, WithPodPluginToken(task, bearer(r)))
+		tasks = append(tasks, WithPodPluginTicket(task, bearer(r)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }

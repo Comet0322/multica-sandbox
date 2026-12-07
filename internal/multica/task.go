@@ -96,29 +96,29 @@ func TerminalAction(action string) bool {
 	return action == "complete" || action == "fail" || action == "cancel-ack"
 }
 
-// podPluginTokenField is the claim field the stock daemon presents as the
+// pluginTicketField is the claim field the stock daemon presents as the
 // bearer of its plugin MCP credential and plugin hook calls.
-const podPluginTokenField = "remote_mcp_daemon_token"
+const pluginTicketField = "remote_mcp_daemon_token"
 
-// WithPodPluginToken returns the task as the pod's daemon is handed it, with
-// podToken as its remote_mcp_daemon_token when the task has plugin MCP
+// WithPodPluginTicket returns the task as the pod's daemon is handed it, with
+// podTicket as its remote_mcp_daemon_token when the task has plugin MCP
 // connections or plugin hook tools, else without the field. Multica puts a
 // daemon token for the whole workspace there, which the pod must not hold; the
 // daemon presents what the field holds as the bearer of its plugin calls, so
 // they reach the manager as the pod's own and are relayed like any report on
 // the task. Every other field is kept as it came; a payload that is not a JSON
 // object is returned as it is.
-func WithPodPluginToken(task json.RawMessage, podToken string) json.RawMessage {
+func WithPodPluginTicket(task json.RawMessage, podTicket string) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(task, &fields) != nil || fields == nil {
 		return task
 	}
-	_, had := fields[podPluginTokenField]
+	_, had := fields[pluginTicketField]
 	switch {
 	case hasEntries(fields["remote_mcp_connections"]) || hasEntries(fields["plugin_hook_tools"]):
-		fields[podPluginTokenField], _ = json.Marshal(podToken)
+		fields[pluginTicketField], _ = json.Marshal(podTicket)
 	case had:
-		delete(fields, podPluginTokenField)
+		delete(fields, pluginTicketField)
 	default:
 		return task
 	}

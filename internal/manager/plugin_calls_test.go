@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	pluginCredentialPath = "/api/daemon/tasks/t1/plugin-mcp/plugin:inst:hook/credential"
-	pluginHooksPath      = "/api/daemon/tasks/t1/plugin-hooks"
-	workspaceDaemonToken = "mdt_workspace_daemon_token"
+	pluginMCPPath         = "/api/daemon/tasks/t1/plugin-mcp/plugin:inst:hook/credential"
+	pluginHooksPath       = "/api/daemon/tasks/t1/plugin-hooks"
+	workspaceDaemonTicket = "mdt_workspace"
 )
 
 // enqueueClaim adds a task whose claim carries the plugin fields as Multica
@@ -25,7 +25,7 @@ func (f *fakeMultica) enqueueClaim(id string, extra map[string]any) {
 		"workspace_id": harnessWorkspaceID, "issue_id": "issue-" + id,
 		"initiator_email":         "alice@example.com",
 		"auth_token":              "mat_task",
-		"remote_mcp_daemon_token": workspaceDaemonToken,
+		"remote_mcp_daemon_token": workspaceDaemonTicket,
 		"agent":                   map[string]any{"skill_refs": []any{map[string]any{"id": "s1"}}},
 	}
 	for k, v := range extra {
@@ -150,12 +150,12 @@ func TestPluginCallsOfTheTasksPodAreRelayedWithTheAccountPAT(t *testing.T) {
 	h.upstream.enqueueClaim("t1", map[string]any{"remote_mcp_connections": pluginConnections, "plugin_hook_tools": pluginHookTools})
 	pod.start()
 	task, _ := pod.claimed()
-	var token string
-	_ = json.Unmarshal(task["remote_mcp_daemon_token"], &token)
+	var ticket string
+	_ = json.Unmarshal(task["remote_mcp_daemon_token"], &ticket)
 
 	h.upstream.intercept(func(w http.ResponseWriter, r *http.Request) bool {
 		switch r.URL.Path {
-		case pluginCredentialPath:
+		case pluginMCPPath:
 			writeJSON(w, map[string]any{"header": "Authorization", "value": "Bearer sealed-" + r.Header.Get("Authorization")})
 		case pluginHooksPath:
 			writeJSON(w, map[string]any{"result": "hook-ok " + r.Header.Get("Authorization")})
@@ -165,15 +165,15 @@ func TestPluginCallsOfTheTasksPodAreRelayedWithTheAccountPAT(t *testing.T) {
 		return true
 	})
 
-	status, body := pod.callWith(token, http.MethodGet, pluginCredentialPath)
+	status, body := pod.callWith(ticket, http.MethodGet, pluginMCPPath)
 	if want := "Bearer sealed-Bearer " + harnessPAT; status != http.StatusOK || !strings.Contains(body, want) {
 		t.Fatalf("credential: status %d, body %s, want it relayed and answered under the PAT", status, body)
 	}
-	status, body = pod.callWith(token, http.MethodPost, pluginHooksPath)
+	status, body = pod.callWith(ticket, http.MethodPost, pluginHooksPath)
 	if want := "hook-ok Bearer " + harnessPAT; status != http.StatusOK || !strings.Contains(body, want) {
 		t.Fatalf("plugin-hooks: status %d, body %s, want it relayed and answered under the PAT", status, body)
 	}
-	if n := h.upstream.callCount("GET "+pluginCredentialPath) + h.upstream.callCount("POST "+pluginHooksPath); n != 2 {
+	if n := h.upstream.callCount("GET "+pluginMCPPath) + h.upstream.callCount("POST "+pluginHooksPath); n != 2 {
 		t.Fatalf("%d plugin calls reached Multica, want 2", n)
 	}
 }
@@ -206,18 +206,18 @@ func TestPluginCallsOfAnotherPodOrTaskAreRefused(t *testing.T) {
 		name, ticket, path, method string
 		want                       int
 	}{
-		{"another pod's token, credential", other.ticket, pluginCredentialPath, http.MethodGet, http.StatusForbidden},
+		{"another pod's token, credential", other.ticket, pluginMCPPath, http.MethodGet, http.StatusForbidden},
 		{"another pod's token, plugin-hooks", other.ticket, pluginHooksPath, http.MethodPost, http.StatusForbidden},
 		{"the owner's token, a task it does not hold", owner.ticket, "/api/daemon/tasks/t2/plugin-hooks", http.MethodPost, http.StatusForbidden},
 		{"the owner's token, another task's credential", owner.ticket, "/api/daemon/tasks/t2/plugin-mcp/plugin:inst:hook/credential", http.MethodGet, http.StatusForbidden},
-		{"the workspace daemon token", workspaceDaemonToken, pluginHooksPath, http.MethodPost, http.StatusUnauthorized},
+		{"the workspace daemon token", workspaceDaemonTicket, pluginHooksPath, http.MethodPost, http.StatusUnauthorized},
 		{"no token", "", pluginHooksPath, http.MethodPost, http.StatusUnauthorized},
 	} {
 		if status, body := owner.callWith(c.ticket, c.method, c.path); status != c.want {
 			t.Errorf("%s: status %d (%s), want %d", c.name, status, body, c.want)
 		}
 	}
-	if n := h.upstream.callCount("GET "+pluginCredentialPath) + h.upstream.callCount("POST "+pluginHooksPath) +
+	if n := h.upstream.callCount("GET "+pluginMCPPath) + h.upstream.callCount("POST "+pluginHooksPath) +
 		h.upstream.callCount("POST /api/daemon/tasks/t2/plugin-hooks") + h.upstream.callCount("GET /api/daemon/tasks/t2/plugin-mcp/plugin:inst:hook/credential"); n != 0 {
 		t.Fatalf("%d refused plugin calls reached Multica", n)
 	}
