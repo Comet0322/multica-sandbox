@@ -25,6 +25,13 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-07
+
+Skills and MCP for agents in sandboxes. Skill bundles (`skill_refs` and
+`skill-bundles/resolve`) and the agent's own and library MCP servers
+(`mcp_config`) already reached pods; plugin MCP servers and plugin hooks
+did not.
+
 ### Fixed
 
 - **A task's plugin MCP credentials and plugin hooks reach Multica.** The stock
@@ -45,6 +52,21 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   "Paused for their key", closed by default and soonest to end first, and
   counted apart in the summary; in creation order they filled the top of
   the grid.
+
+### Pins, Migration, Compatibility
+
+- As v0.2.0: no migration; Multica v0.11.0 and sandbox service v0.3.0.
+- Plugin MCP and plugin hooks are behind Multica's `plugins_v1` flag, off
+  by default; the release check proves them against a stand-in for Multica,
+  not a real server with the flag on.
+- The release check: see the tag's message.
+
+### Deploying
+
+- Nothing to change. A pod that should use plugin MCP servers needs egress
+  to their hosts, and Connected Apps egress to Multica's public URL
+  (deploy/SANDBOX.md, "What a pod reaches for plugins and apps"); a locked
+  pod has neither.
 
 ## [v0.2.1] - 2026-12-07
 
@@ -414,7 +436,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...HEAD
+[v0.2.2]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.0.1...v0.1.0
