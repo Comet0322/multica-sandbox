@@ -131,8 +131,13 @@ func WithPodPluginTicket(task json.RawMessage, podTicket string) json.RawMessage
 	return bytes.TrimRight(out.Bytes(), "\n")
 }
 
-// hasEntries reports whether raw is a JSON array with an element.
+// hasEntries reports whether raw holds anything: a value other than null, an
+// empty array or an empty object. A shape the daemon may read differently
+// still gets the ticket rather than losing its plugin calls.
 func hasEntries(raw json.RawMessage) bool {
-	var list []json.RawMessage
-	return json.Unmarshal(raw, &list) == nil && len(list) > 0
+	switch string(bytes.Join(bytes.Fields(raw), nil)) {
+	case "", "null", "[]", "{}":
+		return false
+	}
+	return true
 }

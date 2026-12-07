@@ -24,6 +24,12 @@ func TestWithPodPluginTicket(t *testing.T) {
 		{"other fields keep their values, only whitespace compacted",
 			`{"id":"t1","note":"a < b & c","agent":{ "x" : [1, 2] },"remote_mcp_daemon_token":"mdt_x"}`,
 			`{"agent":{"x":[1,2]},"id":"t1","note":"a < b & c"}`},
+		{"hook tools in another shape still get the token",
+			`{"id":"t1","plugin_hook_tools":{"k":1}}`,
+			`{"id":"t1","plugin_hook_tools":{"k":1},"remote_mcp_daemon_token":"pod_tok"}`},
+		{"an empty object and spaced empty array leave no token",
+			`{"id":"t1","remote_mcp_daemon_token":"mdt_x","remote_mcp_connections":[ ],"plugin_hook_tools":{}}`,
+			`{"id":"t1","plugin_hook_tools":{},"remote_mcp_connections":[]}`},
 		{"not an object is untouched", `["mdt_x"`, `["mdt_x"`},
 		{"not an object, valid JSON, is untouched", `null`, `null`},
 	} {

@@ -280,7 +280,7 @@ function colors(v) {
 	const out = {};
 	let i = 0;
 	for (const p of v.pods) {
-		if (p.workspace_id && !out[p.workspace_id]) out[p.workspace_id] = pal[i++ % pal.length];
+		if (p.workspace_id && p.phase !== "held" && !out[p.workspace_id]) out[p.workspace_id] = pal[i++ % pal.length];
 	}
 	return out;
 }
@@ -322,8 +322,10 @@ function renderSummary(v) {
 	const wsItems = [item("served", v.workspaces.length)];
 	const waitingWs = el("span", { class: short ? "short" : "" }, el("b", { class: short ? "short" : "" }, short), " waiting for a pod");
 	wsItems.push(waitingWs);
-	document.getElementById("summary").replaceChildren(group(podTitle, pods), group("Paused", [item("held for their key", p.held)]),
-		group("Tasks", tasks), group("Workspaces", wsItems));
+	const groups = [group(podTitle, pods)];
+	if (p.held) groups.push(group("Paused", [item("held for their key", p.held)]));
+	groups.push(group("Tasks", tasks), group("Workspaces", wsItems));
+	document.getElementById("summary").replaceChildren(...groups);
 	// Why pods cannot be created or started: no node capacity, an image that
 	// cannot be pulled, refused credentials.
 	// Broken: no pod starts at all, so one pod at a time tries until one does.
