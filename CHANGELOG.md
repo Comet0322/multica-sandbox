@@ -25,6 +25,15 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Changed
+
+- **The dispatch page shows only pods that run in its grid**, running
+  first, then starting, idle, warm and failed, each phase by workspace.
+  Held pods, paused sandboxes that take no room, are listed apart under
+  "Paused for their key", closed by default and soonest to end first, and
+  counted apart in the summary; in creation order they filled the top of
+  the grid.
+
 ## [v0.2.1] - 2026-12-07
 
 ### Fixed
