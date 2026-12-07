@@ -667,7 +667,9 @@ mesh that rewrites source addresses changes nothing.
   the daemon protocol are relayed to Multica as they are; a pod token there
   gets 403.
 - A pod's task reports are relayed only for the task the manager placed on
-  that pod.
+  that pod. That includes the daemon's plugin MCP credential and plugin hook
+  calls: the claim hands the pod's own token for them in place of the
+  workspace daemon token Multica minted.
 - A workspace's repos and settings (`/api/daemon/workspaces/{id}/repos`),
   which the manager reads with its PAT, are served only to a pod that holds a
   task of that workspace, or to a warm pod registered for the workspace. A pod

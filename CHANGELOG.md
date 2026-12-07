@@ -25,6 +25,18 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Fixed
+
+- **A task's plugin MCP credentials and plugin hooks reach Multica.** The stock
+  daemon asks for them with the claim's `remote_mcp_daemon_token`, a daemon
+  token for the whole workspace, so the manager refused both calls as an
+  unknown pod token: a plugin MCP connection with a sealed credential was
+  dropped and every plugin hook call failed. The claim now hands the pod its
+  own token there when the task has plugin MCP connections or hook tools, and
+  no token otherwise, so both calls are the pod's and are relayed for the task
+  it holds, and the workspace's daemon token never enters a pod. The dead
+  task-token route is removed.
+
 ### Changed
 
 - **The dispatch page shows only pods that run in its grid**, running

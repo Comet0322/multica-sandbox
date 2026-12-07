@@ -420,7 +420,7 @@ func (b backend) ModelsReported(runtimeID string, report []byte) {
 // refuses it with 401, 403 or 404: the PAT lost access, or the task or its
 // runtime is gone, so Multica no longer knows the task and nothing will ever
 // end it there.
-func (b backend) TaskRoute(podID, taskID, action, path string) (*multica.Route, bool) {
+func (b backend) TaskRoute(podID, taskID, action string) (*multica.Route, bool) {
 	if !b.p.core.Owns(podID, taskID) {
 		return nil, false
 	}
@@ -444,11 +444,6 @@ func (b backend) TaskRoute(podID, taskID, action, path string) (*multica.Route, 
 		}
 		b.p.core.TaskEnded(podID, taskID, reason)
 	}}
-	if multica.TaskTokenPath(path) {
-		// The server authorizes these with the task-scoped token the daemon
-		// carries; it must reach the server unchanged.
-		route.AccountAuth = false
-	}
 	return route, true
 }
 

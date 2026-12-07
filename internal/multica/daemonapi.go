@@ -79,7 +79,7 @@ type Backend interface {
 	ModelsReported(runtimeID string, report []byte)
 	// TaskRoute is the route for a pod's report on a task, when the task is
 	// the pod's.
-	TaskRoute(podID, taskID, action, path string) (*Route, bool)
+	TaskRoute(podID, taskID, action string) (*Route, bool)
 }
 
 // WorkspaceRef is a served workspace as the daemon lists it.
@@ -355,7 +355,10 @@ func (a *DaemonAPI) serveClaim(w http.ResponseWriter, r *http.Request, podID str
 	}
 	tasks := []json.RawMessage{}
 	if task := a.cfg.Backend.ClaimFor(r.Context(), podID, takes); task != nil {
-		tasks = append(tasks, task)
+		// The daemon calls for plugin MCP credentials and plugin hooks with
+		// the token the claim names; it gets the pod's own, so the calls
+		// are the pod's and the workspace's daemon token stays out of the pod.
+		tasks = append(tasks, WithPodPluginToken(task, bearer(r)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
@@ -420,7 +423,7 @@ func (a *DaemonAPI) serveTask(w http.ResponseWriter, r *http.Request, podID, tas
 		writeJSON(w, http.StatusOK, okBody)
 		return
 	}
-	route, ok := a.cfg.Backend.TaskRoute(podID, taskID, action, r.URL.Path)
+	route, ok := a.cfg.Backend.TaskRoute(podID, taskID, action)
 	if !ok {
 		a.refuse(w, r, podID, "task is not assigned to this pod")
 		return
