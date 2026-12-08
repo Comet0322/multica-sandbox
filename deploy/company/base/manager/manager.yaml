@@ -73,7 +73,7 @@ spec:
               app.kubernetes.io/name: sandbox-manager
       containers:
         - name: manager
-          image: multica-sandbox-manager:v0.2.2 # the overlay names the registry (deploy/Dockerfile.manager)
+          image: multica-sandbox-manager:v0.3.0 # the overlay names the registry (deploy/Dockerfile.manager)
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: {name: sandbox-manager-settings}

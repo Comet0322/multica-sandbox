@@ -28,7 +28,7 @@ spec:
   securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 2000, fsGroup: 2000, seccompProfile: {type: RuntimeDefault}}
   containers:
     - name: daemon
-      image: registry.example.com/multica-sandbox-pod:v0.2.2 # PLACEHOLDER: deploy/Dockerfile.pod
+      image: registry.example.com/multica-sandbox-pod:v0.3.0 # PLACEHOLDER: deploy/Dockerfile.pod
       imagePullPolicy: IfNotPresent
       command: ["tini", "--", "multica-pod-entrypoint-kube"]
       env:
