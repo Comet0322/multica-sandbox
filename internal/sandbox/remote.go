@@ -568,7 +568,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 }
 
 func (r *RemoteService) loseLocked(pd *remotePod, why string, now time.Time) {
-	pd.state, pd.lostAt, pd.reason = PodLost, now, why
+	pd.state, pd.lostAt, pd.reason, pd.after = PodLost, now, why, ""
 	delete(r.tickets, pd.ticket)
 }
 
@@ -939,7 +939,7 @@ func (r *RemoteService) Inventory() Inventory {
 // counts it) but runs no pod yet.
 func (pd *remotePod) info() PodInfo {
 	state := pd.state
-	if pd.after != "" {
+	if pd.state == PodResuming && pd.after != "" {
 		state = PodPaused
 	}
 	return PodInfo{ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}

@@ -469,10 +469,11 @@ func TestRemoteAnEarlierFailedPauseIsNotTakenForTheResume(t *testing.T) {
 // With the budget full, a resume takes the room a pod still pausing is about
 // to free: it waits for that pause instead of being refused, and the budget
 // holds throughout. A second resume finds no pause left to wait for.
-func TestRemoteResumeTakesTheRoomOfAPauseUnderWay(t *testing.T) {
-	f := sandboxtest.New(t)
-	lost := &lostRecorder{}
-	r, id, _ := heldPod(t, f, lost) // budget 3
+// waitingResume fills the budget of 3, pauses one pod (id), and resumes it
+// while another (other) is still pausing: the resume waits for that pause.
+func waitingResume(t *testing.T, f *sandboxtest.Service, lost Notifier) (r *RemoteService, id, other PodID) {
+	t.Helper()
+	r, id, _ = heldPod(t, f, lost) // budget 3
 	ctx := context.Background()
 	r.Want(2)
 	r.tick(ctx)
@@ -496,6 +497,14 @@ func TestRemoteResumeTakesTheRoomOfAPauseUnderWay(t *testing.T) {
 	if err := r.Resume(ctx, id); err != nil {
 		t.Fatalf("resume with a pause under way: %v, want it to wait for that pause", err)
 	}
+	return r, id, other
+}
+
+func TestRemoteResumeTakesTheRoomOfAPauseUnderWay(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, other := waitingResume(t, f, lost)
+	ctx := context.Background()
 	r.tick(ctx)
 	if got := stateOf(t, r, id); got != PodPaused {
 		t.Fatalf("while the other pause runs: %s, want reported paused, as its sandbox is", got)
@@ -526,5 +535,18 @@ func TestRemoteResumeTakesTheRoomOfAPauseUnderWay(t *testing.T) {
 	}
 	if len(lost.ids) != 0 {
 		t.Fatalf("lost %v", lost.ids)
+	}
+}
+
+// A pod whose resume waits for another pause, and whose sandbox ends
+// meanwhile, is reported lost, not paused.
+func TestRemoteAWaitingResumeWhoseSandboxEndsIsLost(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := waitingResume(t, f, lost)
+	f.End(string(id), "ended")
+	r.tick(context.Background())
+	if got := stateOf(t, r, id); got != PodLost {
+		t.Fatalf("%s, want lost", got)
 	}
 }
