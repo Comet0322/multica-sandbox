@@ -162,6 +162,11 @@ type Config struct {
 	// task ended. Zero holds nothing; the command line defaults to
 	// DefaultHoldTimeout.
 	HoldTimeout time.Duration
+	// HoldLinger is how long a pod whose task ended stays running for the
+	// task's key before it is paused and held: a task of the key placed on
+	// it meanwhile runs with no resume. It counts in the budget and is
+	// paused for waiting work. Zero pauses at once.
+	HoldLinger time.Duration
 	// DrainTimeout is how long a workspace the account left may keep its
 	// leases before they are ended. Zero means DefaultDrainTimeout.
 	DrainTimeout time.Duration
@@ -206,8 +211,8 @@ func (c *Config) normalize() error {
 	if c.DrainTimeout < 0 || c.DrainPoll < 0 {
 		return fmt.Errorf("drain timeout and poll interval must not be negative")
 	}
-	if c.HoldTimeout < 0 || c.PodMaxIdle < 0 {
-		return fmt.Errorf("hold timeout and pod maximum idle time must not be negative")
+	if c.HoldTimeout < 0 || c.HoldLinger < 0 || c.PodMaxIdle < 0 {
+		return fmt.Errorf("hold timeout, hold linger and pod maximum idle time must not be negative")
 	}
 	if c.PodMaxIdle == 0 {
 		c.PodMaxIdle = DefaultPodMaxIdle
@@ -377,7 +382,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	m.maxPods, m.noPause = maxPods, noPause
 	c, err := core.New(core.Config{
 		Log: log, Clock: m.clock, Audit: audit, Store: cfg.Store, RemovedReason: "workspace removed",
-		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, PodWait: podWait, Backoff: cfg.UpstreamBackoff,
+		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, PodWait: podWait, Backoff: cfg.UpstreamBackoff,
 		DispatchInterval: cfg.DispatchInterval, ReconcileInterval: cfg.ReconcileInterval, LeaseMax: cfg.LeaseMax,
 		DrainTimeout: cfg.DrainTimeout, DrainPoll: cfg.DrainPoll,
 	})

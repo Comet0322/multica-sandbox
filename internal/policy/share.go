@@ -236,7 +236,7 @@ func (p *Policy) Shares() []ShareInfo {
 	for id, s := range p.tenants {
 		info := ShareInfo{Tenant: id, Guarantee: s.Guarantee, GuaranteeInEffect: g[id], Weight: weightOf(s), Occupied: p.occupiedPods(id)}
 		for _, pd := range p.pods {
-			if pd.tenant == id && pd.phase == PhaseHeld {
+			if pd.tenant == id && (pd.phase == PhaseHeld || pd.phase == PhaseLinger) {
 				info.Holding++
 			}
 			if pd.tenant == id && pd.phase == PhaseIdle {

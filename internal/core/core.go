@@ -34,6 +34,9 @@ type Config struct {
 	Kinds         []policy.Kind
 	RemovedReason string
 	HoldTimeout   time.Duration
+	// Linger is how long a pod stays running for its key before it is
+	// held (policy.Config.Linger).
+	Linger time.Duration
 	// NoPause says the Pool cannot pause a pod (Pool.Pause fails): no key
 	// is held.
 	NoPause bool
@@ -157,6 +160,7 @@ func New(cfg Config) (*Core, error) {
 		Now:           c.now,
 		RemovedReason: cfg.RemovedReason,
 		HoldTimeout:   cfg.HoldTimeout,
+		Linger:        cfg.Linger,
 		NoPause:       cfg.NoPause,
 		MaxIdle:       cfg.MaxIdle,
 		MaxPods:       cfg.MaxPods,

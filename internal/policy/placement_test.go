@@ -157,7 +157,7 @@ func info(pod string) func(*policy.Policy) []string {
 			s += " key=" + pi.Key
 		}
 		switch pi.Phase {
-		case policy.PhaseHeld:
+		case policy.PhaseHeld, policy.PhaseLinger:
 			s += " until " + pi.Until.Format("15:04")
 		case policy.PhaseIdle:
 			s += " since " + pi.Since.Format("15:04")

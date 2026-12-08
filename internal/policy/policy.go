@@ -7,10 +7,16 @@
 // belongs to that task's tenant and kind for good:
 //
 //   - running while it has a task;
+//   - lingering for its task's key, running, for the linger time once the
+//     task ended, then held;
 //   - held for its task's key, for the tenant's hold timeout, once the task
-//     ended, then deleted;
+//     ended (or its linger did), then deleted;
 //   - for the pool kind, idle once a task with no key (or no hold) ended,
 //     until the maximum idle lifetime. A clean pod is deleted instead.
+//
+// A lingering pod runs and counts in the budget: a task of its key placed on
+// it runs at once, with no resume. It is paused, and held, when its linger
+// ends or when work waits for its room (makeRoom).
 //
 // A held pod is paused (Pause): its files are kept for its key and it runs
 // no pod, so it takes no room in the budget and occupies nothing. A task of
@@ -72,6 +78,7 @@ const (
 	PhaseWarm    Phase = "warm"
 	PhaseRunning Phase = "running"
 	PhaseHeld    Phase = "held"
+	PhaseLinger  Phase = "lingering"
 	PhaseIdle    Phase = "idle"
 )
 
@@ -106,6 +113,13 @@ type Config struct {
 	// HoldTimeout is how long a pod is held, paused, for its task's key
 	// once the task ended. Zero holds nothing.
 	HoldTimeout time.Duration
+	// Linger is how long a pod whose task had a key and a hold stays
+	// running for that key before it is paused and held: a task of the key
+	// placed on it meanwhile needs no resume. It counts in the budget, and
+	// gives way to waiting work. The key's task is claimed against a warm
+	// or idle pod, as for a held key, and runs on the lingering pod. Zero
+	// pauses at once.
+	Linger time.Duration
 	// NoPause says the caller's pool cannot pause a pod: no key is held,
 	// whatever the hold timeouts, and a task's pod ends as one with no key
 	// does.
@@ -180,8 +194,8 @@ type podState struct {
 	key    string
 	task   *taskState
 	claim  *claimInFlight
-	// since is when the pod was held or became idle; until is when its
-	// hold ends.
+	// since is when the pod was held, lingering or idle; until is when its
+	// hold or linger ends.
 	since, until time.Time
 }
 
@@ -231,8 +245,8 @@ func New(cfg Config) (*Policy, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.HoldTimeout < 0 || cfg.MaxIdle < 0 || cfg.MaxPods < 0 || cfg.Backoff < 0 || cfg.PodWait < 0 {
-		return nil, fmt.Errorf("hold timeout, idle lifetime, budget, backoff and pod wait must not be negative")
+	if cfg.HoldTimeout < 0 || cfg.Linger < 0 || cfg.MaxIdle < 0 || cfg.MaxPods < 0 || cfg.Backoff < 0 || cfg.PodWait < 0 {
+		return nil, fmt.Errorf("hold timeout, linger, idle lifetime, budget, backoff and pod wait must not be negative")
 	}
 	if cfg.MaxIdle == 0 {
 		cfg.MaxIdle = DefaultMaxIdle
@@ -285,7 +299,7 @@ func (p *Policy) RemoveTenant(id string) []Decision {
 	}
 	var ds []Decision
 	for _, pd := range p.sortedPods() {
-		if pd.tenant == id && (pd.phase == PhaseHeld || pd.phase == PhaseIdle) {
+		if pd.tenant == id && (pd.phase == PhaseHeld || pd.phase == PhaseLinger || pd.phase == PhaseIdle) {
 			ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: p.cfg.RemovedReason}))
 		}
 	}
@@ -406,8 +420,8 @@ func (p *Policy) TaskStarted(id string) {
 	}
 }
 
-// TaskEnded records that a task is over. Its lease ends, and its pod is held,
-// paused, for the task's key; with no key or no hold timeout, a pool runtime
+// TaskEnded records that a task is over. Its lease ends, and its pod lingers,
+// running, for the task's key when there is a linger, else is held, paused; with no key or no hold timeout, a pool runtime
 // pod becomes idle, running, and a clean pod is deleted. A removed tenant's
 // pod is deleted.
 func (p *Policy) TaskEnded(id, reason string) []Decision {
@@ -428,6 +442,8 @@ func (p *Policy) TaskEnded(id, reason string) []Decision {
 	switch hold := p.holdTimeout(pd.tenant); {
 	case !served:
 		ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: p.cfg.RemovedReason, Task: id}))
+	case ts.Key != "" && hold > 0 && p.cfg.Linger > 0:
+		pd.phase, pd.since, pd.until = PhaseLinger, now, now.Add(p.cfg.Linger)
 	case ts.Key != "" && hold > 0:
 		pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(hold)
 		ds = append(ds, p.pause(pd, id))
@@ -439,7 +455,8 @@ func (p *Policy) TaskEnded(id, reason string) []Decision {
 	return append(ds, p.placeWaiting()...)
 }
 
-// Tick lets time pass: held pods whose hold ended are deleted (no task of
+// Tick lets time pass: lingering pods whose linger ended are paused and
+// held, held pods whose hold ended are deleted (no task of
 // their key came; a paused pod is worth keeping for its key only), idle pods
 // past the maximum idle lifetime are deleted, and tasks that waited too long
 // for a pod are failed.
@@ -449,6 +466,10 @@ func (p *Policy) Tick() []Decision {
 	for _, pd := range p.sortedPods() {
 		if pd.claim != nil {
 			continue // left to the claim's outcome
+		}
+		if pd.phase == PhaseLinger && !now.Before(pd.until) {
+			ds = append(ds, p.hold(pd, now, ""))
+			continue
 		}
 		if pd.phase == PhaseHeld && !now.Before(pd.until) {
 			ds = append(ds, p.delete(pd, Delete{Pod: pd.id, Reason: reasonHoldExpired}))
@@ -500,8 +521,8 @@ type PodInfo struct {
 	Started bool
 	// Claimed is set while a claim in flight was made against the pod.
 	Claimed bool
-	// Since is when a held pod was held or an idle pod became idle; Until
-	// is when a hold ends.
+	// Since is when a held or lingering pod was so or an idle pod became
+	// idle; Until is when a hold or linger ends.
 	Since, Until time.Time
 }
 
@@ -530,6 +551,13 @@ func (p *Policy) holdTimeout(tenant string) time.Duration {
 
 func (p *Policy) idle(pd *podState, since time.Time) {
 	pd.phase, pd.key, pd.since, pd.until = PhaseIdle, "", since, time.Time{}
+}
+
+// hold pauses a lingering pod and holds it for its key from now. task is
+// the task whose end caused it, empty when none did.
+func (p *Policy) hold(pd *podState, now time.Time, task string) Decision {
+	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
+	return p.pause(pd, task)
 }
 
 // pause has the caller pause a pod that just became held: its pod goes, so
@@ -568,7 +596,7 @@ func (p *Policy) sortedPods() []*podState {
 // Placement.
 
 // placeFor is the pod a task goes to, nil when none can take it now: its
-// key's held pod, then (pool) an idle pod of its tenant, then a warm pod.
+// key's lingering pod, which runs already, its key's held pod, then (pool) an idle pod of its tenant, then a warm pod.
 // claimedOn, the pod the task's claim was made against, is preferred among
 // equals. A held pod is paused, so it takes it only with room in the budget
 // for its pod, or when a running pod with no task gives way: giveWay,
@@ -596,6 +624,11 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		return nil, false
 	}
 	if ts.Key != "" {
+		for _, pd := range p.sortedPods() {
+			if pd.phase == PhaseLinger && pd.tenant == ts.Tenant && pd.kind == ts.Kind && pd.key == ts.Key && free(pd) {
+				return pd, nil
+			}
+		}
 		for _, pd := range p.sortedPods() {
 			if pd.phase == PhaseHeld && pd.tenant == ts.Tenant && pd.kind == ts.Kind && pd.key == ts.Key && free(pd) {
 				if w, ok := resumable(); ok {

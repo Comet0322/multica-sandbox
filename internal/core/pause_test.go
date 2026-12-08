@@ -202,3 +202,60 @@ func TestAPauseAndTheResumeAfterItReachThePoolInOrder(t *testing.T) {
 		t.Fatalf("p1: %q, want resuming for t2", r.state("p1"))
 	}
 }
+
+// With a linger, a pod whose task had a key keeps running for it: the key's
+// next task runs on it with no pause or resume. Once the linger ends, the
+// tick pauses it and it is held.
+func TestALingeringPodRunsItsKeysNextTaskWithNoResume(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour, Linger: 5 * time.Minute}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.pool.add("p2", "A")
+	r.runOn("p1", "t1", "issue:1")
+	if calls := r.pool.pauseCalls(); len(calls) != 0 {
+		t.Fatalf("pool calls %v, want p1 left running", calls)
+	}
+	if r.phase("p1") != policy.PhaseLinger || r.state("p1") == core.PodPaused {
+		t.Fatalf("p1: %q, %q, want lingering and not paused", r.phase("p1"), r.state("p1"))
+	}
+
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	r.dispatch()
+	if got := r.next("p1"); got != "t2" {
+		t.Fatalf("p1 picked up %q, want t2", got)
+	}
+	r.core.TaskEnded("p1", "t2", "pod reported complete")
+	if calls := r.pool.pauseCalls(); len(calls) != 0 {
+		t.Fatalf("pool calls %v, want no pause or resume", calls)
+	}
+
+	r.advance(5 * time.Minute)
+	r.core.Touch()
+	if calls := r.pool.pauseCalls(); !slices.Equal(calls, []string{"pause p1"}) {
+		t.Fatalf("pool calls %v, want p1 paused once its linger ended", calls)
+	}
+	if r.phase("p1") != policy.PhaseHeld || r.state("p1") != core.PodPaused {
+		t.Fatalf("p1: %q, %q, want held and paused", r.phase("p1"), r.state("p1"))
+	}
+}
+
+// A restarted core keeps a lingering pod lingering, running, until its
+// linger ends.
+func TestALingeringPodLingersThroughARestart(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour, Linger: 5 * time.Minute}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p1", "A")
+	r.runOn("p1", "t1", "issue:1")
+	r.restart()
+	if r.phase("p1") != policy.PhaseLinger {
+		t.Fatalf("p1 after the restart: %q, want lingering", r.phase("p1"))
+	}
+	// A claim is made against a warm or idle pod, as for a held key.
+	r.pool.add("p2", "A")
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	r.dispatch()
+	if got := r.next("p1"); got != "t2" {
+		t.Fatalf("p1 picked up %q, want t2", got)
+	}
+	if calls := r.pool.pauseCalls(); len(calls) != 0 {
+		t.Fatalf("pool calls %v, want no resume", calls)
+	}
+}

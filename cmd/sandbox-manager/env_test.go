@@ -119,6 +119,7 @@ func TestReplicasReachAListenerAtItsHost(t *testing.T) {
 func TestLoadSettingsReadsHoldIdleAndAudit(t *testing.T) {
 	env := baseEnv()
 	env["SANDBOX_HOLD_TIMEOUT"] = "5m"
+	env["SANDBOX_HOLD_LINGER"] = "2m"
 	env["SANDBOX_POD_MAX_IDLE"] = "6h"
 	env["SANDBOX_AUDIT_FILE"] = "/var/log/audit.jsonl"
 	s, err := loadSettings(envLookup(env))
@@ -126,7 +127,7 @@ func TestLoadSettingsReadsHoldIdleAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := s.config
-	if c.HoldTimeout != 5*time.Minute || c.PodMaxIdle != 6*time.Hour || s.auditFile != "/var/log/audit.jsonl" {
+	if c.HoldTimeout != 5*time.Minute || c.HoldLinger != 2*time.Minute || c.PodMaxIdle != 6*time.Hour || s.auditFile != "/var/log/audit.jsonl" {
 		t.Fatalf("unexpected settings: %+v", s)
 	}
 }

@@ -176,6 +176,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 			Providers:         list("SANDBOX_PROVIDERS"),
 			DispatchInterval:  wakeInterval(),
 			HoldTimeout:       holdTimeout(),
+			HoldLinger:        duration("SANDBOX_HOLD_LINGER"),
 			PodMaxIdle:        duration("SANDBOX_POD_MAX_IDLE"),
 			ReconcileInterval: reconcileInterval(),
 		},

@@ -25,6 +25,45 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-08
+
+Linger: a pod whose task had a key can stay running for a while before it
+is paused, so the key's next task skips the resume.
+
+### Added
+
+- **`SANDBOX_HOLD_LINGER`** (default `0`, unchanged behavior): a pod whose
+  task had a key stays running for that long before it is paused and held,
+  so the key's next task runs on it at once with no resume. A lingering pod
+  counts in the budget and is paused as soon as other work waits for its
+  room. The inventory lists it as held.
+
+### Fixed
+
+- **A resume no longer bounces off a pause under way.** With the budget
+  full, a resume asked while another pod was still pausing was refused
+  (`pool has no room to resume the pod`) and retried every few seconds
+  until the pause landed. It now waits for that pause and takes its room;
+  the pod reports paused meanwhile, so the budget's count stays exact.
+
+### Pins, Migration, Compatibility
+
+- As v0.2.0: no migration; Multica v0.11.0 (fork `738d38669`); Go
+  `go 1.26.10`, images built with `golang:1.27.4-alpine`.
+- The release check: see the tag's message. Linger was measured against
+  simulated pods with pause and resume (`deploy/fake/simpods`, the
+  `s6-linger` load profile): with room in the budget, follow-ups on the
+  same issue resumed 7 times instead of 44; with the budget full, 36
+  instead of 40. The `linger` scenario against a real sandbox service is
+  written (`deploy/k8s/e2e/scenarios.sh`) but did not run for this
+  release.
+
+### Deploying
+
+- Nothing to change: `SANDBOX_HOLD_LINGER` defaults to `0`, the behavior
+  of v0.2.2. To use it, set it below the hold timeout; each lingering pod
+  takes a place in `SANDBOX_MAX_PODS` until it is paused.
+
 ## [v0.2.2] - 2026-12-07
 
 Skills and MCP for agents in sandboxes. Skill bundles (`skill_refs` and
@@ -436,7 +475,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...HEAD
+[v0.3.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...v0.3.0
 [v0.2.2]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.1.0...v0.2.0
