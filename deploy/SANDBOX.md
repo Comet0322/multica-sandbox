@@ -82,6 +82,22 @@ and an empty, even read-only, HOME:
   `context-management` and other beta headers and defers MCP tools behind a
   `ToolSearch` tool, none of which such backends are guaranteed to accept.
 
+## What a pod reaches for plugins and apps
+
+Both are off in Multica unless its feature flags are on (`plugins_v1` for
+plugins, `composio_mcp_apps` for Connected Apps).
+
+- Plugin MCP servers are dialed by the pod's daemon itself, not through the
+  manager, and only if the endpoint is public HTTPS (every address it resolves
+  to public), unless its origin is listed in `MULTICA_PLUGIN_DEV_ORIGINS` on the
+  pod. The pod needs egress to each plugin host; a locked pod gets none, so
+  it gets no plugin MCP tools. The daemon fetches a connection's credential and
+  makes plugin hook calls through the manager, with the pod's own token, which
+  the manager relays for the task the pod holds.
+- Connected Apps (`composio_mcp_apps`) are called by the agent at Multica's
+  public URL (`COMPOSIO_CALLBACK_BASE_URL`, else `MULTICA_PUBLIC_URL`), not
+  through the manager. The pod needs egress to that URL; a locked pod gets none.
+
 ## Agent CLIs in the image
 
 The image carries Claude Code and opencode (1.19.5, the last 1.x release). Both

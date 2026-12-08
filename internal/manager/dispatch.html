@@ -65,12 +65,21 @@ h2 { font-size: 15px; font-weight: 600; margin: 28px 0 4px; }
 .pod { height: 54px; border-radius: 6px; padding: 5px 7px; font-size: 11px; line-height: 1.3; overflow: hidden; border: 2px solid transparent; transition: opacity .15s; }
 .pod .ws { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pod .sub { opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pod.held { background: var(--panel) !important; border-style: dashed; }
 .pod.idle { background: var(--panel) !important; border-style: dotted; }
 .pod.warm { background: var(--track); color: var(--muted); }
 .pod.starting { background: repeating-linear-gradient(135deg, var(--track) 0 6px, var(--panel) 6px 12px); color: var(--muted); border-color: var(--line); }
 .pod.failed { background: var(--danger-bg); color: var(--short); }
 .grid.focus .pod:not(.lit) { opacity: .25; }
+details.held { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.held summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
+details.held .lead { margin: 8px 0; }
+.heldlist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 14px; font-size: 12px; }
+.heldlist li { display: flex; gap: 8px; align-items: baseline; padding: 2px 4px; border-radius: 4px; white-space: nowrap; overflow: hidden; }
+.heldlist li.lit { background: var(--hover); }
+.heldlist i { flex: none; width: 10px; height: 10px; border-radius: 2px; border: 2px dashed; align-self: center; }
+.heldlist .ws { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.heldlist .det { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.heldlist .left { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* Workspaces */
 .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
@@ -139,12 +148,16 @@ tr.open .caret { transform: rotate(90deg); }
 		<div class="grid" id="grid"></div>
 		<div class="legend">
 			<span><i style="background:var(--neutral)"></i>running a task</span>
-			<span><i style="background:var(--panel);border:2px dashed var(--neutral)"></i>held for its key</span>
+			<span><i style="background:repeating-linear-gradient(135deg, var(--track) 0 3px, var(--panel) 3px 6px);border-color:var(--line)"></i>starting</span>
 			<span><i style="background:var(--panel);border:2px dotted var(--neutral)"></i>idle (pool, its department only)</span>
 			<span><i style="background:var(--track)"></i>warm (served no one)</span>
-			<span><i style="background:repeating-linear-gradient(135deg, var(--track) 0 3px, var(--panel) 3px 6px);border-color:var(--line)"></i>starting</span>
 			<span><i style="background:var(--danger-bg)"></i>failed</span>
 		</div>
+		<details class="held" id="held">
+			<summary id="heldTitle">Paused for their key</summary>
+			<p class="lead">A held pod's sandbox is paused: no pod runs and it takes no room in the budget. Its key's next task resumes it. Soonest to end first.</p>
+			<ul class="heldlist" id="heldList"></ul>
+		</details>
 	</div>
 
 	<h2>Workspaces</h2>
@@ -201,6 +214,8 @@ tr.open .caret { transform: rotate(90deg); }
 "use strict";
 const REFRESH_MS = 10000;
 const SHOW_MAX = 8;
+// The pod grid's order: what runs, then what will, then what waits.
+const PHASE_ORDER = { running: 0, starting: 1, idle: 2, warm: 3, failed: 4 };
 // Colors go only to the workspaces that occupy pods, so a pool of many
 // workspaces rarely repeats one.
 const palette = [
@@ -265,7 +280,7 @@ function colors(v) {
 	const out = {};
 	let i = 0;
 	for (const p of v.pods) {
-		if (p.workspace_id && !out[p.workspace_id]) out[p.workspace_id] = pal[i++ % pal.length];
+		if (p.workspace_id && p.phase !== "held" && !out[p.workspace_id]) out[p.workspace_id] = pal[i++ % pal.length];
 	}
 	return out;
 }
@@ -296,7 +311,8 @@ function renderSummary(v) {
 	}
 	const item = (k, val) => el("span", {}, el("b", {}, val), " " + k);
 	const group = (title, items) => el("span", {}, el("b", {}, title + ": "), ...items.flatMap((x, i) => i ? [", ", x] : [x]));
-	const pods = [item("running", p.running), item("held", p.held), item("idle", p.idle), item("warm", p.warm)];
+	// Held pods are paused sandboxes: not among the pods that run.
+	const pods = [item("running", p.running), item("idle", p.idle), item("warm", p.warm)];
 	if (p.starting) pods.push(item("starting", p.starting));
 	if (p.failed) pods.push(item("failed", p.failed));
 	const tasks = [item("waiting", t.queued)];
@@ -306,7 +322,10 @@ function renderSummary(v) {
 	const wsItems = [item("served", v.workspaces.length)];
 	const waitingWs = el("span", { class: short ? "short" : "" }, el("b", { class: short ? "short" : "" }, short), " waiting for a pod");
 	wsItems.push(waitingWs);
-	document.getElementById("summary").replaceChildren(group(podTitle, pods), group("Tasks", tasks), group("Workspaces", wsItems));
+	const groups = [group(podTitle, pods)];
+	if (p.held) groups.push(group("Paused", [item("held for their key", p.held)]));
+	groups.push(group("Tasks", tasks), group("Workspaces", wsItems));
+	document.getElementById("summary").replaceChildren(...groups);
 	// Why pods cannot be created or started: no node capacity, an image that
 	// cannot be pulled, refused credentials.
 	// Broken: no pod starts at all, so one pod at a time tries until one does.
@@ -345,12 +364,17 @@ function renderGrid(v, col) {
 			if ((t.state === "running" || t.state === "starting") && t.pod_id) (onPod[t.pod_id] = onPod[t.pod_id] || []).push(t);
 		}
 	}
+	// A held pod's sandbox is paused and runs nothing: listed apart, below.
+	const live = v.pods.filter(p => p.phase !== "held");
+	live.sort((a, b) => (PHASE_ORDER[a.phase] ?? 9) - (PHASE_ORDER[b.phase] ?? 9) ||
+		(names[a.workspace_id] || "").localeCompare(names[b.workspace_id] || ""));
+	renderHeld(v.pods.filter(p => p.phase === "held"), names, col);
 	const grid = document.getElementById("grid");
 	grid.replaceChildren();
-	if (v.pods.length === 0) {
-		grid.append(el("div", { class: "empty", style: "grid-column:1/-1" }, "No pod yet."));
+	if (live.length === 0) {
+		grid.append(el("div", { class: "empty", style: "grid-column:1/-1" }, "No pod runs."));
 	}
-	for (const p of v.pods) {
+	for (const p of live) {
 		// p.phase is warm, starting, running, held, idle or failed.
 		let cls = "pod " + p.phase, style = "", ws = "", sub = p.kind || "";
 		const tip = [p.name || p.id, p.phase];
@@ -358,11 +382,7 @@ function renderGrid(v, col) {
 		if (p.workspace_id && p.phase !== "failed") {
 			const c = colorOf(col, p.workspace_id);
 			ws = names[p.workspace_id] || p.workspace_id.slice(0, 8);
-			if (p.phase === "held") {
-				style = "border-color:" + c[1] + ";color:" + c[1];
-				sub = "held " + Math.ceil(p.hold_remaining_seconds / 60) + "m";
-				tip.push("held for " + (p.key || "its key") + ", " + p.hold_remaining_seconds + "s left");
-			} else if (p.phase === "idle") {
+			if (p.phase === "idle") {
 				style = "border-color:" + c[1] + ";color:" + c[1];
 				sub = "idle";
 			} else {
@@ -390,12 +410,37 @@ function renderGrid(v, col) {
 	}
 }
 
+// renderHeld lists the held pods, soonest to end first, under a closed
+// heading that keeps its state across refreshes.
+function renderHeld(held, names, col) {
+	held.sort((a, b) => (a.hold_remaining_seconds || 0) - (b.hold_remaining_seconds || 0));
+	const box = document.getElementById("held");
+	box.style.display = held.length ? "" : "none";
+	document.getElementById("heldTitle").textContent = "Paused for their key (" + held.length + ")";
+	const list = document.getElementById("heldList");
+	list.replaceChildren();
+	for (const p of held) {
+		const c = colorOf(col, p.workspace_id);
+		const ws = names[p.workspace_id] || (p.workspace_id || "").slice(0, 8);
+		const left = Math.ceil((p.hold_remaining_seconds || 0) / 60) + "m left";
+		const li = el("li", { "data-ws": p.workspace_id || "", title: [p.name || p.id, p.key, ws].filter(Boolean).join(" · ") },
+			el("i", { style: "border-color:" + c[1] }), el("span", { class: "ws" }, ws),
+			el("span", { class: "det" }, p.key || p.kind || ""), el("span", { class: "left" }, left));
+		if (p.workspace_id) {
+			li.addEventListener("mouseenter", () => focus(p.workspace_id));
+			li.addEventListener("mouseleave", () => focus(null));
+		}
+		list.append(li);
+	}
+}
+
 // focus lights one workspace's pods and row, or clears it.
 function focus(id) {
 	focused = id;
 	const grid = document.getElementById("grid");
 	grid.classList.toggle("focus", !!id);
 	for (const n of grid.children) n.classList.toggle("lit", !!id && n.dataset.ws === id);
+	for (const n of document.getElementById("heldList").children) n.classList.toggle("lit", !!id && n.dataset.ws === id);
 	for (const r of document.querySelectorAll("tr.ws")) r.classList.toggle("lit", !!id && r.dataset.ws === id);
 }
 

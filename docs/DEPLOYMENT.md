@@ -54,13 +54,13 @@ electing one leader (see [Two replicas](#two-replicas-one-leader)).
    version as their tag:
 
    ```bash
-   git checkout v0.2.1
-   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.2.1 \
+   git checkout v0.2.2
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.2.2 \
      --build-arg COMMIT=$(git rev-parse --short HEAD) \
-     -t <registry>/multica-sandbox-manager:v0.2.1 .
+     -t <registry>/multica-sandbox-manager:v0.2.2 .
    docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-     --build-arg VERSION=v0.2.1 -t <registry>/multica-sandbox-pod:v0.2.1 .
-   docker run --rm <registry>/multica-sandbox-manager:v0.2.1 -version
+     --build-arg VERSION=v0.2.2 -t <registry>/multica-sandbox-pod:v0.2.2 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.2.2 -version
    ```
 
    | Image | Tag | Built from |
@@ -667,7 +667,9 @@ mesh that rewrites source addresses changes nothing.
   the daemon protocol are relayed to Multica as they are; a pod token there
   gets 403.
 - A pod's task reports are relayed only for the task the manager placed on
-  that pod.
+  that pod. That includes the daemon's plugin MCP credential and plugin hook
+  calls: the claim hands the pod's own token for them in place of the
+  workspace daemon token Multica minted.
 - A workspace's repos and settings (`/api/daemon/workspaces/{id}/repos`),
   which the manager reads with its PAT, are served only to a pod that holds a
   task of that workspace, or to a warm pod registered for the workspace. A pod

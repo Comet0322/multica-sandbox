@@ -169,6 +169,16 @@ calls itself (`litellm.yaml`, `mock_tools.py`). The image there,
 fake as `claude` and real Claude Code as `claude-real`, which an agent
 reaches with `SANDBOX_FAKE_EXEC` in its custom environment.
 
+## Plugins and Connected Apps
+
+A locked pod reaches the manager, the gateway and the package mirror only, so
+two Multica features that dial out from the pod do not work in it. Plugin MCP
+servers (`plugins_v1`) are dialed by the pod's daemon and must be public HTTPS
+(or listed in `MULTICA_PLUGIN_DEV_ORIGINS` on the pod). Connected Apps
+(`composio_mcp_apps`) are called by the agent at Multica's public URL. Both need
+egress the runtime does not grant; the credential and hook calls the daemon
+makes for plugins go through the manager and work.
+
 ## What stays open
 
 - A real model, proven only by the opt-in `locked-live`

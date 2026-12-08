@@ -80,7 +80,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: manager
-          image: registry.example.com/multica-sandbox-manager:v0.2.1 # PLACEHOLDER: deploy/Dockerfile.manager
+          image: registry.example.com/multica-sandbox-manager:v0.2.2 # PLACEHOLDER: deploy/Dockerfile.manager
           imagePullPolicy: IfNotPresent
           env:
             - {name: MULTICA_SERVER_URL, value: "http://multica-backend:8080"}

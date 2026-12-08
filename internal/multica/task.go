@@ -1,6 +1,7 @@
 package multica
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -95,12 +96,48 @@ func TerminalAction(action string) bool {
 	return action == "complete" || action == "fail" || action == "cancel-ack"
 }
 
-// TaskTokenPath matches daemon endpoints the server authorizes with a
-// task-scoped token carried in the claim (RemoteMCPDaemonToken).
-func TaskTokenPath(path string) bool {
-	parts := strings.Split(strings.TrimPrefix(path, "/api/daemon/"), "/")
-	if len(parts) < 3 || parts[0] != "tasks" {
+// pluginTicketField is the claim field the stock daemon presents as the
+// bearer of its plugin MCP credential and plugin hook calls.
+const pluginTicketField = "remote_mcp_daemon_token"
+
+// WithPodPluginTicket returns the task as the pod's daemon is handed it, with
+// podTicket as its remote_mcp_daemon_token when the task has plugin MCP
+// connections or plugin hook tools, else without the field. Multica puts a
+// daemon token for the whole workspace there, which the pod must not hold; the
+// daemon presents what the field holds as the bearer of its plugin calls, so
+// they reach the manager as the pod's own and are relayed like any report on
+// the task. Every other field is kept as it came; a payload that is not a JSON
+// object is returned as it is.
+func WithPodPluginTicket(task json.RawMessage, podTicket string) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(task, &fields) != nil || fields == nil {
+		return task
+	}
+	_, had := fields[pluginTicketField]
+	switch {
+	case hasEntries(fields["remote_mcp_connections"]) || hasEntries(fields["plugin_hook_tools"]):
+		fields[pluginTicketField], _ = json.Marshal(podTicket)
+	case had:
+		delete(fields, pluginTicketField)
+	default:
+		return task
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(fields) != nil {
+		return task
+	}
+	return bytes.TrimRight(out.Bytes(), "\n")
+}
+
+// hasEntries reports whether raw holds anything: a value other than null, an
+// empty array or an empty object. A shape the daemon may read differently
+// still gets the ticket rather than losing its plugin calls.
+func hasEntries(raw json.RawMessage) bool {
+	switch string(bytes.Join(bytes.Fields(raw), nil)) {
+	case "", "null", "[]", "{}":
 		return false
 	}
-	return parts[2] == "plugin-hooks" || (len(parts) == 5 && parts[4] == "credential")
+	return true
 }
