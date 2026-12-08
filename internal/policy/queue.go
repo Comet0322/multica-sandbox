@@ -211,6 +211,11 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if pd == nil && take {
 			pd = p.warmPod(tg.Tenant, nil)
 		}
+		// With the budget full, a lingering pod takes the claim: a task of
+		// its key runs on it; any other waits, and the pod is paused for it.
+		if pd == nil && take && p.full(req) {
+			pd = p.lingeringPod(tg)
+		}
 		if pd == nil {
 			if !take {
 				continue
@@ -245,20 +250,28 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 	return p.makeRoom(tg.Tenant, req)
 }
 
-// makeRoom deletes an idle pod for a tenant's work: when the budget is
+// makeRoom pauses a lingering pod, or else deletes an idle pod, for a
+// tenant's work: when the budget is
 // full, the pods starting do not cover the work in sight, and each of them
 // was started in room made for a tenant (a pod starting for no one reaches
 // the work, first in order, sooner than a pod started now). The idle pod
 // goes of a tenant with nothing queued first, then of the tenant that stands
-// highest (fair order's last), then the one idle longest. The pod that
+// highest (fair order's last), then the one idle longest. The lingering
+// pod paused is the one whose linger ends first. The pod that
 // starts in its room counts for the tenant. Nil when nothing is to go.
 func (p *Policy) makeRoom(tenant string, req ClaimRequest) Decision {
-	full := !p.room()
-	if p.cfg.MaxPods == 0 {
-		full = req.NoCapacity
-	}
-	if !full || req.Starting > len(p.startingFor) || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
+	if !p.full(req) || req.Starting > len(p.startingFor) || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
 		return nil
+	}
+	var linger *podState
+	for _, pd := range p.sortedPods() {
+		if pd.phase == PhaseLinger && pd.claim == nil && (linger == nil || pd.until.Before(linger.until)) {
+			linger = pd
+		}
+	}
+	if linger != nil {
+		p.startingFor = append(p.startingFor, tenant)
+		return p.hold(linger, p.cfg.Now(), "")
 	}
 	g := p.guarantees()
 	goesFirst := func(a, b *podState) bool {
@@ -285,6 +298,27 @@ func (p *Policy) makeRoom(tenant string, req ClaimRequest) Decision {
 	d := p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
 	p.startingFor = append(p.startingFor, tenant)
 	return d
+}
+
+// full reports whether the budget has no room for another pod: by the
+// policy's count, or the pool's when it keeps the budget.
+func (p *Policy) full(req ClaimRequest) bool {
+	if p.cfg.MaxPods == 0 {
+		return req.NoCapacity
+	}
+	return !p.room()
+}
+
+// lingeringPod is a lingering pod of the target no claim was made against,
+// the one whose linger ends first.
+func (p *Policy) lingeringPod(tg Target) *podState {
+	var best *podState
+	for _, pd := range p.sortedPods() {
+		if pd.phase == PhaseLinger && pd.tenant == tg.Tenant && pd.kind == tg.Kind && pd.claim == nil && (best == nil || pd.until.Before(best.until)) {
+			best = pd
+		}
+	}
+	return best
 }
 
 // trimStarting forgets the oldest starts made for a tenant beyond the room

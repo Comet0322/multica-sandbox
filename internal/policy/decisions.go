@@ -45,7 +45,8 @@ type Delete struct {
 	Task   string
 }
 
-// Pause tells the caller to pause Pod: Task ended, and the pod waits,
+// Pause tells the caller to pause Pod: Task ended (empty when the pod's
+// linger ended or its room was wanted), and the pod waits,
 // paused, for the next task of its key (held) or of its tenant (idle). A
 // paused pod runs no pod: it takes no room in the budget.
 type Pause struct {
@@ -105,7 +106,12 @@ func (d Delete) String() string {
 	return fmt.Sprintf("delete %s (%s)", d.Pod, d.Reason)
 }
 
-func (d Pause) String() string { return fmt.Sprintf("pause %s after %s", d.Pod, d.Task) }
+func (d Pause) String() string {
+	if d.Task == "" {
+		return fmt.Sprintf("pause %s", d.Pod)
+	}
+	return fmt.Sprintf("pause %s after %s", d.Pod, d.Task)
+}
 
 func (d Resume) String() string { return fmt.Sprintf("resume %s", d.Pod) }
 

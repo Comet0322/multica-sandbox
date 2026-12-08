@@ -34,6 +34,10 @@
 #                        (a host MCP server behind a bearer secret, called
 #                        from the pod); an agent with none bound sees neither;
 #                        the secret is not shown by Multica or logged
+#   linger               with SANDBOX_HOLD_LINGER, the key's next task runs
+#                        on the still running pod with no resume, and the
+#                        pod is paused when its linger ends (sandbox
+#                        service only)
 #   budget               paused pods take no room: with the budget full of
 #                        paused pods, new tasks run, and no paused pod is
 #                        deleted for them (sandbox service only)
@@ -238,6 +242,28 @@ px4=$(lease_pod "$tx4")
 [ "$(tasks "$x" | jq -rs '[.[] | select(.status == "failed")] | length')" = 0 ] || fail "a task of the issue failed: $(tasks "$x")"
 [ "$(tasks "$x" | wc -l)" = 4 ] || fail "the issue has $(tasks "$x" | wc -l) tasks, want 4: the last ran once"
 pass "resume-fallback: with $px ended while paused, the next task ran once on the fresh sandbox $px4 and nothing failed"
+
+step "linger (SANDBOX_HOLD_LINGER=90s): the key's next task runs on the running pod, no resume"
+stop_manager
+start_manager SANDBOX_HOLD_LINGER=90s
+l=$(new_issue "linger" "$fast")
+tl1=$(wait_tasks "$l" 1 completed 180)
+pl=$(lease_pod "$tl1")
+lingered=$(date +%s)
+wait_for "$pl to linger" 30 pod_in_phase "$pl" held
+[ "$(sandbox_state "$pl")" = Running ] || fail "$pl is $(sandbox_state "$pl") while it lingers, want Running"
+genl=$(sandbox_generation "$pl")
+# The key's task is claimed against a warm pod, then runs on the lingering one.
+wait_for "a warm pod to claim against" 60 sh -c "curl -fsS '$ADMIN/v1/inventory' | jq -e '[.pods[] | select(.phase == \"warm\")] | length > 0' >/dev/null"
+comment "$l" "while it lingers"
+tl2=$(wait_tasks "$l" 2 completed 120)
+[ "$(lease_pod "$tl2")" = "$pl" ] || fail "the key's next task ran on $(lease_pod "$tl2"), want the lingering pod $pl"
+[ "$(sandbox_generation "$pl")" = "$genl" ] || fail "$pl went from generation $genl to $(sandbox_generation "$pl"): it was resumed"
+! grep '"msg":"paused pod resumed for its task"' "$state/manager.log" | grep -qF "$pl" || fail "the manager resumed $pl"
+wait_for "$pl to be paused once its linger ends" 180 sandbox_paused "$pl"
+pass "linger: the key's next task ran on the running pod $pl at generation $genl, no resume; after the linger it was paused ($(($(date +%s) - lingered))s)"
+stop_manager
+start_manager
 fi
 
 # --- skills and MCP ------------------------------------------------------------

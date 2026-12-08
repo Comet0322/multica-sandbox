@@ -116,7 +116,7 @@ func (m *Manager) Inventory() Inventory {
 			info.WorkspaceID, info.Kind, info.Key, info.TaskID = pi.Tenant, string(pi.Kind), pi.Key, pi.Task
 			info.Initiators = pv.Initiators
 			switch pi.Phase {
-			case policy.PhaseHeld:
+			case policy.PhaseHeld, policy.PhaseLinger:
 				until := pi.Until
 				info.HoldUntil = &until
 				info.HoldRemainingSeconds = max(int64(until.Sub(now)/time.Second), 0)
@@ -166,7 +166,7 @@ func podPhase(sp core.PodInfo, pv core.PodView) string {
 		switch pi.Phase {
 		case policy.PhaseRunning:
 			return PodRunning
-		case policy.PhaseHeld:
+		case policy.PhaseHeld, policy.PhaseLinger:
 			return PodHeld
 		case policy.PhaseIdle:
 			return PodIdle

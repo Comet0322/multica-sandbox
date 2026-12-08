@@ -25,6 +25,14 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Added
+
+- **`SANDBOX_HOLD_LINGER`** (default `0`, unchanged behavior): a pod whose
+  task had a key stays running for that long before it is paused and held,
+  so the key's next task runs on it at once with no resume. A lingering pod
+  counts in the budget and is paused as soon as other work waits for its
+  room. The inventory lists it as held.
+
 ## [v0.2.2] - 2026-12-07
 
 Skills and MCP for agents in sandboxes. Skill bundles (`skill_refs` and
