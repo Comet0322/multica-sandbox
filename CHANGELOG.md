@@ -33,6 +33,14 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   counts in the budget and is paused as soon as other work waits for its
   room. The inventory lists it as held.
 
+### Fixed
+
+- **A resume no longer bounces off a pause under way.** With the budget
+  full, a resume asked while another pod was still pausing was refused
+  (`pool has no room to resume the pod`) and retried every few seconds
+  until the pause landed. It now waits for that pause and takes its room;
+  the pod reports paused meanwhile, so the budget's count stays exact.
+
 ## [v0.2.2] - 2026-12-07
 
 Skills and MCP for agents in sandboxes. Skill bundles (`skill_refs` and

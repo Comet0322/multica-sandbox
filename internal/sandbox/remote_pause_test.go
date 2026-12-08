@@ -465,3 +465,66 @@ func TestRemoteAnEarlierFailedPauseIsNotTakenForTheResume(t *testing.T) {
 		t.Fatalf("generation %d, lost %v: want generation 2, none lost", sb.Generation, lost.ids)
 	}
 }
+
+// With the budget full, a resume takes the room a pod still pausing is about
+// to free: it waits for that pause instead of being refused, and the budget
+// holds throughout. A second resume finds no pause left to wait for.
+func TestRemoteResumeTakesTheRoomOfAPauseUnderWay(t *testing.T) {
+	f := sandboxtest.New(t)
+	lost := &lostRecorder{}
+	r, id, _ := heldPod(t, f, lost) // budget 3
+	ctx := context.Background()
+	r.Want(2)
+	r.tick(ctx)
+	if err := r.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.Want(3)
+	r.tick(ctx) // id paused; a third warm pod fills its room
+	for _, sb := range f.Sandboxes() {
+		r.Authenticate(sb.Env[PodTicketEnv])
+	}
+	other, err := r.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Want(0)
+	f.Hold(true, false)
+	if err := r.Pause(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, id); err != nil {
+		t.Fatalf("resume with a pause under way: %v, want it to wait for that pause", err)
+	}
+	r.tick(ctx)
+	if got := stateOf(t, r, id); got != PodPaused {
+		t.Fatalf("while the other pause runs: %s, want reported paused, as its sandbox is", got)
+	}
+	if n := livePods(r); n > 3 {
+		t.Fatalf("live pods %d: the waiting resume is counted as running", n)
+	}
+	if n := runningSandboxes(f); n > 3 {
+		t.Fatalf("running sandboxes %d: over the budget of 3", n)
+	}
+	f.Settle()
+	// One listing finds the other pod paused, the next asks id's resume
+	// (a listing may take id before the other pod), the last sees it run.
+	for range 3 {
+		r.tick(ctx)
+		if n := runningSandboxes(f); n > 3 {
+			t.Fatalf("running sandboxes %d: over the budget of 3", n)
+		}
+	}
+	if got := stateOf(t, r, id); got != PodHeld {
+		t.Fatalf("after the other pause: %s, want held", got)
+	}
+	if n, m := livePods(r), runningSandboxes(f); n > 3 || m > 3 {
+		t.Fatalf("live pods %d, running sandboxes %d: over the budget of 3", n, m)
+	}
+	if err := r.Resume(ctx, other); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("a second resume with no pause left: %v, want ErrNoRoom", err)
+	}
+	if len(lost.ids) != 0 {
+		t.Fatalf("lost %v", lost.ids)
+	}
+}

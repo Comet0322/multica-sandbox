@@ -113,6 +113,9 @@ type remotePod struct {
 	// listed running at outside a pause: a pause failure listed with it is
 	// an earlier pause's.
 	ranSince time.Time
+	// after is the pausing pod whose room a resume waits for: the budget
+	// had no room for it, and that pod's pause frees one.
+	after PodID
 }
 
 // pauseGaveWay reports whether a listing shows the sandbox back running
@@ -550,7 +553,10 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailResume, What: why, Advice: adviceRunAgain})
 			r.loseLocked(pd, why, now)
 			return stepLose, why
+		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
+			// Waits for the pause whose room it takes.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain:
+			pd.after = ""
 			if pd.askedAt.IsZero() {
 				pd.askedAt = now
 			}
@@ -732,7 +738,9 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 // and running again once the service lists the next incarnation running.
 // The service's answer comes through the listing, so Resume fails only for
 // a pod it does not hold paused, or with ErrNoRoom when the budget has no
-// room for its pod (a pausing pod keeps the room it takes).
+// room for its pod (a pausing pod keeps the room it takes). With no room
+// but another pod pausing that no other resume waits for, the resume waits
+// for that pause and takes its room.
 func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	unlock := r.lock()
 	pd := r.pods[id]
@@ -745,10 +753,15 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 		return nil
 	}
 	pausing := pd.state == PodPausing
+	var after PodID
 	if !pausing && !r.roomLocked() {
-		unlock()
-		return ErrNoRoom
+		if after = r.pausingFreeLocked(); after == "" {
+			unlock()
+			return ErrNoRoom
+		}
+		pausing = true // waits, as a pod resumed while it pauses does
 	}
+	pd.after = after
 	// Resumed while still pausing, it keeps the room its pod still takes,
 	// and is resumed by the first listing that shows it paused: no resume
 	// was called yet, so its start timeout has not begun.
@@ -757,6 +770,10 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 		pd.askedAt, pd.calledAt = r.cfg.Now(), r.cfg.Now()
 	}
 	unlock()
+	if after != "" {
+		r.log.Info("pod resuming once a pause frees its room", "pod", id, "after", after)
+		return nil
+	}
 	r.log.Info("pod resuming", "pod", id)
 	if !pausing {
 		r.resumeRemote(ctx, id)
@@ -772,6 +789,48 @@ func (r *RemoteService) roomLocked() bool {
 	n := r.creating
 	for _, pd := range r.pods {
 		if pd.state != PodLost && pd.state != PodPaused {
+			n++
+		}
+	}
+	return n < r.cfg.MaxPods
+}
+
+// pausingFreeLocked is the first pausing pod no resume waits for, empty when there
+// is none. Callers hold r.mu.
+func (r *RemoteService) pausingFreeLocked() PodID {
+	taken := map[PodID]bool{}
+	for _, pd := range r.pods {
+		if pd.after != "" {
+			taken[pd.after] = true
+		}
+	}
+	var first *remotePod
+	for _, pd := range r.pods {
+		if pd.state == PodPausing && !taken[pd.id] && (first == nil || pd.seq < first.seq) {
+			first = pd
+		}
+	}
+	if first == nil {
+		return ""
+	}
+	return first.id
+}
+
+// afterPausedLocked reports whether the room a waiting resume was promised
+// is free: the pod it waits for is paused or gone, or, if that pod runs on
+// after all, the budget has room beside the waiting pod itself. Callers
+// hold r.mu.
+func (r *RemoteService) afterPausedLocked(pd *remotePod) bool {
+	q := r.pods[pd.after]
+	if q == nil || q.state == PodPaused || q.state == PodLost {
+		return true
+	}
+	if q.state == PodPausing {
+		return false
+	}
+	n := r.creating
+	for _, o := range r.pods {
+		if o != pd && o.state != PodLost && o.state != PodPaused {
 			n++
 		}
 	}
@@ -875,8 +934,15 @@ func (r *RemoteService) Inventory() Inventory {
 	return inv
 }
 
+// info reports the pod. A resume waiting for another pod's pause reports
+// paused, as its sandbox is: it reserves that pause's room (roomLocked
+// counts it) but runs no pod yet.
 func (pd *remotePod) info() PodInfo {
-	return PodInfo{ID: pd.id, Label: string(pd.id), State: pd.state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
+	state := pd.state
+	if pd.after != "" {
+		state = PodPaused
+	}
+	return PodInfo{ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
 }
 
 // PutFiles is not supported.
