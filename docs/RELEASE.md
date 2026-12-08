@@ -1,8 +1,8 @@
 # Releasing a version
 
-A release is an annotated git tag `vX.Y.Z` on `main` and two images with the
-same tag. Do every step, in order, on the commit you will tag; a step that
-fails stops the release. Versions follow semver as `CHANGELOG.md` describes.
+A release is an annotated git tag `vX.Y.Z` on `main`; the images are built
+from it by whoever deploys it. Do every step, in order, on the commit you
+will tag; a step that fails stops the release. Versions follow semver as `CHANGELOG.md` describes.
 This is the scheme of the sandbox service (its `docs/RELEASE.md`).
 
 ## 1. Go checks
@@ -56,26 +56,25 @@ Update the compare links at the bottom. `docs/DEPLOYMENT.md` matches the
 settings of this version, and the placeholder image tags in `deploy/k8s`
 name it.
 
-## 5. Tag and images
+## 5. Tag
+
+The release commit reaches `main` the way the rest of the stack does: a
+pull request merged with a merge commit, or a merge commit made on top of
+`origin/main` when there is no pull request. `main` takes merge commits, so
+`git merge --ff-only` fails once one is there. Tag the release commit, not
+the merge, and push both:
 
 ```bash
-git switch main && git merge --ff-only <release branch>
-git tag -a vX.Y.Z -m "<summary from the CHANGELOG>"
-git push origin main vX.Y.Z
+git tag -a vX.Y.Z <release commit> -m "<summary, and the release check with its evidence>"
+git merge-base --is-ancestor vX.Y.Z origin/main   # after the merge is pushed
+git push origin vX.Y.Z
 ```
 
-Never move, delete or rewrite a pushed tag; a fix is the next patch version.
-Build both images from the tag, with the tag as their tag:
+The tag's message names the release check: each step above, the commit it
+ran on, its evidence directory, and what was not run. Never move, delete or
+rewrite a pushed tag; a fix is the next patch version.
 
-```bash
-git checkout vX.Y.Z
-docker build -f deploy/Dockerfile.manager --build-arg VERSION=vX.Y.Z \
-  --build-arg COMMIT=$(git rev-parse --short HEAD) \
-  -t <registry>/multica-sandbox-manager:vX.Y.Z .
-docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-  --build-arg VERSION=vX.Y.Z -t <registry>/multica-sandbox-pod:vX.Y.Z .
-docker run --rm <registry>/multica-sandbox-manager:vX.Y.Z -version
-```
-
-`../multica` is checked out at the commit the CHANGELOG pins. The last command
-prints `sandbox-manager vX.Y.Z (commit ...)`. Push both images.
+A release builds no image and pushes none. Whoever deploys a version builds
+its two images from the tag (docs/DEPLOYMENT.md, "The images"); the
+`deploy/k8s` and `deploy/company` manifests name the version with a
+placeholder registry.
