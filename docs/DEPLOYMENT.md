@@ -54,13 +54,13 @@ electing one leader (see [Two replicas](#two-replicas-one-leader)).
    version as their tag:
 
    ```bash
-   git checkout v0.3.0
-   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.3.0 \
+   git checkout v0.4.0
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.4.0 \
      --build-arg COMMIT=$(git rev-parse --short HEAD) \
-     -t <registry>/multica-sandbox-manager:v0.3.0 .
+     -t <registry>/multica-sandbox-manager:v0.4.0 .
    docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-     --build-arg VERSION=v0.3.0 -t <registry>/multica-sandbox-pod:v0.3.0 .
-   docker run --rm <registry>/multica-sandbox-manager:v0.3.0 -version
+     --build-arg VERSION=v0.4.0 -t <registry>/multica-sandbox-pod:v0.4.0 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.4.0 -version
    ```
 
    | Image | Tag | Built from |

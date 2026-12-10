@@ -25,6 +25,8 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-10
+
 The manager on sandbox service v0.5.1: the locked runtime's holds keep
 their files.
 
@@ -41,6 +43,13 @@ their files.
   `.multica`), and its holds are paused as ADR 0011 intends. The manager's
   code is unchanged.
 
+### Security
+
+- `golang.org/x/net` v0.64.0 (was v0.62.0): CVE-2026-97044 and
+  CVE-2026-97047, excessive CPU in IDNA conversion and in reverse-proxied
+  trailers, reached through the Kubernetes client. `golang.org/x/term`
+  follows to v0.48.0.
+
 ### Pins, Migration, Compatibility
 
 - As v0.3.0: no migration; Multica v0.11.0 (fork `738d38669`); Go
@@ -48,6 +57,10 @@ their files.
 - Sandbox service **v0.5.1**. v0.5.0 is not enough for the locked runtime:
   its restore still fetches a presigned URL from the pod. Earlier versions
   run the `multica` runtime as before.
+- The release check: see the tag's message. A locked resume of a
+  snapshot near `max_size` took 16 s (median of 5, kind), against the 1m
+  `SANDBOX_POD_START_TIMEOUT`; measure in the target cluster before relying
+  on it (`.scratch/sandbox-service-v0.5.1/measure-resume.sh`).
 
 ### Deploying
 
@@ -513,7 +526,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.4.0...HEAD
+[v0.4.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...v0.4.0
 [v0.3.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...v0.3.0
 [v0.2.2]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.0...v0.2.1

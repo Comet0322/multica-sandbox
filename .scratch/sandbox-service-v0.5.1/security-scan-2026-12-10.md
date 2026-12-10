@@ -1,8 +1,8 @@
-Status: open (golang.org/x/net, below)
+Status: resolved (golang.org/x/net fixed; see Resolution)
 
 # Security scan of v0.4.0 (2026-12-10)
 
-The `security-scan` skill on `sandbox-service-v0.5.1` at `8488e8c` (the release commit), committed state, git history included; step 3 of `docs/RELEASE.md`. gosec and govulncheck were run by hand on the same snapshot, at the root and in `gateway/`, as for v0.2.0. Compared with `.scratch/v0.2.0-sandbox-service/security-scan-2026-12-07.md` (after its fix, `98943e3`).
+The `security-scan` skill on `sandbox-service-v0.5.1` at `8488e8c` (a first release commit, replaced before the tag), committed state, git history included; step 3 of `docs/RELEASE.md`. gosec and govulncheck were run by hand on the same snapshot, at the root and in `gateway/`, as for v0.2.0. Compared with `.scratch/v0.2.0-sandbox-service/security-scan-2026-12-07.md` (after its fix, `98943e3`).
 
 The diff against `main` is deploy configs, the e2e check `deploy/k8s/e2e/locked.sh`, `.scratch/sandbox-service-v0.5.1/measure-resume.sh` and docs; no Go file, no go.mod. No finding comes from it.
 
@@ -35,3 +35,9 @@ Not from this diff: v0.62.0 came with `1084fa2` and is in `main` and v0.3.0. A f
 
 - Semgrep cannot parse `deploy/k8s/e2e/locked.sh` (nor `locked-live.sh`; partial parses of `deploy/fake/fake-claude` and `scenarios.sh`), so its bash rules skip it. `locked.sh` fails the same way at `98943e3` and at `main`. Gitleaks, credscan, YARA and ClamAV cover it. Its new hunk, read by hand: the object store probe passes the address and the gateway URL to `sh -c` as positional parameters, not into the script text; `E2E_OBJECT_STORE` is the operator's.
 - `measure-resume.sh` and `deploy/company/sandbox-service/config.yaml` were scanned with no finding. No Semgrep timeout.
+
+## Resolution
+
+The blocking finding is fixed in `7bf477b` (`golang.org/x/net` v0.64.0, `golang.org/x/term` v0.48.0). Trivy (`aquasec/trivy`, fresh database) on `go.mod` and `go.sum` afterwards: 0 vulnerabilities. Nothing blocks the tag.
+
+At the release head, after the x/net bump and the new object store control in `deploy/k8s/e2e/locked.sh`: govulncheck `./...` finds no vulnerability; gosec (root, without `gateway/`) gives the 12 accepted findings (8 G304, 4 G404, as above), none new. The new `locked.sh` hunk was read by hand: the store address reaches `sh -c` and `wget` as an argument, not in the script text; the control pod is deleted whatever happened.
