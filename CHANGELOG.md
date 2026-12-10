@@ -25,6 +25,44 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+The manager on sandbox service v0.5.1: the locked runtime's holds keep
+their files.
+
+### Changed
+
+- **A held locked pod is a paused sandbox, and the key's next task finds
+  its files.** Until now the locked runtime (`multica-locked`,
+  `multica-company`) kept no `snapshot`, because its pods have no route to
+  the object store; the service refused its pauses (409, `keeps no
+  snapshot`) and the manager lost every held locked pod, so a key's next
+  task started with no files. Sandbox service v0.5.1 moves every snapshot
+  byte itself, through execd, so the locked runtime now keeps one (the
+  daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never
+  `.multica`), and its holds are paused as ADR 0011 intends. The manager's
+  code is unchanged.
+
+### Pins, Migration, Compatibility
+
+- As v0.3.0: no migration; Multica v0.11.0 (fork `738d38669`); Go
+  `go 1.26.10`, images built with `golang:1.27.4-alpine`.
+- Sandbox service **v0.5.1**. v0.5.0 is not enough for the locked runtime:
+  its restore still fetches a presigned URL from the pod. Earlier versions
+  run the `multica` runtime as before.
+
+### Deploying
+
+- The sandbox service v0.5.1 first, as its CHANGELOG says: control and the
+  execd image together, rolled out with `Recreate`.
+- The locked runtime's entry in the service's `config.yaml`
+  (`deploy/company/sandbox-service/config.yaml`): its `snapshot`, and its
+  egress file as `infra_egress`; raise `runtimes_version`. The service runs
+  without `egress_proxy` (its `deploy/strict`), so no pod carries a proxy
+  variable.
+- Render the locked namespace again with `deploy/namespace/render.sh`:
+  `EGRESS_PROXY=none`, no `OBJECT_STORE_*` (v0.5.1 refuses them), DNS on,
+  `RUNTIME_EGRESS=multica-locked=<egress file>`.
+- The manager: nothing to change.
+
 ## [v0.3.0] - 2026-12-08
 
 Linger: a pod whose task had a key can stay running for a while before it

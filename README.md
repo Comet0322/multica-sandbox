@@ -20,7 +20,7 @@ flowchart LR
         keys[("LLM key table<br/>kept by an administrator")]
     end
 
-    sandbox["Sandbox service v0.3.0"]
+    sandbox["Sandbox service v0.5.1"]
 
     subgraph sbx["Sandbox namespaces"]
         pod["Pod: Multica daemon<br/>+ agent CLI"]
