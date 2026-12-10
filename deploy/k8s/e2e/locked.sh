@@ -234,7 +234,7 @@ store_pod=$(adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" --field-s
 # shellcheck disable=SC2086 # namespace and name
 store_probe=$(adminctl --context "$admin" exec -n $store_pod -c daemon -- sh -c '
 	echo "dns $(getent hosts "${1%:*}" | cut -d" " -f1)"
-	curl -sS -o /dev/null --max-time 5 "http://$1/minio/health/live" 2>/dev/null; echo "store rc=$?"
+	c=$(curl -sS -o /dev/null --connect-timeout 5 --max-time 20 -w "%{time_connect}" "http://$1/minio/health/live" 2>/dev/null); echo "store rc=$? connect=$c"
 	echo "gateway http $(curl -sS -o /dev/null --max-time 5 -w "%{http_code}" "$2" 2>/dev/null)"' sh "$object_store" "$SANDBOX_GATEWAY_PROBE" 2>&1 || true)
 printf '%s\n' "$store_probe" >"$state/object-store-probe"
 echo "object store probe from ${store_pod#* }: $(tr '\n' ';' <<<"$store_probe")"
@@ -485,19 +485,25 @@ gw_ready=$(lk get deployment multica-sandbox-gateway -o jsonpath='{.status.ready
 pass "locked gateway replicas: the gateway ran 2 replicas from deploy/company/base/gateway; replica $gw_deleted was deleted at $gw_deleted_at with tasks running, after serving $gw_before calls; $gw_after calls came after it, served by the others; all six tasks completed; $gw_ready replicas Ready again"
 
 step "the object store: no route from a locked pod"
-# A NetworkPolicy drops the packets, so only curl's timeout (28) counts; a
-# refusal would come from the address, not the policy.
-case $store_probe in *"store rc=28"*) ;; *) fail "a locked pod's connection to the object store $object_store did not time out: $store_probe" ;; esac
+# kind's NetworkPolicies drop the packets: only a connect that timed out
+# (curl's 28 with no connect time) counts. A refusal would come from the
+# address, and a slow reply from a store the pod reached. A CNI that rejects
+# denied connections instead fails here; this check is for one that drops.
+grep -Eq '^store rc=28 connect=0(\.0+)?$' <<<"$store_probe" || fail "a locked pod's connection to the object store $object_store did not time out unconnected: $store_probe"
 grep -Eq '^dns [0-9]' <<<"$store_probe" || fail "DNS gave the locked pod no address for $object_store: $store_probe"
 grep -Eq '^gateway http [1-5][0-9][0-9]$' <<<"$store_probe" || fail "the locked pod did not reach the gateway in the same probe: $store_probe"
 # The control: the same host:port answers MinIO's health check from a pod in
 # the store's own namespace, so the timeout was the locked pod's policy.
-case $object_store in *.*.svc:* | *.*.svc.*:*) ;; *) fail "E2E_OBJECT_STORE '$object_store' is not <service>.<namespace>.svc:<port>" ;; esac
+case $object_store in *.*.svc:* | *.*.svc.cluster.local:*) ;; *) fail "E2E_OBJECT_STORE '$object_store' is not <service>.<namespace>.svc:<port>" ;; esac
 store_ns=${object_store#*.}
 store_ns=${store_ns%%.*}
+# Restricted Pod Security's terms, so a namespace that enforces them admits it;
+# deleted afterwards whatever happened, as --rm does only after an attach.
 store_control=$(adminctl --context "$admin" -n "$store_ns" run "e2e-store-control-$run" --rm -i --quiet --restart=Never \
-	--image=busybox:1.37.0 --image-pull-policy=IfNotPresent -- \
-	sh -c 'wget -q -O /dev/null -T 5 "http://$1/minio/health/live"; echo "control rc=$?"' sh "$object_store" 2>&1 || true)
+	--pod-running-timeout=60s --image=busybox:1.37.0 --image-pull-policy=IfNotPresent --override-type=strategic \
+	--overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"e2e-store-control-'"$run"'","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' -- \
+	sh -c 'wget -q -O /dev/null -T 5 "http://$1/minio/health/live"; echo "control rc=$?"' sh "$object_store" 2>&1 </dev/null || true)
+adminctl --context "$admin" -n "$store_ns" delete pod "e2e-store-control-$run" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 case $store_control in *"control rc=0"*) ;; *) fail "the object store $object_store did not answer its health check from its own namespace $store_ns: the probe proves nothing ($store_control)" ;; esac
 pass "locked object store: from the locked pod ${store_pod#* }, $object_store (DNS $(sed -n 's/^dns //p' <<<"$store_probe")) timed out ($(grep '^store' <<<"$store_probe")) while the gateway answered ($(grep '^gateway' <<<"$store_probe")), and the same address answered its health check from $store_ns: the namespace's NetworkPolicies, not only the config"
 
