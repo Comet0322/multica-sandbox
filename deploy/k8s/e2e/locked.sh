@@ -224,10 +224,10 @@ done
 sleep 5
 gw_deleted=$(delete_gateway_replica "$start")
 gw_deleted_at=$(date -u +%FT%T.%NZ)
-# The object store, from a locked pod while its task runs: the service moves
-# every snapshot byte, so the namespace's NetworkPolicies give the pod no way
-# there. DNS answers for it and the gateway is reached from the same shell, so
-# a refusal is the policy's.
+# The object store, from a running pod of the locked runtime while the tasks
+# run: the service moves every snapshot byte, so the namespace's
+# NetworkPolicies give the pod no way there. DNS answers for it and the
+# gateway is reached from the same shell, so a timeout is the policy's.
 store_pod=$(adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" --field-selector=status.phase=Running \
 	-o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' | head -n 1)
 [ -n "$store_pod" ] || fail "no running pod of the runtime $E2E_SANDBOX_SERVICE_RUNTIME to probe the object store from"
@@ -484,15 +484,24 @@ gw_ready=$(lk get deployment multica-sandbox-gateway -o jsonpath='{.status.ready
 [ "$gw_after" -gt 0 ] || fail "no gateway call came after replica $gw_deleted was deleted: the deletion was not mid-run"
 pass "locked gateway replicas: the gateway ran 2 replicas from deploy/company/base/gateway; replica $gw_deleted was deleted at $gw_deleted_at with tasks running, after serving $gw_before calls; $gw_after calls came after it, served by the others; all six tasks completed; $gw_ready replicas Ready again"
 
-step "a locked hold keeps its files: the key's sandbox paused between its two tasks"
-case $store_probe in *"store rc=28"* | *"store rc=7"*) ;; *) fail "a locked pod's connection to the object store $object_store was not refused: $store_probe" ;; esac
+step "the object store: no route from a locked pod"
+# A NetworkPolicy drops the packets, so only curl's timeout (28) counts; a
+# refusal would come from the address, not the policy.
+case $store_probe in *"store rc=28"*) ;; *) fail "a locked pod's connection to the object store $object_store did not time out: $store_probe" ;; esac
 grep -Eq '^dns [0-9]' <<<"$store_probe" || fail "DNS gave the locked pod no address for $object_store: $store_probe"
 grep -Eq '^gateway http [1-5][0-9][0-9]$' <<<"$store_probe" || fail "the locked pod did not reach the gateway in the same probe: $store_probe"
-store_host=${object_store%:*}
-store_ns=${store_host#*.}
-store_ready=$(adminctl --context "$admin" -n "${store_ns%%.*}" get endpoints "${store_host%%.*}" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)
-[ -n "$store_ready" ] || fail "the object store $object_store has no ready endpoint: the probe proves nothing"
-pass "locked object store: from the locked pod ${store_pod#* }, $object_store (DNS $(sed -n 's/^dns //p' <<<"$store_probe"), endpoint ready) could not be reached ($(grep '^store' <<<"$store_probe"), curl's timeout or refusal) while the gateway answered ($(grep '^gateway' <<<"$store_probe")): the namespace's NetworkPolicies, not only the config"
+# The control: the same host:port answers MinIO's health check from a pod in
+# the store's own namespace, so the timeout was the locked pod's policy.
+case $object_store in *.*.svc:* | *.*.svc.*:*) ;; *) fail "E2E_OBJECT_STORE '$object_store' is not <service>.<namespace>.svc:<port>" ;; esac
+store_ns=${object_store#*.}
+store_ns=${store_ns%%.*}
+store_control=$(adminctl --context "$admin" -n "$store_ns" run "e2e-store-control-$run" --rm -i --quiet --restart=Never \
+	--image=busybox:1.37.0 --image-pull-policy=IfNotPresent -- \
+	sh -c 'wget -q -O /dev/null -T 5 "http://$1/minio/health/live"; echo "control rc=$?"' sh "$object_store" 2>&1 || true)
+case $store_control in *"control rc=0"*) ;; *) fail "the object store $object_store did not answer its health check from its own namespace $store_ns: the probe proves nothing ($store_control)" ;; esac
+pass "locked object store: from the locked pod ${store_pod#* }, $object_store (DNS $(sed -n 's/^dns //p' <<<"$store_probe")) timed out ($(grep '^store' <<<"$store_probe")) while the gateway answered ($(grep '^gateway' <<<"$store_probe")), and the same address answered its health check from $store_ns: the namespace's NetworkPolicies, not only the config"
+
+step "a locked hold keeps its files: the key's sandbox paused between its two tasks"
 hagent=$(make_agent locked-hold "$(runtime pool)" '{"SANDBOX_FAKE_BRANCH":"locked-hold"}')
 ih=$(new_issue "locked hold" "$hagent")
 th1=$(wait_tasks "$ih" 1 completed 300)

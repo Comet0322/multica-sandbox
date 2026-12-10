@@ -199,7 +199,7 @@ administrator's key table the gateway reads (`deploy/company/sql/llm-keys.sql`).
 | real agent claude | Multica (the task completed with the mock model's answer), the audit (its LLM calls as the member, `/v1/messages`; its MCP `initialize` and `tools/list` as the task) |
 | skill | the comment (`skill e2e-skill (marker <run>)`) |
 | gateway replicas | the gateway runs two replicas from `deploy/company/base/gateway`; once a task runs, one replica is deleted (its log kept until it stops): every task still completes, and the audit has calls after the deletion, served by the other |
-| object store | a locked pod, probed from inside while the tasks run: DNS answers for the service's object store (`E2E_OBJECT_STORE`, default `minio.sandbox-system.svc:9000`) and its endpoint is ready, the gateway answers from the same shell, and the object store times out (`object-store-probe`) |
+| object store | a locked pod, probed from inside while the tasks run: DNS answers for the service's object store (`E2E_OBJECT_STORE`, default `minio.sandbox-system.svc:9000`) and the gateway answers from the same shell, and the object store times out (curl's 28, `object-store-probe`), while the same address answers MinIO's health check from a pod in the store's own namespace |
 | hold | a key's first task writes an unpushed commit in its workspaces; its hold pauses the sandbox (`Paused` in the service); the key's next task is resumed on that sandbox, at a new generation, and finds the commit |
 | privacy | the virtual key is in none of the manager's logs, the gateway's log, the mirror's log or the comments |
 
