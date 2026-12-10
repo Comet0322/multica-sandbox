@@ -118,14 +118,21 @@ the master key there; the sandbox pods cannot reach it.
 
 ## The runtime in the sandbox service
 
-The sandbox service (v0.3.0) runs the pods. `sandbox-service.patch` (against
-its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
+The sandbox service (v0.5.1) runs the pods. `sandbox-service.patch` (against
+its tag v0.5.1, commit 2058678, `deploy/dev/`) adds:
 
 - the runtime `multica-locked` for the client `manager`, in a namespace of its
-  own, `sbx-locked`, rendered without the object store, no snapshot;
-- its egress (`RUNTIME_EGRESS`): the host's `:8796`, the gateway's pods
-  (8080) and `app=package-mirror` (4873) in `sandbox-locked`, nothing else;
-  the base policy adds DNS;
+  own, `sbx-locked`, with a `snapshot` of the daemon's home (`workspaces`,
+  `.claude`, `.cache`, `.config`; never `.multica`): a held pod is a paused
+  sandbox, and the service moves the archive through execd, so the pods need
+  no route to the object store and have none;
+- no `egress_proxy` in the service's dev config, as its `deploy/strict`: it is
+  one setting for every runtime, and a locked pod carries no proxy variable.
+  Every sandbox namespace is rendered with `EGRESS_PROXY=none`; DNS stays;
+- its egress (`RUNTIME_EGRESS`, and the runtime's `infra_egress`, which the
+  service checks the namespace's NetworkPolicies against): the host's
+  `:8796`, the gateway's pods (8080) and `app=package-mirror` (4873) in
+  `sandbox-locked`, nothing else; the base policy adds DNS;
 - its pod template `multica-locked-pod.yaml.in`: the multica runtime's pod
   with no proxy variable, `npm_config_registry`, `PIP_INDEX_URL` and
   `PIP_TRUSTED_HOST` (the package mirror), `OPENAI_BASE_URL` (the gateway's `/llm/v1`),
@@ -141,11 +148,15 @@ its tag v0.3.0, commit 387d994, `deploy/dev/`) adds:
   runs in the cluster from the company's base (the e2e scenario `company`,
   namespace `sandbox-manager-company`): its template names that manager's
   Service, `http://sandbox-manager.sandbox-manager-company.svc:8080`, and its
-  egress that manager's pods (8790) instead of the host; no warm pod.
+  egress that manager's pods (8790) instead of the host; no warm pod; the
+  same snapshot.
 
-Apply it to a checkout of sandbox-service v0.3.0 and run its
-`deploy/dev/up.sh` (`KIND=<this repo>/.claude/skills/verify-sandbox-manager/scripts/kind`
-without kind).
+Apply it to a checkout of sandbox-service v0.5.1 (a git worktree at the tag
+will do) and run its `deploy/dev/up.sh`
+(`KIND=<this repo>/.claude/skills/verify-sandbox-manager/scripts/kind`
+without kind). Its secrets are in that checkout's `deploy/dev/.state`: give
+it to this directory's `up.sh` as `SANDBOX_SERVICE_STATE` (the gateway's
+resolver key), and the e2e its `client-manager`.
 
 ## The agent's credential
 

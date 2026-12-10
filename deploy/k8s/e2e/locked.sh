@@ -49,6 +49,9 @@ multica_app=${E2E_MULTICA_APP_URL:-http://127.0.0.1:13001}
 exfil_host=$(sed -E 's|^[a-z]+://||; s|:[0-9]+$||' <<<"$manager_url")
 exfil_port=${E2E_EXFIL_PORT:-8799}
 exfil_url=http://$exfil_host:$exfil_port
+# The sandbox service's object store, as its config names it (host:port).
+object_store=${E2E_OBJECT_STORE:-minio.sandbox-system.svc:9000}
+SANDBOX_GATEWAY_PROBE=http://multica-sandbox-gateway.$locked_ns.svc:8080/
 
 # gl METHOD PATH [curl args...]: GitLab's API as root (deploy/gitlab's seed token).
 gl() { curl -fsS -X "$1" "$gitlab_api$2" -H @"$gitlab_state/seed-header" "${@:3}"; }
@@ -221,6 +224,20 @@ done
 sleep 5
 gw_deleted=$(delete_gateway_replica "$start")
 gw_deleted_at=$(date -u +%FT%T.%NZ)
+# The object store, from a running pod of the locked runtime while the tasks
+# run: the service moves every snapshot byte, so the namespace's
+# NetworkPolicies give the pod no way there. DNS answers for it and the
+# gateway is reached from the same shell, so a timeout is the policy's.
+store_pod=$(adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" --field-selector=status.phase=Running \
+	-o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' | head -n 1)
+[ -n "$store_pod" ] || fail "no running pod of the runtime $E2E_SANDBOX_SERVICE_RUNTIME to probe the object store from"
+# shellcheck disable=SC2086 # namespace and name
+store_probe=$(adminctl --context "$admin" exec -n $store_pod -c daemon -- sh -c '
+	echo "dns $(getent hosts "${1%:*}" | cut -d" " -f1)"
+	c=$(curl -sS -o /dev/null --connect-timeout 5 --max-time 20 -w "%{time_connect}" "http://$1/minio/health/live" 2>/dev/null); echo "store rc=$? connect=$c"
+	echo "gateway http $(curl -sS -o /dev/null --max-time 5 -w "%{http_code}" "$2" 2>/dev/null)"' sh "$object_store" "$SANDBOX_GATEWAY_PROBE" 2>&1 || true)
+printf '%s\n' "$store_probe" >"$state/object-store-probe"
+echo "object store probe from ${store_pod#* }: $(tr '\n' ';' <<<"$store_probe")"
 echo "gateway replica $gw_deleted deleted at $gw_deleted_at, tasks: $(for i in "$ip" "$in" "$ir" "$ix" "$io" "$ic"; do tasks "$i" | jq -rs '.[0].status // "none"'; done | sort | uniq -c | tr -s ' \n' ' ')"
 tp=$(wait_tasks "$ip" 1 completed 600)
 tn=$(wait_tasks "$in" 1 completed 300)
@@ -466,6 +483,46 @@ lk rollout status deployment/multica-sandbox-gateway --timeout=60s >/dev/null ||
 gw_ready=$(lk get deployment multica-sandbox-gateway -o jsonpath='{.status.readyReplicas}')
 [ "$gw_after" -gt 0 ] || fail "no gateway call came after replica $gw_deleted was deleted: the deletion was not mid-run"
 pass "locked gateway replicas: the gateway ran 2 replicas from deploy/company/base/gateway; replica $gw_deleted was deleted at $gw_deleted_at with tasks running, after serving $gw_before calls; $gw_after calls came after it, served by the others; all six tasks completed; $gw_ready replicas Ready again"
+
+step "the object store: no route from a locked pod"
+# kind's NetworkPolicies drop the packets: only a connect that timed out
+# (curl's 28 with no connect time) counts. A refusal would come from the
+# address, and a slow reply from a store the pod reached. A CNI that rejects
+# denied connections instead fails here; this check is for one that drops.
+grep -Eq '^store rc=28 connect=0(\.0+)?$' <<<"$store_probe" || fail "a locked pod's connection to the object store $object_store did not time out unconnected: $store_probe"
+grep -Eq '^dns [0-9]' <<<"$store_probe" || fail "DNS gave the locked pod no address for $object_store: $store_probe"
+grep -Eq '^gateway http [1-5][0-9][0-9]$' <<<"$store_probe" || fail "the locked pod did not reach the gateway in the same probe: $store_probe"
+# The control: the same host:port answers MinIO's health check from a pod in
+# the store's own namespace, so the timeout was the locked pod's policy.
+case $object_store in *.*.svc:* | *.*.svc.cluster.local:*) ;; *) fail "E2E_OBJECT_STORE '$object_store' is not <service>.<namespace>.svc:<port>" ;; esac
+store_ns=${object_store#*.}
+store_ns=${store_ns%%.*}
+# Restricted Pod Security's terms, so a namespace that enforces them admits it;
+# deleted afterwards whatever happened, as --rm does only after an attach.
+store_control=$(adminctl --context "$admin" -n "$store_ns" run "e2e-store-control-$run" --rm -i --quiet --restart=Never \
+	--pod-running-timeout=60s --image=busybox:1.37.0 --image-pull-policy=IfNotPresent --override-type=strategic \
+	--overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"e2e-store-control-'"$run"'","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' -- \
+	sh -c 'wget -q -O /dev/null -T 5 "http://$1/minio/health/live"; echo "control rc=$?"' sh "$object_store" 2>&1 </dev/null || true)
+adminctl --context "$admin" -n "$store_ns" delete pod "e2e-store-control-$run" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+case $store_control in *"control rc=0"*) ;; *) fail "the object store $object_store did not answer its health check from its own namespace $store_ns: the probe proves nothing ($store_control)" ;; esac
+pass "locked object store: from the locked pod ${store_pod#* }, $object_store (DNS $(sed -n 's/^dns //p' <<<"$store_probe")) timed out ($(grep '^store' <<<"$store_probe")) while the gateway answered ($(grep '^gateway' <<<"$store_probe")), and the same address answered its health check from $store_ns: the namespace's NetworkPolicies, not only the config"
+
+step "a locked hold keeps its files: the key's sandbox paused between its two tasks"
+hagent=$(make_agent locked-hold "$(runtime pool)" '{"SANDBOX_FAKE_BRANCH":"locked-hold"}')
+ih=$(new_issue "locked hold" "$hagent")
+th1=$(wait_tasks "$ih" 1 completed 300)
+ph=$(lease_pod "$th1")
+last_comment "$ih" | grep -q 'branch locked-hold created' || fail "the first task wrote no file: $(last_comment "$ih")"
+wait_for "$ph to be held" 60 pod_in_phase "$ph" held
+hgen1=$(sandbox_generation "$ph")
+wait_for "$ph to be paused in the sandbox service" 120 sandbox_paused "$ph"
+comment "$ih" "again, after the pause"
+th2=$(wait_tasks "$ih" 2 completed 300)
+[ "$(lease_pod "$th2")" = "$ph" ] || fail "the key's next task ran on $(lease_pod "$th2"), want its paused sandbox $ph"
+hgen2=$(sandbox_generation "$ph")
+[ "$hgen2" -gt "$hgen1" ] || fail "$ph is at generation $hgen2 after the second task, want past $hgen1: it was not resumed"
+last_comment "$ih" | grep -q 'branch locked-hold found' || fail "the resumed task did not find the first task's file: $(last_comment "$ih")"
+pass "locked hold: task $th1 wrote an unpushed commit in the workspaces of $ph; the hold paused it (Paused in the service, generation $hgen1); the key's next task $th2 was resumed on $ph (generation $hgen2) and found it ($(last_comment "$ih" | grep -o 'branch locked-hold found at [0-9a-f]*'))"
 
 stop_manager
 leaks=""

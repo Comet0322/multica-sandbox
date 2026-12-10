@@ -45,7 +45,7 @@ spec:
     seccompProfile: {type: RuntimeDefault}
   containers:
     - name: daemon
-      image: registry.example.com/multica-sandbox-pod:v0.3.0 # PLACEHOLDER: the agents target of deploy/Dockerfile.pod
+      image: registry.example.com/multica-sandbox-pod:v0.4.0 # PLACEHOLDER: the agents target of deploy/Dockerfile.pod
       imagePullPolicy: IfNotPresent
       command: ["tini", "--", "multica-pod-entrypoint-kube"]
       env:

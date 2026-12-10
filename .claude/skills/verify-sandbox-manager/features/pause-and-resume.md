@@ -7,6 +7,7 @@ With the sandbox service, a pod whose task had a key is paused when the task end
 - `pause-resume` between agent A and agent B on one issue the sandbox is `Paused`, and B runs on a later generation and finds A's unpushed branch.
 - `paused-restart` the manager stopped and started while the sandbox is paused: the issue's next task resumes it.
 - `resume-fallback` the paused sandbox deleted in the service: the issue's next task runs once on a fresh sandbox, and no task fails.
+- `locked hold` (in `e2e.sh locked`) the same on the locked runtime, whose pods reach no object store: sandbox service v0.5.1 moves the snapshot itself.
 
 ## How to get to it (user POV)
 
@@ -18,7 +19,7 @@ Preconditions:
 
 - `doctor.sh` is ready; the sandbox service runs in kind with the `multica` runtime keeping a snapshot (its `deploy/dev`), and `E2E_SANDBOX_SERVICE_URL` and `E2E_SANDBOX_SERVICE_KEY_FILE` are set (`deploy/k8s/e2e/README.md`).
 
-- Run `../scripts/e2e.sh scenarios`. `run.log` shows `PASS: pause-resume: … was Paused between A and B (generation …), and B ran on generation …`, `PASS: paused-restart: …` and `PASS: resume-fallback: …`, and the line `B's task completed …s after its assignment, a resume included`, which measures the resume.
+- Run `../scripts/e2e.sh scenarios`. `run.log` shows `PASS: pause-resume: … was Paused between A and B (generation …), and B ran on generation …`, `PASS: paused-restart: …` and `PASS: resume-fallback: …`, and the line `B's task completed …s after its assignment, a resume included`, which measures the resume. `../scripts/e2e.sh locked` shows `PASS: locked hold: …` and `PASS: locked object store: …`.
 
 ## Gotchas
 

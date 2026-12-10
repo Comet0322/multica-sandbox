@@ -54,13 +54,13 @@ electing one leader (see [Two replicas](#two-replicas-one-leader)).
    version as their tag:
 
    ```bash
-   git checkout v0.3.0
-   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.3.0 \
+   git checkout v0.4.0
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.4.0 \
      --build-arg COMMIT=$(git rev-parse --short HEAD) \
-     -t <registry>/multica-sandbox-manager:v0.3.0 .
+     -t <registry>/multica-sandbox-manager:v0.4.0 .
    docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-     --build-arg VERSION=v0.3.0 -t <registry>/multica-sandbox-pod:v0.3.0 .
-   docker run --rm <registry>/multica-sandbox-manager:v0.3.0 -version
+     --build-arg VERSION=v0.4.0 -t <registry>/multica-sandbox-pod:v0.4.0 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.4.0 -version
    ```
 
    | Image | Tag | Built from |
@@ -263,7 +263,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SANDBOX_POD_TEMPLATE` | none | Absolute path of the pod YAML every pod is created from (see [The pod template](#the-pod-template) and `deploy/k8s/pod.yaml`). Required, unless `SANDBOX_SERVICE_URL` is set. One Pod, with the daemon's container named `daemon` or as its only container; unknown fields are refused. |
-| `SANDBOX_SERVICE_URL` | none | Take the pods from the [sandbox service](https://github.com/Comet0322/sandbox-service) instead of creating them: its lifecycle API, `http://host:port`. Each pod is then a sandbox there, of a runtime with `execd: workload` and `start: on_bind` whose template runs the stock daemon (its `deploy/examples/multica-pod.yaml`); the manager sends the pod token in the create's `env`, derived from `SANDBOX_PAYLOAD_KEY_FILE` and a nonce in the sandbox's metadata, so a restarted manager knows its pods again. The runtime keeps a `snapshot` (the daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never `.multica`), so held pods are paused there ([Holds](#runtime-kinds)), and has no `idle_policy`: the daemon talks to the manager, not through the service's gateway, so the service would take a running task for idle. Its `paused_ttl` caps every hold. `SANDBOX_POD_TEMPLATE`, `SANDBOX_NAMESPACE`, `SANDBOX_POD_OWNER` and the kubeconfig are not used. |
+| `SANDBOX_SERVICE_URL` | none | Take the pods from the [sandbox service](https://github.com/Comet0322/sandbox-service) instead of creating them: its lifecycle API, `http://host:port`. Each pod is then a sandbox there, of a runtime with `execd: workload` and `start: on_bind` whose template runs the stock daemon (its `deploy/examples/multica-pod.yaml`); the manager sends the pod token in the create's `env`, derived from `SANDBOX_PAYLOAD_KEY_FILE` and a nonce in the sandbox's metadata, so a restarted manager knows its pods again. The runtime keeps a `snapshot` (the daemon's home: `workspaces`, `.claude`, `.cache`, `.config`; never `.multica`), so held pods are paused there ([Holds](#runtime-kinds)). From sandbox service v0.5.1 the service moves the snapshot itself, so a runtime whose pods reach no object store (the locked one, `deploy/company/sandbox-service`) keeps one too. The runtime has no `idle_policy`: the daemon talks to the manager, not through the service's gateway, so the service would take a running task for idle. Its `paused_ttl` caps every hold. `SANDBOX_POD_TEMPLATE`, `SANDBOX_NAMESPACE`, `SANDBOX_POD_OWNER` and the kubeconfig are not used. |
 | `SANDBOX_SERVICE_KEY` | none | The manager's client key in the sandbox service (secret; `_FILE` form accepted). Required with `SANDBOX_SERVICE_URL`. |
 | `SANDBOX_SERVICE_RUNTIME` | `multica` | The sandbox service's runtime for the manager's pods. |
 | `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
