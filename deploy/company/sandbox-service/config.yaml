@@ -1,12 +1,16 @@
-# For the sandbox service's operators: the entries of its config.yaml (v0.3.0)
+# For the sandbox service's operators: the entries of its config.yaml (v0.5.1)
 # for the manager's locked runtime, as kind runs them
 # (deploy/locked/sandbox-service.patch). Merge them into the service's own
-# config.yaml; raise its runtimes_version by one. PLACEHOLDER names.
+# config.yaml, which follows its deploy/strict: no egress_proxy, so no pod
+# gets a proxy variable, and network_policy set. Raise its runtimes_version
+# by one. PLACEHOLDER names.
 
 namespaces:
   # The locked runtime in a namespace of its own: its NetworkPolicies then
-  # concern its pods only. Render its bundle
-  # with RUNTIME_EGRESS=multica-locked=egress-multica-locked.yaml
+  # concern its pods only. Render its bundle with EGRESS_PROXY=none (no
+  # OBJECT_STORE_*: the pods never reach the object store; DNS stays on,
+  # the pod template names Services) and
+  # RUNTIME_EGRESS=multica-locked=egress-multica-locked.yaml
   # (deploy/namespace/render.sh SANDBOX_NS SERVICE_NS).
   - {name: multica-locked-sandboxes, soft_cap: 40, owner: deployment/sandbox-pods} # PLACEHOLDER
 
@@ -20,9 +24,19 @@ runtimes:
     template: multica-locked-pod.yaml
     execd: workload
     start: on_bind
+    # The file render.sh got as RUNTIME_EGRESS: network_policy checks the
+    # namespace's policies against it.
+    infra_egress: egress-multica-locked.yaml
     namespaces: [multica-locked-sandboxes] # PLACEHOLDER
     warm: 2
     max: 40 # PLACEHOLDER: at least the manager's SANDBOX_MAX_PODS
     start_timeout: 3m
     expiry: {default: 24h, max: 48h}
-    # No snapshot: the namespace has no egress to the object store.
+    # A held pod is a paused sandbox (the manager's ADR 0011): the daemon's
+    # home but its .multica. The service moves the archive itself, through
+    # execd; the pods have no route to the object store.
+    snapshot:
+      volume: home
+      include: [workspaces, .claude, .cache, .config]
+      exclude: [.multica, tmp, .claude/skills]
+      max_size: 1Gi # PLACEHOLDER
