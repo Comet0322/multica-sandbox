@@ -91,3 +91,42 @@ a run at the commit handed over, against sandbox service v0.5.1 on kind.
 4. **Handover.** The `security-scan` skill with its findings triaged;
    `/code-review` of the branch against `main`; the CHANGELOG and docs of
    Work 5.
+
+## Measured: the resume (Work 4, Acceptance 2)
+
+`measure-resume.sh` beside this plan, 2026-12-10, kind (one node, 24
+cores, load average 5 to 7 from other work on the host), sandbox service
+v0.5.1 with the patch, runtime `multica-locked` (`max_size: 1Gi`,
+`start_timeout: 2m`). A key's first task, then 1000 MiB of random bytes
+written into its workspaces while its hold lingers: the archive is
+1,048,600,538 bytes, 97.7% of `max_size`. Five runs, each one's file back
+intact (same sha256) after the resume.
+
+| | median | range |
+| --- | --- | --- |
+| the manager's resume call to the new generation Running (what `SANDBOX_POD_START_TIMEOUT` is held against) | 16.0 s | 13.0 to 17.0 s |
+| the comment to Running | 16.2 s | 13.5 to 16.8 s |
+| the new pod's create to its restore container | 1 s | 1 to 2 s |
+| the restore container (bind, stream with sha256, unpack) | 10 s | 9 to 12 s |
+| the restore container's end to the daemon's start | 1 s | 1 s |
+| the pause, the manager's call to Paused | 9.3 s | 8.8 to 10.8 s (the 4 runs that logged it) |
+
+Where the restore's 10 s go: the unpack of the same archive on its own, in
+the restore container's image on this host, takes 0.3 s (5 runs, 0.3 to
+0.4: zstd stores random bytes raw); a `sha256sum` of it 3.1 s, but the
+service hashes in-line as it streams. The rest is the stream, object store
+to service to the restore container's execd, about 110 MB/s. In one more
+run under `pidstat` (not in the table), no process held a core through
+the stream (the service 34 to 99%, execd 31 to 86%, MinIO 15 to 36%, one
+sample a second): the limiter of the stream is not identified, CPU on one
+core is ruled out. The rest of the 16 s is the pod's start and the
+manager's listing.
+
+Decision: the manager's deadline stays. A resume near `max_size` takes
+about a quarter of the default `1m` in kind. It would be cut only if the
+same archive streamed below about 20 MB/s, or the new pod's start (its
+scheduling, an image pull on a node without the pod image) took about 45 s
+more. Neither happens in kind. In the company it depends on the network
+between the object store, the service and the node, and on whether the
+node has the pod image; measure there before raising
+`SANDBOX_POD_START_TIMEOUT` or dropping the manager's resume deadline.
